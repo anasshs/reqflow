@@ -127,3 +127,15 @@ def test_etape_browser_robot(monkeypatch):
     monkeypatch.setattr(lanceur.shutil, "which", lambda nom: None)
     monkeypatch.setattr(lanceur, "executer", lambda cmd, **kw: appels.append(cmd))
     assert lanceur.etape_browser_robot({}, interactif=False) and appels == []  # sans Node.js : rien lancé, message
+
+
+def test_promptfoo_installe_au_demarrage_s_il_manque_jamais_bloquant(l, monkeypatch):
+    monkeypatch.delenv("PROMPTFOO_CLI", raising=False)
+    present = {"promptfoo": None, "npm": "/usr/bin/npm"}
+    monkeypatch.setattr(l.m.shutil, "which", lambda nom: present.get(nom))
+    assert l.m.etape_promptfoo() and l.cmds[-1] == ["/usr/bin/npm", "install", "-g", l.m.PROMPTFOO]
+    n = len(l.cmds)
+    present["promptfoo"] = "/usr/bin/promptfoo"
+    assert l.m.etape_promptfoo() and len(l.cmds) == n                          # déjà là : rien n'est relancé
+    present.update(promptfoo=None, npm=None)
+    assert l.m.etape_promptfoo() and len(l.cmds) == n                          # pas de npm : signalé, l'atelier démarre

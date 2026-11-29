@@ -58,3 +58,43 @@ def test_cycle_session_et_resultats(ds):
     assert set(v["durees"]) == {"depot_robot", "graphe"} and v["volume"]["noeuds"] >= 2
     n = ds.navigation()
     assert {x["id"] for x in n["impasses"]} == {e1["id"]} and ds.chemin(e1["id"], e0["id"])["trouve"]
+
+
+def test_deux_appareils_en_parallele(tmp_path, monkeypatch):
+    """L'automaticien sur un téléphone, l'IA sur un autre : une session par appareil ; le même appareil reste exclusif ;
+    chaque processus retrouve SA session ; le 2e appareil passe par le serveur Appium parallèle (port système à part)."""
+    from atelier.discovery import carte, session, sessions_discovery as sd
+    from atelier.domain import projet
+    from atelier.integrations import appium as appium_int
+
+    monkeypatch.setattr(projet, "PROJECT_DIR", tmp_path)
+    carte.creer_app("Banque", ["android"], android={"app_package": "com.demo"})
+    a = sd.creer({"plateforme": "android", "device": "TEL-A"})
+    sd.demarrer(a["id"])
+    b = sd.creer({"plateforme": "android", "device": "TEL-B"})
+    sd.demarrer(b["id"])                                                           # autre appareil : permis
+    c = sd.creer({"plateforme": "android", "device": "TEL-A"})
+    with pytest.raises(PermissionError, match="TEL-A"):
+        sd.demarrer(c["id"])                                                       # même appareil : refusé
+    monkeypatch.setitem(session.etat, "udid", "TEL-A")
+    assert sd.active()["id"] == a["id"]
+    monkeypatch.setitem(session.etat, "udid", "TEL-B")
+    assert sd.active()["id"] == b["id"]
+    d = sd.creer({"plateforme": "android"})                                        # l'agent ne précise pas : son appareil
+    assert d["config"]["device"] == "TEL-B"
+
+    vus = {}
+    monkeypatch.setattr(appium_int, "creer_driver", lambda url, p, udid, *x, **k: vus.update(url=url, caps=x[-1]) or type("D", (), {"session_id": "S"})())
+    monkeypatch.setattr(session, "serveur_parallele", lambda: "http://127.0.0.1:4725")
+    monkeypatch.setitem(session.etat, "platform", None)
+    session.start_session("android", udid="TEL-C")                                # A et B en session : C passe par le parallèle
+    assert vus["url"] == "http://127.0.0.1:4725" and vus["caps"]["appium:systemPort"] == session.PORT_SYSTEME_PARALLELE
+    sd.arreter(b["id"])
+    sd.arreter(a["id"])
+    monkeypatch.setitem(session.etat, "platform", None)
+    monkeypatch.setitem(session.etat, "driver", None)
+    session.start_session("android", udid="TEL-C")                                # seul : serveur Appium habituel
+    assert vus["url"] == session.APPIUM_URL
+    monkeypatch.setitem(session.etat, "driver", None)
+    monkeypatch.setitem(session.etat, "platform", None)
+    monkeypatch.setitem(session.etat, "udid", "")

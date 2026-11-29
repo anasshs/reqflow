@@ -72,8 +72,8 @@ def visible(proprietaire: str, app: str, connus: set[str] | None = None) -> bool
 
 
 def filtrer_graphe(g, app: str) -> int:
-    """Retire du graphe ce qui appartient à une autre application du projet (fichiers du dépôt, scénarios, modèles MBT
-    et leurs états / transitions / conditions), puis les nœuds de données et keywords qui n'étaient reliés qu'à eux.
+    """Retire du graphe ce qui appartient à une autre application du projet (fichiers du dépôt, parcours cadrés,
+    scénarios, modèles MBT et leurs états / transitions / conditions), puis les nœuds de données et keywords qui n'étaient reliés qu'à eux.
     Rend le nombre de nœuds retirés."""
     connus = slugs()
     if not app or len(connus) <= 1:
@@ -88,6 +88,15 @@ def filtrer_graphe(g, app: str) -> int:
             retirer.add(i)
         elif n.type in ("etat", "transition", "condition") and any(i.split(":", 1)[-1].startswith(f"application-{a}/") for a in autres):
             retirer.add(i)
+    try:  # parcours cadrés pour une autre application : leur nœud est déclaré au niveau du projet, pas de l'application
+        from atelier.discovery import parcours_utilisateur
+
+        app_du_parcours = {x["id"]: x.get("app") for x in parcours_utilisateur._tous(None)}
+        for i, n in g.noeuds.items():
+            if n.type == "parcours" and app_du_parcours.get((n.proprietes or {}).get("parcours_utilisateur")) in autres:
+                retirer.add(i)
+    except Exception:  # noqa: BLE001 — cadrages illisibles : on garde le reste du filtrage
+        pass
     try:  # scénarios d'une autre application (règle du Kanban)
         from atelier.generation import bdd, lots
 

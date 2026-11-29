@@ -89,3 +89,24 @@ def test_routes(env, monkeypatch, tmp_path):
     did = r.json()["demande"]
     assert c.get(f"/api/automatisation/suivis/{did}").json()["entree"] == "libre"
     assert c.get("/api/automatisation/suivis").json()[0]["id"] == did
+
+
+def test_reprendre_une_automatisation_echouee_depuis_son_suivi(env, monkeypatch):
+    """Une automatisation échouée (ou interrompue) se relance depuis son écran de suivi : même périmètre, technologie au
+    choix, compte rendu précédent, réponses déjà données et précisions de l'automaticien passés à l'agent."""
+    from atelier.generation import perimetre
+    from atelier.integrations import boite_cursor, questions_agent
+
+    monkeypatch.setattr(boite_cursor, "_lire", lambda: env)
+    r = perimetre.automatiser("test", "DEMO-301", "robot-web")
+    env[-1].update(statut="échouée", erreur="bloqué : 2 keywords à trancher (Ouvrir Le Facturier)")
+    q = questions_agent.poser("Quel module ?", "metier", demande=r["demande"])
+    questions_agent.repondre(q["id"], reponse="facture")
+    r2 = perimetre.automatiser("test", "DEMO-301", "robot-selenium", reprise=r["demande"], precisions="réutiliser Ouvrir Le Facturier")
+    texte, titre = env[-1]["texte"], env[-1]["titre"]
+    assert r2["demande"] != r["demande"] and r2["technologie"] == "robot-selenium" and titre.startswith("Reprise · ")
+    assert f"REPRISE de la demande {r['demande']}" in texte and "2 keywords à trancher" in texte
+    assert "« Quel module ? » → facture" in texte and "Ne refais pas ce qui existe déjà" in texte
+    assert "Précisions de l'automaticien (elles priment) : réutiliser Ouvrir Le Facturier" in texte
+    with pytest.raises(KeyError):
+        perimetre.automatiser("test", "DEMO-301", reprise="DC-inconnue")

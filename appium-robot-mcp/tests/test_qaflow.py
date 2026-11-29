@@ -56,12 +56,22 @@ def test_parcours_qaflow_liste_et_espace(projet, monkeypatch, tmp_path):
     l = c.get("/api/qaflow/parcours").json()
     x = next(y for y in l if y["id"] == p["id"])
     assert x["statut"] == "À faire" and x["bdd"] == {"total": 0, "valides": 0}
-    assert x["tests"] == {"generes": 0, "executes": 0, "valides_qa": 0}
+    assert x["tests"] == {"total": 0, "automatises": 0, "en_echec": 0, "generes": 0, "executes": 0, "valides_qa": 0}
 
     d = c.get(f"/api/qaflow/parcours/{p['id']}").json()
     assert d["nom"] == "Connexion client" and d["statut"] == "À faire"
     assert any("Aucune session" in a for a in d["alertes"])   # ce qui manque réellement, jamais « complet » à tort
     assert c.get("/api/qaflow/parcours/PU-inconnu").status_code == 400
+
+    # un scénario BDD se lit tel qu'il est écrit, avec son jeu de données (valeurs sensibles masquées)
+    from atelier.generation import bdd
+
+    cle = bdd.lister()[0]["cle"]
+    r = c.get(f"/api/qaflow/scenario/{cle}").json()
+    assert r["cle"] == cle and "Scenario" in r["gherkin"] and isinstance(r["jeux"], list)
+    assert all(ch["valeur"] == "••••" for j in r["jeux"] for ch in j["champs"] if "mot_de_passe" in ch["champ"])
+    assert c.get("/api/qaflow/scenario/INCONNU-1").status_code == 400
+    assert "jira_url" in c.get("/api/qaflow/accueil").json()
 
 
 def test_session_assistee_et_jeux_de_donnees(projet, monkeypatch, tmp_path):
@@ -110,3 +120,18 @@ def test_donnees_proposees_sans_secret(monkeypatch):
 def test_api_qaflow_refusee_sans_session():
     c = TestClient(charger_app_web(), base_url="http://127.0.0.1:8765")
     assert c.get("/api/qaflow/accueil").status_code in (401, 403)
+
+
+def test_qaflow_autonome_sans_renvoi_vers_l_ancienne_interface():
+    """Migration vers QAFlow (décision de l'utilisateur du 2026-11-26) : aucun menu, bouton ni lien de QAFlow ne renvoie vers
+    /plateforme, et chaque entrée de menu mène à un écran QAFlow enregistré."""
+    import re
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parents[1] / "atelier" / "adapters" / "web" / "static"
+    html, js = (static / "qaflow.html").read_text("utf-8"), (static / "qaflow.js").read_text("utf-8")
+    assert 'href="/plateforme' not in html + js and '"/plateforme" +' not in js
+    ecrans = set(re.findall(r"^    (\w+): ", js[js.index("const ECRANS = {"):js.index("  };", js.index("const ECRANS = {"))], re.M))
+    for h in re.findall(r'href="#([\w-]+)', html):
+        assert h in ecrans, f"menu #{h} sans écran QAFlow"
+    assert {"tests", "plans", "resultats", "rapports"} <= ecrans

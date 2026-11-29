@@ -17,9 +17,26 @@ ETAPES = [("decouvrir", "Découvrir", "#discovery/cadrage"), ("concevoir", "Conc
 MARQUE_A_IMPLEMENTER = "Keyword à implémenter"
 
 
+def _projet_lie_a_xray() -> bool | None:
+    """Le projet actif est-il lié à Xray (projet ou URL Xray renseignés dans sa fiche) ? None : aucun projet déclaré
+    (on s'en tient alors aux variables d'environnement)."""
+    try:
+        from atelier.domain import projets
+
+        p = projets.actif()
+    except Exception:  # noqa: BLE001
+        return None
+    if p is None:
+        return None
+    return bool(str(p.get("xray_projet") or "").strip() or str(p.get("xray_url") or "").strip())
+
+
 def integrations() -> dict:
-    """Xray / Jira utilisés : configurés (variables d'environnement) ou des données en ont été importées."""
+    """Xray / Jira utilisés : configurés (variables d'environnement) ou des données en ont été importées. Des identifiants
+    Xray présents sur le poste (pour un autre projet) ne suffisent pas : le projet actif doit être lié à Xray."""
     xc, jc = bool(os.environ.get("XRAY_CLIENT_ID")), bool(os.environ.get("JIRA_BASE_URL"))
+    if xc and _projet_lie_a_xray() is False:
+        xc = False
     tests = exigences = 0
     try:
         from atelier.intelligence import patrimoine_xray

@@ -103,6 +103,13 @@ def hypotheses(message: str, etape: dict | None = None, contexte: dict | None = 
                     "preuves": [f"État du locator : {loc}"], "regle": "référentiel des locators"})
     if contexte.get("precedent") == "PASS" and out:
         out[0]["preuves"].append("Le même test réussissait au run précédent : régression probable (application, données ou environnement).")
+    prouve = contexte.get("prouve") or {}
+    if prouve:  # test fiabilisé et inchangé : ce n'est pas lui qui a bougé
+        out.append({"categorie": "Application Defect", "force": "élevée",
+                    "explication": "Test fiabilisé : il réussissait en run réel et n'a pas été modifié depuis ; l'échec vient très "
+                                   "probablement de l'application (ou de l'environnement), pas du test.",
+                    "preuves": [f"{prouve.get('reussites', 0)} réussite(s) d'affilée avant cet échec, test et pages inchangés depuis"],
+                    "regle": "test fiabilisé"})
     if not out:
         out.append({"categorie": "Unknown", "force": "faible", "explication": "Aucune règle ne reconnaît ce message.", "preuves": [f"Message : « {(message or '')[:120]} »"], "regle": ""})
     # une même catégorie peut venir de deux règles : on garde la plus forte, puis tri par force
@@ -110,7 +117,12 @@ def hypotheses(message: str, etape: dict | None = None, contexte: dict | None = 
     for h in out:
         if h["categorie"] not in meilleures or FORCE[h["force"]] > FORCE[meilleures[h["categorie"]]["force"]]:
             meilleures[h["categorie"]] = h
-    return sorted(meilleures.values(), key=lambda h: -FORCE[h["force"]])
+    l = sorted(meilleures.values(), key=lambda h: -FORCE[h["force"]])
+    if prouve:
+        # test prouvé : une panne de réseau ou d'environnement reste la première explication ; sinon c'est l'application
+        # qui a changé (défaut ou évolution), même quand l'élément est introuvable
+        l.sort(key=lambda h: 0 if h["categorie"] in ("Network Issue", "Environment Issue") else 1 if h["categorie"] == "Application Defect" else 2)
+    return l
 
 
 # =========================================================================== collecte
@@ -121,6 +133,7 @@ def collecter(limite_runs: int = 30) -> list[dict]:
     st = _stock()
     runs = [r for r in historique.lister(limite_runs) if not r["dry_run"] and r.get("echecs")]
     vus: dict = {}  # nom du test -> statuts des runs plus anciens (pour récurrence / régression)
+    prouves = _prouve_avant(limite_runs)
     tous = []
     for r in reversed(runs):  # du plus ancien au plus récent
         try:
@@ -140,11 +153,44 @@ def collecter(limite_runs: int = 30) -> list[dict]:
                          "version": (r.get("contexte") or {}).get("version_application", ""), "precedent": precedent,
                          "recurrent": vus[t["nom"]][:-1].count("FAIL") > 0, "signature": signature(nettoyer(t["message"])),
                          "statut": s.get("statut", "Diagnosis Proposed"), "categorie_confirmee": s.get("categorie", ""),
-                         "groupe": s.get("groupe", ""), "jira": s.get("jira", ""), "retests": s.get("retests", [])})
+                         "groupe": s.get("groupe", ""), "jira": s.get("jira", ""), "retests": s.get("retests", []),
+                         "prouve": prouves.get(eid) or {}})
     for e in tous:
-        e["categorie_probable"] = hypotheses(e["message"], None, {"precedent": e["precedent"]})[0]["categorie"]
+        e["categorie_probable"] = hypotheses(e["message"], None, {"precedent": e["precedent"], "prouve": e["prouve"]})[0]["categorie"]
         e["groupe"] = e["groupe"] or "G-" + hashlib.sha1(e["signature"].encode()).hexdigest()[:6].upper()
     return list(reversed(tous))
+
+
+def _prouve_avant(limite_runs: int = 30) -> dict:
+    """Échecs d'un test qui était FIABILISÉ juste avant : au moins runs_requis() réussites réelles d'affilée, et ni le test
+    ni ses pages modifiés depuis la dernière (date du fichier ≤ date de cette réussite). échec -> {reussites}."""
+    try:
+        from atelier.execution import historique
+        from atelier.execution.depot_robot import lire_depot
+        from atelier.generation import maintenance
+
+        requis = maintenance.runs_requis()
+        inv = lire_depot()
+        suite: dict = {}  # test -> (réussites d'affilée, date de la dernière)
+        out, dates = {}, {}
+        for r in reversed([r for r in historique.lister(limite_runs) if not r["dry_run"]]):
+            try:
+                d = historique.detail(r["id"])
+            except Exception:  # noqa: BLE001
+                continue
+            for t in d.get("tests", []):
+                n, derniere = suite.get(t["id"], (0, ""))
+                if t["statut"] == "PASS":
+                    suite[t["id"]] = (n + 1, r.get("fin") or r.get("debut") or "")
+                    continue
+                if t["statut"] == "FAIL" and n >= requis and t["id"] in inv["tests"]:
+                    modifie = maintenance._modifie_le(maintenance._fichiers_du_test(inv, t["id"]), dates)
+                    if modifie <= maintenance._date(derniere) + 1:
+                        out[f"{r['id']}::{t['id']}"] = {"reussites": n}
+                suite[t["id"]] = (0, "")
+        return out
+    except Exception:  # noqa: BLE001 — historique ou dépôt illisible : aucune présomption
+        return {}
 
 
 def _evenement(eid: str) -> dict:

@@ -48,7 +48,7 @@ Projets multiples : Paramètres › Projets et sélecteur du header (atelier/dom
 V2 (workbench piloté par Cursor, docs/CAHIER_V2.md) : phases 0 à 7 livrées (docs/V2_BILAN.md) — parcours de
 fonctionnalité, demandes d'action validées côté serveur, 13 règles Cursor versionnées (dont « robot-expert » : qualité du code, « model-based-testing » : analyse comportementale), couverture parcours / UI, Test
 Design par catégories et doublons, Champ / Anomalie, échecs reliés à la connaissance, jugements délégués à Cursor (granularité, doublons, redondances, liens
-exigence ↔ test, orphelins, corrélation écran ↔ exigence : atelier/intelligence/jugement_ia.py). 133 outils MCP (76 historiques
+exigence ↔ test, orphelins, corrélation écran ↔ exigence : atelier/intelligence/jugement_ia.py). 136 outils MCP (76 historiques
 inchangés) ; classement de sécurité de chaque outil : tests/test_securite_outils.py (à compléter pour tout nouvel outil) ;
 client MCP de test : tests/client_mcp.py.
 Maintenance depuis le Kanban (2026-11-25, atelier/generation/maintenir.py) : colonne « À maintenir » (run réel en échec,
@@ -69,6 +69,23 @@ QAFlow (2026-11-26, nouvelle interface /qaflow à côté de /plateforme ; docs/R
 Code des tests au niveau de l'APPLICATION (2026-11-26) : fiche application `depot` {dossier, gitlab_url, gitlab_projet,
 branche} et `jira_projets` ; le code généré (tests, resources, libraries, data/jdd, args, Kotlin, Espresso) passe par
 `projet.racine_code()` / `projet.safe_path()` (dépôt de l'application active, sinon le projet) ; la connaissance reste au projet.
+Module Chatbot (2026-11-27, MVP ; docs/CHATBOT.md) : tests du chatbot d'une application mobile, isolé de Xray / Jira / carte / MBT —
+référentiel `conversation_inputs` (SQLite du projet), campagne et suite Robot générée, qualification par Python et Promptfoo
+(atelier/chatbot/, écran QAFlow › Chatbot) ; locators et prérequis dans `chatbot/config.yaml` du projet de tests.
+Publication d'un run dans Xray sur décision du QA : une intention = un test, un run = une Test Execution (atelier/chatbot/xray.py).
+QAFlow › Concevoir › User Stories (2026-11-27, écran #us) : US des squads par sprint ou par recherche (clé, titre :
+testabilite_us.chercher / suivre / relire), fiche d'une US (testabilité, cas de test, validation, publication). L'IA y est une
+option, jamais appelée si l'US n'a pas changé depuis sa dernière analyse par l'IA (testabilite_us.etat_ia).
+QAFlow › Plans de test (2026-11-27) : résultats d'un plan et évolution (centre.suivi_plan), couverture des US par sprint
+(testabilite_us.couverture_sprint), anomalies par squad et qualification par étiquette Jira (intelligence/anomalies.py).
+Performance des campagnes (docs/PERFORMANCE_CAMPAGNES.md) : durées des Test Plans et Test Executions calculées sur
+l'historique des statuts (table status_history, intelligence/performance_campagnes.py ; Rapports › Performance des campagnes).
+Recalibrage du Knowledge Graph (2026-11-28, docs/RECALIBRAGE.md) : le parcours observé fait référence, le dépôt est une source
+technique candidate ; statuts Observé / Identifié / À vérifier / Hors périmètre, écrans reconnus par leur structure, parcours
+limités au corps des tests, rapport et décisions dans QAFlow › Knowledge Graph (atelier/discovery/recalibrage.py).
+Application Knowledge & Evidence Engine (2026-11-28, incréments 1 à 5 faits : profil, confrontation, graphe, MBT, RAG filtré par parcours, niveau fiabilisé, indicateurs, réponses retenues, à reprouver par build) : profil de l'application,
+statut de chaque connaissance (attendu / observé / supposé / prouvé / contredit), contradictions sans écrasement, versions,
+RAG contextuel par les outils MCP existants, niveaux Généré / Exécuté / Fiabilisé, KPIs : docs/APPLICATION_KNOWLEDGE_EVIDENCE.md.
 Le code vit dans le paquet `atelier/` (moteurs + intégrations + façades).
 Les fichiers racine `server.py`, `app_map.py`, `jdd.py`, `xray_client.py`, `web_backend.py`,
 `xray_live_listener.py`, `cartographie_listener.py` et `web/app.py` ne sont plus que des points

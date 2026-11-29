@@ -121,8 +121,9 @@ def cles_xray(dossier: str) -> dict[str, str]:
     from atelier.domain import projet
 
     out = {}
-    for f in _racine(dossier).rglob("*.kt"):
-        if "build" in f.relative_to(projet.PROJECT_DIR).parts:
+    r = _racine(dossier)
+    for f in r.rglob("*.kt"):
+        if "build" in f.relative_to(r).parts:
             continue
         texte = f.read_text("utf-8", errors="replace")
         paquet = (re.search(r"^package\s+([\w.]+)", texte, re.M) or [None, ""])[1]
@@ -195,8 +196,11 @@ def journaliser_xray(resultats: list[dict], cles: dict[str, str], dossier_outbox
 
 
 def lancer(dossier: str, udid: str, selection: list[str], jdd: dict | None = None, extra: dict | None = None,
-           xray: dict | None = None, construire_avant: bool = True, lanceur=None) -> dict:
-    """Run complet : build, installation, exécution, bilan ; Xray si xray={ticket, exec_summary, ...} (outbox du run)."""
+           xray: dict | None = None, construire_avant: bool = True, lanceur=None, cartographie: bool | None = None) -> dict:
+    """Run complet : build, installation, exécution, bilan ; Xray si xray={ticket, exec_summary, ...} (outbox du run).
+    cartographie (défaut) : le socle Kotlin enregistre écrans et actions (socle/Carto.kt), l'atelier les ingère ensuite dans
+    la carte et les traces — chaque run Kotlin met le graphe et les évolutions de l'application à jour."""
+    from atelier.execution import carto_kotlin
     from atelier.generation.technologies.kotlin import ProjetKotlin
 
     if construire_avant:
@@ -206,9 +210,25 @@ def lancer(dossier: str, udid: str, selection: list[str], jdd: dict | None = Non
         i = installer(udid, [b["hote"], b["tests"]], lanceur)
         if not i["ok"]:
             return {"ok": False, "etape": "installation", "message": i["message"]}
+    if cartographie is None:  # réglage de l'application (mobile : oui)
+        from atelier.execution.robot import cartographie_par_defaut
+
+        cartographie = cartographie_par_defaut()
     pk = ProjetKotlin(dossier)
-    r = executer(udid, selection, pk.paquet + ".test", arguments(jdd, extra), lanceur)
+    carto = cartographie and (pk.src / "socle" / "Carto.kt").exists()
+    args = arguments(jdd, extra) + (carto_kotlin.arguments(pk.paquet) if carto else [])
+    r = executer(udid, selection, pk.paquet + ".test", args, lanceur)
     r["ok"] = not r["erreur"] and r["echecs"] == 0
+    if carto:
+        from atelier.domain import projet
+
+        try:
+            r["cartographie"] = carto_kotlin.recuperer_et_ingerer(
+                udid, pk.paquet + ".test", projet.PROJECT_DIR / "results" / "kotlin" / datetime.now().strftime("%Y%m%d-%H%M%S"))
+        except Exception as e:  # noqa: BLE001 — la cartographie n'invalide jamais le run
+            r["cartographie"] = {"ok": False, "message": str(e)[:300]}
+    elif cartographie:
+        r["cartographie"] = {"ok": False, "message": "Socle Kotlin sans socle/Carto.kt : le run n'a pas mis le graphe à jour."}
     if xray:
         from atelier.domain import projet
 

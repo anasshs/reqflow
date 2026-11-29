@@ -21,7 +21,10 @@ from atelier.intelligence.strategie import _auteur, _ecrire_atomique, _maintenan
 
 DEFAUTS = {
     "seuils": {"couverture_ok": 80, "couverture_partielle": 50, "flaky_executions_min": 3, "flaky_transitions_min": 2,
-               "fenetre_runs": 30, "jours_sans_execution": 30, "risque_high": 60, "risque_medium": 35},
+               "fenetre_runs": 30, "jours_sans_execution": 30, "risque_high": 60, "risque_medium": 35,
+               # runs réels réussis d'affilée, depuis la dernière modification du test, pour le dire « fiabilisé »
+               # (décision de l'utilisateur du 2026-11-29 : 1 par défaut, réglable)
+               "runs_fiabilisation": 1},
     "poids_risque": {"criticite": 30, "couverture": 25, "automatisation": 15, "echecs": 20, "instabilite": 10},
     "poids_sante": {"locators": 40, "revue": 30, "reutilisation": 30},
     "poids_release": {"couverture_critique": 25, "resultats": 25, "anomalies": 20, "stabilite": 15, "couverture_auto": 10, "tracabilite": 5},
@@ -53,6 +56,14 @@ def enregistrer_parametres(p: dict) -> dict:
     if m not in (None, "") and float(m) <= 0:
         raise ValueError("Minutes manuelles par test : nombre positif.")
     s = (p.get("seuils") or {})
+    if "runs_fiabilisation" in s:
+        try:
+            n = int(s["runs_fiabilisation"])
+        except (TypeError, ValueError):
+            n = 0
+        if not 1 <= n <= 10:
+            raise ValueError("Runs pour fiabiliser : un nombre entier de 1 à 10.")
+        s["runs_fiabilisation"] = n
     if s and float(s.get("risque_medium", 0)) > float(s.get("risque_high", 100)):
         raise ValueError("Seuil de risque MEDIUM supérieur au seuil HIGH.")
     if "release" in p and float(p["release"].get("anomalies_plafond", 1)) <= 0:

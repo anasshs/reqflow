@@ -405,6 +405,139 @@ def file(espace: str = "", statut: str = "", sprint: str = "") -> list[dict]:
             and (not statut or u["statut"] == statut) and _dans(u, sprint)]
 
 
+_CLE_JIRA = re.compile(r"[A-Za-z][A-Za-z0-9_]*-\d+")
+
+
+def chercher(texte: str, jira=None, limite: int = 20) -> dict:
+    """Une US par sa clé ou par des mots de son titre : celles déjà suivies d'abord, puis Jira (lecture seule), dans les
+    squads de l'application. {resultats: [{cle, resume, espace, statut_jira, suivie}], message}."""
+    t = " ".join(str(texte or "").split())
+    if len(t) < 2:
+        return {"resultats": [], "message": "Saisir une clé (ex. DEMO-310) ou au moins deux caractères du titre."}
+    out = [{"cle": u["cle"], "resume": u["resume"], "espace": u["espace"], "statut_jira": u.get("statut_jira", ""), "suivie": True}
+           for u in file() if t.casefold() in f"{u['cle']} {u['resume']}".casefold()][:limite]
+    projets = [e["projet_jira"] for e in espaces() if e.get("actif")]
+    est_cle = bool(_CLE_JIRA.fullmatch(t))
+    if not projets:
+        return {"resultats": out, "message": "Aucune squad réglée pour cette application (Paramètres › Configuration › Politique des US)."}
+    if est_cle and t.upper().rsplit("-", 1)[0] not in projets:
+        return {"resultats": out, "message": f"{t.upper()} n'appartient à aucune squad de l'application ({', '.join(projets)})."}
+    from atelier.integrations.jira import JiraClient
+
+    jira = jira or JiraClient()
+    if not getattr(jira, "enabled", True):
+        return {"resultats": out, "message": "Jira non configuré : recherche limitée aux US déjà suivies."}
+    propre = re.sub(r'["\\]', " ", t)  # le texte part dans une requête JQL entre guillemets
+    jql = f'key = "{t.upper()}"' if est_cle else f'project in ({", ".join(projets)}) AND summary ~ "{propre}" ORDER BY updated DESC'
+    try:
+        lues = jira.rechercher(jql, ["summary", "status", "issuetype"], limite)
+    except Exception as ex:  # noqa: BLE001 — clé inexistante ou Jira injoignable : dit, sans masquer les US locales
+        return {"resultats": out, "message": f"Jira n'a rien rendu ({str(ex)[:140]})."}
+    vues = {x["cle"] for x in out}
+    for i in lues:
+        if i["key"] not in vues and len(out) < limite:
+            f = i.get("fields") or {}
+            out.append({"cle": i["key"], "resume": f.get("summary") or "", "espace": i["key"].rsplit("-", 1)[0],
+                        "statut_jira": (f.get("status") or {}).get("name", ""), "type": (f.get("issuetype") or {}).get("name", ""), "suivie": False})
+    return {"resultats": out, "message": "" if out else "Aucune US trouvée."}
+
+
+def relire(cle: str, jira=None) -> dict:
+    """Relit UNE US suivie dans Jira (lecture seule) : titre, description, critères, statut, tests liés. Si elle a changé
+    depuis son analyse, une alerte « à revoir » est posée et l'IA redevient utile (voir etat_ia)."""
+    from atelier.integrations.jira import JiraClient, adf_vers_texte
+
+    d, u = _exiger(cle)
+    e = next((x for x in tous_espaces() if x["projet_jira"] == u["espace"]), None)
+    if not e:
+        raise ValueError(f"La squad {u['espace']} de {cle} n'est plus réglée.")
+    jira = jira or JiraClient()
+    champ_crit = os.environ.get("JIRA_CHAMP_CRITERES", "").strip()
+    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated"] + ([champ_crit] if champ_crit else [])
+    lues = jira.rechercher(f'key = "{u["cle"]}"', champs, 1)
+    if not lues:
+        raise KeyError(f"{cle} introuvable dans Jira.")
+    avant = _empreinte(u)
+    _integrer(d, lues[0], e, None, champ_crit, adf_vers_texte, {"nouvelles": 0, "deja_couvertes": 0, "us": 0})
+    _sauver_us(d)
+    _journaliser("us_relue", cle=u["cle"], changee=_empreinte(d[u["cle"]]) != avant)
+    return {**detail(cle), "changee": _empreinte(d[u["cle"]]) != avant}
+
+
+def suivre(cle: str, jira=None) -> dict:
+    """Fait entrer UNE US de Jira dans la file de conception (lecture seule dans Jira), hors détection par sprint."""
+    from atelier.integrations.jira import JiraClient, adf_vers_texte
+
+    cle = str(cle or "").strip().upper()
+    d = _us()
+    if cle in d:
+        return detail(cle)
+    e = next((x for x in espaces() if x["projet_jira"] == cle.rsplit("-", 1)[0]), None)
+    if not e:
+        raise ValueError(f"{cle} n'appartient à aucune squad de l'application.")
+    jira = jira or JiraClient()
+    champ_crit = os.environ.get("JIRA_CHAMP_CRITERES", "").strip()
+    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated"] + ([champ_crit] if champ_crit else [])
+    lues = jira.rechercher(f'key = "{cle}"', champs, 1)
+    if not lues:
+        raise KeyError(f"{cle} introuvable dans Jira.")
+    _integrer(d, lues[0], e, None, champ_crit, adf_vers_texte, {"nouvelles": 0, "deja_couvertes": 0, "us": 0})
+    _sauver_us(d)
+    _journaliser("us_suivie", cle=cle, source="recherche")
+    return detail(cle)
+
+
+_ANNULEE = re.compile(r"annul|cancel|abandon", re.I)  # statut Jira d'une US qui ne sera pas livrée : hors du taux de couverture
+
+
+def couverture_sprint(espace: str = "", sprint: str = "") -> dict:
+    """Couverture des US par les tests, pour les squads de l'application (toutes, ou une) et un sprint (ou tous) :
+    pour chaque US, son statut Jira, le nombre de tests qui lui sont liés dans Jira, le dernier résultat connu de ces
+    tests (copie locale des Test Executions Xray) et les cas en conception. Une US sans test est « à couvrir » — elle se
+    conçoit dans Concevoir › User Stories. Lecture seule, sans appel réseau (les US se rafraîchissent par « detecter »)."""
+    from atelier.execution import centre
+    from atelier.intelligence import patrimoine_xray
+
+    pat = patrimoine_xray.charger() or {}
+    dernier: dict = {}  # test -> classe de son dernier run (réussi / échec / autre), toutes exécutions confondues
+    for e in sorted(pat.get("executions") or [], key=lambda e: e.get("cree") or ""):
+        for t, r in (e.get("runs") or {}).items():
+            c = centre._classe_xray(r.get("statut"))
+            if c != "non_execute":
+                dernier[t] = c
+    noms = {e["projet_jira"]: e.get("nom") or e["projet_jira"] for e in espaces()}
+    lignes = []
+    for u in file(espace, "", sprint):
+        tests = list(dict.fromkeys(u.get("tests_lies") or []))
+        res = {"reussi": 0, "echec": 0, "autre": 0, "non_execute": 0}
+        for t in tests:
+            res[dernier.get(t, "non_execute")] += 1
+        etat = "sans_test" if not tests else "echec" if res["echec"] else "reussi" if res["reussi"] == len(tests) else "non_execute" if res["non_execute"] == len(tests) else "partiel"
+        lignes.append({"cle": u["cle"], "resume": u["resume"], "espace": u["espace"], "squad": noms.get(u["espace"], u["espace"]),
+                       "statut_jira": u.get("statut_jira") or "", "assigne": u.get("assigne") or "", "conception": u.get("statut") or "",
+                       "sprints": u.get("sprints") or [], "tests": len(tests), "tests_lies": tests, "cas": u.get("cas") or 0,
+                       "resultats": res, "etat": etat, "annulee": bool(_ANNULEE.search(u.get("statut_jira") or ""))})
+    ordre = {"sans_test": 0, "echec": 1, "non_execute": 2, "partiel": 3, "reussi": 4}
+    lignes.sort(key=lambda l: (l["annulee"], ordre[l["etat"]], l["cle"]))
+    toutes, lignes = lignes, [l for l in lignes if not l["annulee"]]  # une US annulée reste listée, mais ne compte dans aucun chiffre
+
+    def groupe(cle: str) -> list[dict]:
+        g: dict = {}
+        for l in lignes:
+            x = g.setdefault(l[cle] or "—", {"nom": l[cle] or "—", "us": 0, "couvertes": 0, "sans_test": 0, "tests": 0})
+            x["us"] += 1
+            x["couvertes" if l["tests"] else "sans_test"] += 1
+            x["tests"] += l["tests"]
+        return sorted(g.values(), key=lambda x: (-x["us"], x["nom"]))
+
+    n, couvertes = len(lignes), sum(1 for l in lignes if l["tests"])
+    return {"us": toutes, "par_statut": groupe("statut_jira"), "par_squad": groupe("squad"),
+            "kpi": {"us": n, "annulees": len(toutes) - n, "couvertes": couvertes, "sans_test": n - couvertes, "tests": sum(l["tests"] for l in lignes),
+                    "taux": round(100 * couvertes / n, 1) if n else None,
+                    "en_echec": sum(1 for l in lignes if l["etat"] == "echec"), "reussies": sum(1 for l in lignes if l["etat"] == "reussi"),
+                    "en_conception": sum(1 for l in lignes if not l["tests"] and l["cas"])}}
+
+
 # =========================================================================== périmètre figé et bilan de sprint
 def _fichier_sprint(espace: str, sprint: str):
     if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}", espace or "") or not str(sprint).isdigit():
@@ -461,7 +594,7 @@ def detail(cle: str) -> dict:
     from atelier.intelligence import fournisseur_ia, granularite_tests
 
     return {**u, "cas": cas, "politique": e, "journal": journal(cle, 50), "granularite": granularite_tests.indicateur(u),
-            "ia": fournisseur_ia.etat()}
+            "ia": fournisseur_ia.etat(), "ia_etat": etat_ia(u)}
 
 
 # =========================================================================== deux formats d'un cas : BDD et étapes manuelles
@@ -693,17 +826,73 @@ def _masque(t: str) -> str:
     return masquer_texte(t, [])
 
 
-def analyser_ia(cle: str) -> dict:
+def _empreinte(u: dict) -> str:
+    """Ce que l'IA lit d'une US (titre, description, critères, réponses de l'équipe), réduit à une empreinte : tant
+    qu'elle ne change pas, relancer l'IA ne dirait rien de nouveau."""
+    import hashlib
+
+    reps = "\n".join(r.get("texte", "") for r in (u.get("questions") or {}).get("reponses") or [])
+    texte = "\x1f".join(" ".join(str(x or "").split()) for x in (u.get("resume"), u.get("description"), u.get("criteres_jira"), reps))
+    return hashlib.sha256(texte.encode("utf-8")).hexdigest()[:16]
+
+
+def _demande_agent(did: str, cle: str = "") -> dict:
+    """La demande faite à l'agent pour cette US (par son identifiant, sinon la plus récente « Analyser la testabilité »)."""
+    try:
+        from atelier.integrations import boite_cursor
+
+        l = boite_cursor._lire()
+        return next((d for d in reversed(l) if (did and d.get("id") == did) or (not did and cle and d.get("titre") == f"Analyser la testabilité · {cle}")), {})
+    except Exception:  # noqa: BLE001 — boîte illisible : on ne sait pas, donc on ne bloque pas
+        return {}
+
+
+def etat_ia(u: dict) -> dict:
+    """Où en est l'analyse de cette US par l'IA : {date, source, a_jour, en_cours, echec, demande}.
+    `a_jour` : l'IA a RENDU une analyse et l'US est restée la même depuis — c'est le seul cas où un nouvel appel serait
+    sans raison. Une demande partie à l'agent mais interrompue, en échec, ou revenue sans proposition ne compte pas :
+    l'analyse n'a pas eu lieu, elle peut être relancée. `en_cours` : l'agent y travaille."""
+    x = u.get("ia_analyse") or {}
+    out = {"date": x.get("date", ""), "source": x.get("source", ""), "a_jour": False, "en_cours": False, "echec": "", "demande": x.get("demande", "")}
+    if not x:
+        return out
+    faite = x.get("etat") == "faite" or (not x.get("etat") and x.get("source") != "cursor")  # ancien marqueur d'un appel direct : il avait répondu
+    if not faite:
+        d = _demande_agent(x.get("demande", ""), u.get("cle", ""))
+        out["demande"] = d.get("id", out["demande"])
+        if d.get("statut") in ("en attente", "prise"):
+            out["en_cours"] = True
+        else:
+            out["echec"] = str(d.get("erreur") or ("l'agent a terminé sans déposer de proposition" if d.get("statut") == "terminée" else "demande introuvable ou interrompue"))[:200]
+        return out
+    out["a_jour"] = x.get("empreinte") == _empreinte(u)
+    return out
+
+
+def analyser_ia(cle: str, forcer: bool = False) -> dict:
     """Analyse et cas proposés par le LLM interne ou Claude (selon IA_FOURNISSEUR) ; texte masqué avant envoi.
-    Avec « cursor », l'atelier n'appelle rien : l'agent Cursor dépose ses propositions (deposer_proposition)."""
+    Avec « cursor », l'atelier n'appelle rien : l'agent Cursor dépose ses propositions (deposer_proposition).
+    L'IA n'est PAS appelée si l'US n'a pas changé depuis sa dernière analyse par l'IA (sauf `forcer`, décision de
+    l'utilisateur) : la réponse le dit (`ia_inchangee`)."""
     from atelier.intelligence import fournisseur_ia as ia
 
     d, u = _exiger(cle)
-    if ia.fournisseur() == "cursor":
-        return {"disponible": False, "raison": "Fournisseur « cursor » : demander à l'agent Cursor d'analyser l'US via les outils MCP "
-                                               "testabilite_us_a_traiter puis testabilite_deposer_proposition."}
+    e = etat_ia(u)
+    if e["en_cours"]:  # l'agent y travaille déjà : pas de seconde demande
+        return {**detail(cle), "ia_en_cours": True}
+    if not forcer and e["a_jour"]:
+        return {**detail(cle), "ia_inchangee": True}
+    marque = {"date": _maintenant(), "empreinte": _empreinte(u), "source": ia.fournisseur()}
+    if ia.fournisseur() == "cursor":  # l'agent choisi analyse l'US par le MCP
+        r = ia.confier_a_l_agent(f"Analyser la testabilité · {cle}", f"Analyse la testabilité de l'US {cle} et propose ses cas de test.",
+                                 "testabilite_us_a_traiter puis testabilite_deposer_proposition", ecran=f"#us/{cle}")
+        if r.get("envoye"):  # « demandée » seulement : elle ne sera « faite » qu'au dépôt des propositions par l'agent
+            u["ia_analyse"] = {**marque, "etat": "demandee", "demande": r.get("demande", "")}
+            _sauver_us(d)
+        return r
     if not ia.configure():
         return {"disponible": False, "raison": f"IA « {ia.fournisseur()} » non disponible : analyse par règles uniquement."}
+    u["ia_analyse"] = {**marque, "etat": "faite"}
     envoye = _masque(f"US {u['cle']} : {u['resume']}\n\nDescription :\n{u.get('description', '')}\n\nCritères :\n{u.get('criteres_jira', '')}"
                      + ("\n\nRéponses de l'équipe :\n" + "\n".join(r["texte"] for r in (u.get("questions") or {}).get("reponses", []))
                         if (u.get("questions") or {}).get("reponses") else ""))
@@ -732,6 +921,8 @@ def deposer_proposition(cle: str, constats: list[dict], cas: list[dict], source:
     for c in cas:
         _ajouter_cas(u, c, source)
     u.setdefault("questions", {})["brouillon"] = _brouillon(u)
+    # l'IA a rendu son analyse : c'est seulement maintenant qu'elle est « faite » pour cette version de l'US
+    u["ia_analyse"] = {**(u.get("ia_analyse") or {"source": source}), "date": _maintenant(), "empreinte": _empreinte(u), "etat": "faite"}
     if u["statut"] == "Détectée":
         _changer(u, "Analysée", f"propositions {source}")
     if cas and u["statut"] in ("Analysée", "Réponses reçues"):
@@ -825,7 +1016,7 @@ def proposer_cas(cle: str) -> dict:
         s = structurer(c)
         etapes = ([{"action": f"Prérequis : {s['condition']}", "donnees": "", "resultat": ""}] if s["condition"] else []) + \
                  [{"action": s["action"] or c, "donnees": "", "resultat": s["resultat"] or "à préciser"}]
-        g = "\n".join(x for x in (f"Given {s['condition']}" if s["condition"] else "Given le contexte de l'US est en place",
+        g = "\n".join(x for x in (f"Given {s['condition']}" if s["condition"] else "Given le contexte de départ (à préciser)",
                                   f"When {s['action'] or c}", f"Then {s['resultat'] or 'le résultat attendu (à préciser)'}") if x)
         nouveaux.append(_ajouter_cas(u, {"titre": f"{u['resume'][:180]} — critère {n}", "etapes": etapes, "gherkin": g,
                                          "couvre": [f"critère {n} : {c[:120]}"]}, "règles"))
@@ -835,8 +1026,10 @@ def proposer_cas(cle: str) -> dict:
             "gherkin": "Given ...\nWhen ...\nThen ..."}, "règles"))
     if not CAS_ERREUR.search(_texte(u)):
         nouveaux.append(_ajouter_cas(u, {"titre": f"{u['resume'][:180]} — cas d'erreur", "etapes": [
-            {"action": "Reproduire le parcours avec une donnée invalide", "donnees": "", "resultat": "Refus explicite (comportement à confirmer)"}],
-            "gherkin": "Given le contexte de l'US est en place\nWhen la donnée saisie est invalide\nThen l'opération est refusée"}, "règles"))
+            {"action": "Reproduire le parcours avec une donnée invalide (à préciser : laquelle)", "donnees": "",
+             "resultat": "Refus explicite (à préciser : message attendu)"}],
+            "gherkin": "Given le contexte de départ (à préciser)\nWhen la donnée saisie est invalide (à préciser : laquelle)\n"
+                       "Then l'opération est refusée (à préciser : message attendu)"}, "règles"))
     reps = (u.get("questions") or {}).get("reponses") or []
     if reps and nouveaux:
         nouveaux[0]["notes"] = "Réponses de l'équipe : " + " | ".join(f"{r['auteur']} : {r['texte'][:300]}" for r in reps)

@@ -34,6 +34,64 @@ def mots(texte: str) -> frozenset:
     return frozenset(m[:5] for m in re.findall(r"[a-z0-9]+", t) if len(m) > 1 and m not in MOTS_VIDES)
 
 
+def forme(texte: str) -> str:
+    """Forme canonique d'une étape : ce qui ne change pas l'action est effacé. Guillemets, casse, accents, « que »,
+    « est affiché » / « s'affiche » ; une saisie est identifiée par sa donnée (« je renseigne your email address avec la
+    donnée email » = « je renseigne email avec la donnée EMAIL »). Deux étapes de même forme appellent le même keyword."""
+    t = unicodedata.normalize("NFD", " ".join(str(texte or "").split()).casefold())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"^(que\s+|qu')\s*", "", t)
+    t = re.sub(r"[«»\"“”]", " ", t)
+    t = re.sub(r"\b(est|sont) affiche(e|s|es)?\b", "s'affiche", t)
+    t = re.sub(r"\bs'affichent\b", "s'affiche", t)
+    m = re.match(r"^je renseigne .+? avec la donnee\s+(\S+)$", " ".join(t.split()))
+    if m:
+        return f"je renseigne avec la donnee {m.group(1)}"
+    return " ".join(t.replace("_", " ").split())
+
+
+# rôle d'une étape : un point de départ (« je suis sur l'écran X ») n'est jamais la vérification d'une arrivée (« l'écran
+# X s'affiche ») ni l'inverse, même si leurs mots se ressemblent
+DEPART = re.compile(r"^(que\s+|qu')?(je\s+suis\s+(sur|connect)|l'utilisateur\s+est\s+sur)", re.I)
+VERIFICATION = re.compile(r"(s'affiche|est\s+affich|sont\s+affich|affiche\s+la\s+donn|est\s+visible|apparait|apparaît)", re.I)
+
+
+_CIBLE = re.compile(r"«[^»]*»|\bdonnee\s+\S+", re.I)
+
+
+def autre_cible(a: str, b: str) -> bool:
+    """Même phrase, autre objet : seuls le nom entre guillemets ou la donnée changent (« l'écran « Politique retour »
+    s'affiche » / « l'écran « Politique confidentialite » s'affiche »). Ce n'est pas un doublon à trancher : chaque écran,
+    chaque titre a sa vérification (ou un keyword paramétré, au choix de l'automaticien)."""
+    fa, fb = forme(a), forme(b)
+    ca, cb = _CIBLE.findall(_garde_guillemets(a)), _CIBLE.findall(_garde_guillemets(b))
+    if not ca or not cb or ca == cb:
+        return False
+    return _CIBLE.sub("<>", _garde_guillemets(a)).casefold() == _CIBLE.sub("<>", _garde_guillemets(b)).casefold() or \
+        (fa != fb and _cadre(fa) == _cadre(fb))
+
+
+def _garde_guillemets(t: str) -> str:
+    """Texte normalisé (accents, espaces, « que ») en gardant les guillemets, qui délimitent l'objet visé."""
+    t = unicodedata.normalize("NFD", " ".join(str(t or "").split()).casefold())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"^(que\s+|qu')\s*", "", t)
+    return re.sub(r"\b(est|sont) affiche(e|s|es)?\b", "s'affiche", t)
+
+
+def _cadre(f: str) -> str:
+    return re.sub(r"\bdonnee\s+\S+", "donnee <>", f)
+
+
+def role(texte: str, type_: str = "") -> str:
+    """« depart », « verification » ou « action », d'après le mot Gherkin (given / then) quand il est connu, sinon le texte."""
+    if type_ == "given" or DEPART.search(texte or ""):
+        return "depart"
+    if type_ == "then" or VERIFICATION.search(texte or ""):
+        return "verification"
+    return "action"
+
+
 def _variantes(texte: str) -> list[str]:
     t = " ".join(texte.split())
     return list(dict.fromkeys([t, re.sub(r"(?i)^(que\s+|qu')\s*", "", t)]))
@@ -65,10 +123,11 @@ class Rapprocheur:
 
     def __init__(self, inv: dict | None = None):
         self.kws = (inv if inv is not None else inventaire())["keywords"]
-        self.exact, self.motifs, self.mots = {}, [], {}
+        self.exact, self.motifs, self.mots, self.formes = {}, [], {}, {}
         for kid, k in self.kws.items():
             for c in (kid, normaliser(k["nom"]), cle_appel(k["nom"])):
                 self.exact.setdefault(c, kid)
+            self.formes.setdefault(forme(re.sub(r"(?i)^(given|when|then|and|but)\s+", "", k["nom"])), kid)
             motif = _motif(k["nom"])
             if motif:
                 self.motifs.append((motif, kid))
@@ -79,16 +138,21 @@ class Rapprocheur:
         f = {"keyword": k["nom"], "id": kid, "fichier": f"{k['fichier']}:{k['ligne']}", "documentation": k.get("doc", "")}
         return f if score is None else {**f, "score": round(score, 2)}
 
-    def proches(self, texte: str, limite: int = 3, seuil: float = SEUIL_PROCHE) -> list[dict]:
-        """Keywords existants qui emploient les mêmes mots que le texte, du plus ressemblant au moins ressemblant."""
+    def proches(self, texte: str, limite: int = 3, seuil: float = SEUIL_PROCHE, type_: str = "") -> list[dict]:
+        """Keywords existants qui emploient les mêmes mots que le texte, du plus ressemblant au moins ressemblant ; un
+        keyword d'un autre rôle (point de départ / vérification) n'est jamais proposé."""
         m = mots(texte)
         if not m:
             return []
-        scores = [(len(m & km) / len(m | km), kid) for kid, km in self.mots.items() if km and m & km]
+        r = role(texte, type_)
+        scores = [(len(m & km) / len(m | km), kid) for kid, km in self.mots.items() if km and m & km
+                  and (r == "action" or role(self.kws[kid]["nom"]) in (r, "action"))
+                  and not autre_cible(texte, re.sub(r"(?i)^(given|when|then|and|but)\s+", "", self.kws[kid]["nom"]))]
         return [self._fiche(kid, s) for s, kid in sorted(scores, key=lambda x: (-x[0], x[1])) if s >= seuil][:limite]
 
-    def etape(self, texte: str) -> dict:
-        """Statut d'une étape : existant (keyword réutilisé), proche (keyword à reprendre) ou à créer."""
+    def etape(self, texte: str, type_: str = "") -> dict:
+        """Statut d'une étape : existant (keyword réutilisé), proche (keyword à reprendre) ou à créer. type_ : mot Gherkin
+        de l'étape (given / when / then), pour ne pas rapprocher un point de départ d'une vérification."""
         vide = {"keyword": "", "id": "", "fichier": "", "documentation": "", "correspondance": ""}
         for t in _variantes(texte):
             kid = self.exact.get(normaliser(t)) or self.exact.get(cle_appel(t))
@@ -98,7 +162,10 @@ class Rapprocheur:
             for motif, kid in self.motifs:
                 if motif.fullmatch(t):
                     return {"statut": "existant", **self._fiche(kid), "correspondance": "arguments intégrés", "proches": []}
-        p = self.proches(texte)
+        kid = self.formes.get(forme(texte))
+        if kid and role(self.kws[kid]["nom"]) in (role(texte, type_), "action"):  # même étape, autre forme : rien à trancher
+            return {"statut": "existant", **self._fiche(kid), "correspondance": "même étape (forme)", "proches": []}
+        p = self.proches(texte, type_=type_)
         return {"statut": "proche" if p else "à créer", **vide, "proches": p}
 
     def catalogue(self) -> list[dict]:

@@ -61,7 +61,8 @@ def test_campagne_et_parametres(demo):
     c = l[0]
     assert c["id"].startswith("CAMP-") and c["taux_reussite"] is None
     p = centre.params_campagne(c, "web")
-    assert p == {"target": "tests", "variables": {"PLATFORM": "web"}, "dry_run": False, "include_tags": ["smoke"], "retry": True, "jdd_env": "recette"}
+    assert p == {"target": "tests", "variables": {"PLATFORM": "web"}, "dry_run": False, "include_tags": ["smoke"], "retry": True, "jdd_env": "recette",
+                 "timeout_s": 3600}  # délai proportionné au nombre de tests de la campagne, une heure au moins
 
 
 def test_controle_prealable(demo):

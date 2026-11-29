@@ -556,6 +556,157 @@ def importer_plans(xray=None) -> dict:
     return {k: v for k, v in data["plans_xray"].items() if k != "plans"} | {"nombre": len(r["plans"])}
 
 
+CHAMPS_BUG = ["summary", "status", "priority", "assignee", "created", "updated", "resolutiondate", "issuelinks", "issuetype"]
+
+
+def _bug(t: dict) -> dict:
+    c = t.get("fields") or {}
+    st = c.get("status") or {}
+    return {"id": str(t.get("id")), "cle": t.get("key"), "resume": c.get("summary") or "", "statut": st.get("name", ""),
+            "ferme": (st.get("statusCategory") or {}).get("key") == "done", "priorite": (c.get("priority") or {}).get("name", ""),
+            "assigne": (c.get("assignee") or {}).get("displayName", ""), "cree": c.get("created") or "", "maj": c.get("updated") or "",
+            "resolu": c.get("resolutiondate") or "", "type": (c.get("issuetype") or {}).get("name", "")}
+
+
+def _liees(t: dict) -> set:
+    """Clés des tickets liés à celui-ci dans Jira (liens entrants et sortants)."""
+    return {(l.get(k) or {}).get("key") for l in (t.get("fields") or {}).get("issuelinks") or [] for k in ("inwardIssue", "outwardIssue")} - {None}
+
+
+def lire_bugs_plan(cle: str, jira=None) -> dict:
+    """Les anomalies déclarées pour un Test Plan, relues dans Jira (lecture seule, RIEN n'est créé ni modifié) :
+    - celles posées sur un résultat de test d'une exécution du plan (défauts Xray du test run) ;
+    - celles liées dans Jira au plan, à une de ses exécutions ou à un de ses tests.
+    Pour chacune : statut, priorité, assignation, dates, tests et exécutions concernés. Gardées dans `plans_suivis`."""
+    import os
+
+    from atelier.integrations.jira import JiraClient
+
+    proteger_depot_outil()
+    cle = str(cle or "").strip().upper()
+    data = charger()
+    if not data:
+        raise ValueError("Aucune copie locale Xray : synchroniser Jira ou importer les définitions d'abord.")
+    jira = jira or JiraClient()
+    if not getattr(jira, "enabled", True):
+        raise RuntimeError("Jira non configuré (Paramètres › Connexions) : anomalies non lues.")
+    p = (data.get("plans_suivis") or {}).get(cle) or next((q for q in (data.get("plans_xray") or {}).get("plans") or [] if q.get("cle") == cle), {})
+    du_plan = set(p.get("executions") or [])
+    es = [e for e in data.get("executions") or [] if e["cle"] in du_plan
+          or cle in {q.get("cle") if isinstance(q, dict) else q for q in e.get("plans") or []}]
+    tests = list(dict.fromkeys(p.get("tests") or [])) or sorted({t for e in es for t in (e.get("runs") or {})})
+    bugs: dict = {}
+
+    def noter(b: dict, origine: str, test: str = "", execution: str = ""):
+        x = bugs.setdefault(b["cle"], {**b, "tests": [], "executions": [], "origines": []})
+        x.update(b)
+        for liste, v in (("tests", test), ("executions", execution), ("origines", origine)):
+            if v and v not in x[liste]:
+                x[liste].append(v)
+
+    # 1. défauts posés sur les résultats de test des exécutions du plan
+    porte: dict = {}  # identifiant Jira du défaut -> [(test, exécution)]
+    for e in es:
+        for t, r in (e.get("runs") or {}).items():
+            for d in r.get("defauts") or []:
+                porte.setdefault(str(d), []).append((t, e["cle"]))
+    ids = sorted(porte)
+    for i in range(0, len(ids), 100):
+        for t in jira.rechercher(f"id in ({', '.join(ids[i:i + 100])})", CHAMPS_BUG, 100):
+            for test, execution in porte.get(str(t.get("id")), []):
+                noter(_bug(t), "résultat de test", test, execution)
+    # 2. anomalies liées dans Jira au plan, à ses exécutions (les plus récentes) ou à ses tests
+    type_bug = os.environ.get("JIRA_TYPE_ANOMALIE", "Bug")
+    recentes = [e["cle"] for e in sorted(es, key=lambda e: e.get("cree") or "", reverse=True)[:60]]
+    cibles = list(dict.fromkeys([cle, *recentes, *tests[:200]]))
+    role = {cle: "plan", **{k: "execution" for k in recentes}, **{k: "test" for k in tests}}
+    for i in range(0, len(cibles), 20):
+        bloc = cibles[i:i + 20]
+        jql = f'issuetype = "{type_bug}" AND (' + " OR ".join(f'issue in linkedIssues("{k}")' for k in bloc) + ")"
+        for t in jira.rechercher(jql, CHAMPS_BUG, 200):
+            for k in _liees(t) & set(bloc):
+                noter(_bug(t), "lien Jira", k if role.get(k) == "test" else "", k if role.get(k) == "execution" else "")
+            if cle in _liees(t):
+                noter(_bug(t), "lien Jira")
+    liste = sorted(bugs.values(), key=lambda b: (b["ferme"], b.get("cree") or ""), reverse=False)
+    suivis = dict(data.get("plans_suivis") or {})
+    suivis[cle] = {**(suivis.get(cle) or {"cle": cle, "application": ""}), "bugs": liste,
+                   "bugs_lus": datetime.now().astimezone().isoformat(timespec="seconds")}
+    data["plans_suivis"] = suivis
+    enregistrer(data, data.get("source") or "Xray")
+    return {"plan": cle, "anomalies": len(liste), "ouvertes": sum(not b["ferme"] for b in liste)}
+
+
+def importer_plan(cle: str, xray=None) -> dict:
+    """Relit UN Test Plan dans Xray (lecture seule) : ses tests, ses Test Executions, et le statut de chaque test dans
+    chacune (toutes relues : un statut a pu changer). Gardé dans la copie locale (`plans_suivis`) pour le suivi du plan."""
+    from atelier.discovery import carte
+    from atelier.integrations.xray import XrayClient
+
+    proteger_depot_outil()
+    cle = str(cle or "").strip().upper()
+    data = charger()
+    if not data:
+        raise ValueError("Aucune copie locale Xray : synchroniser Jira ou importer les définitions d'abord.")
+    x = xray or XrayClient()
+    projet = (data.get("projet") or cle.rsplit("-", 1)[0]).upper()
+    r = x.conteneurs(projet, 5, jql_plans=f'key = "{cle}"', seulement=("plans",), avec_executions=True)
+    p = next((q for q in r["plans"] if (q.get("cle") or "").upper() == cle), None)
+    if not p:
+        raise KeyError(f"{cle} : Test Plan introuvable dans Xray.")
+    slug = carte.app_courante() if carte.app_courante() else ""
+    cles = sorted(k for k in p.get("executions") or [] if k)
+    lues = 0
+    for i in range(0, len(cles), 100):
+        bloc = cles[i:i + 100]
+        ex = x.executions(projet, len(bloc), "", "", "key in (" + ", ".join(bloc) + ")")
+        for e in ex["executions"]:
+            if slug:
+                e["applications"] = [slug]
+            if cle not in {q.get("cle") if isinstance(q, dict) else q for q in e.get("plans") or []}:
+                e["plans"] = [*(e.get("plans") or []), {"cle": cle, "resume": p.get("resume", "")}]
+        resoudre_bugs(ex["executions"])
+        lues += len(ex["executions"])
+        meta = data.get("executions_xray")
+        _fusionner_executions(data, ex, conserver=True)
+        if meta:
+            data["executions_xray"] = meta
+    connus = {t["cle"] for t in data.get("tests") or [] if t.get("resume")}
+    sans_titre = [t for t in dict.fromkeys(p.get("tests") or []) if t not in connus]
+    titres: dict = {}
+    if sans_titre:  # tests créés depuis le dernier import des définitions (ceux du chatbot, par exemple) : leur titre, lu dans Jira
+        try:
+            from atelier.integrations.jira import JiraClient
+
+            jira = JiraClient()
+            for i in range(0, len(sans_titre), 100):
+                for t in jira.rechercher("key in (" + ", ".join(sans_titre[i:i + 100]) + ")", ["summary"], 100):
+                    titres[t.get("key")] = (t.get("fields") or {}).get("summary") or ""
+        except Exception:  # noqa: BLE001 — Jira indisponible : les clés restent affichées seules
+            pass
+    suivis = dict(data.get("plans_suivis") or {})
+    suivis[cle] = {**{k: v for k, v in (suivis.get(cle) or {}).items() if k in ("bugs", "bugs_lus", "titres")},
+                   **({"titres": {**((suivis.get(cle) or {}).get("titres") or {}), **titres}} if titres else {}),
+                   **{k: p.get(k) for k in ("cle", "resume", "statut", "ferme", "cree", "tests", "tests_total", "executions", "executions_total")},
+                   "date": datetime.now().astimezone().isoformat(timespec="seconds"), "application": slug}
+    data["plans_suivis"] = suivis
+    enregistrer(data, data.get("source") or "Xray")
+    out = {"plan": cle, "tests": len(p.get("tests") or []), "executions": len(cles), "executions_lues": lues}
+    try:  # les anomalies du plan, relues dans Jira dans la foulée ; Jira indisponible : dit, le plan reste lu
+        out["anomalies"] = lire_bugs_plan(cle)["anomalies"]
+    except Exception as ex:  # noqa: BLE001
+        out["anomalies_erreur"] = str(ex)[:200]
+    try:  # l'historique des statuts du plan et de ses exécutions les plus récentes : le temps passé dans chaque statut
+        from atelier.intelligence import performance_campagnes as pc
+
+        recentes = sorted((e for e in data.get("executions") or [] if e["cle"] in set(cles)), key=lambda e: e.get("cree") or "", reverse=True)[:60]
+        out["historique"] = pc.lire_tickets([(pc.PLAN, cle, {"application": slug}),
+                                              *[(pc.EXECUTION, e["cle"], {"application": slug}) for e in recentes]])["transitions_nouvelles"]
+    except Exception as ex:  # noqa: BLE001
+        out["historique_erreur"] = str(ex)[:200]
+    return out
+
+
 def dossiers_repository() -> dict:
     """Dossiers du Test Repository Xray du projet (copie locale, tout le projet : définitions importées), parents
     compris, avec le nombre de tests (sous-dossiers inclus) et l'application qui les a déclarés."""

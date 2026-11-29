@@ -189,3 +189,13 @@ def test_carte_de_couverture(tmp_path, monkeypatch):
     assert c["tests"] == [{"id": tid, "nom": "Ouvrir les notifications", "cle_xray": "DEMO-1", "statut": "PASS",
                            "fichier": "tests/notifications.robot"}]
     assert next(e for e in c["ecrans"] if e["nom"] == "accueil")["tests"] == [tid]
+
+
+def test_identite_precisee_par_le_texte():
+    """Un resource-id générique (« title ») précisé par un texte n'est pas le même élément avec un autre texte."""
+    from atelier.discovery.connaissance import identifiant_locator as i
+
+    a = i('xpath=//*[@resource-id="${APP_ID}:id/title" and starts-with(@text,"Sélection") and contains(@text,"dates")]')
+    b = i('xpath=//*[@resource-id="com.exemple:id/title" and @text="Récapitulatif"]')
+    assert a.startswith("rid:title|") and b.startswith("rid:title|") and a != b
+    assert i("id=${APP_ID}:id/title") == "rid:title"                              # sans texte : l'identité seule

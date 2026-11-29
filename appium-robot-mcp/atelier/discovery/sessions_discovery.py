@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -46,11 +47,24 @@ def _lire(sid: str) -> dict:
 
 
 def _ecrire(s: dict):
+    """Écriture atomique. L'interface et le serveur MCP de l'agent écrivent la même session : un fichier temporaire par
+    processus, et sous Windows un remplacement refusé pendant que l'autre processus lit le fichier (« Accès refusé »)
+    est réessayé un court instant au lieu d'échouer (vu le 2026-11-28 pendant un déroulé IA)."""
+    import time
+
     _d().mkdir(parents=True, exist_ok=True)
     f = _d() / f"{s['id']}.json"
-    tmp = f.with_suffix(".tmp")
+    tmp = f.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, f)
+    for essai in range(20):
+        try:
+            os.replace(tmp, f)
+            return
+        except PermissionError:
+            if essai == 19:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
 
 
 class _Verrou:
@@ -186,6 +200,8 @@ def creer(config: dict) -> dict:
     if plateforme not in (cfg_app.get("plateformes") or []):
         raise ValueError(f"Plateforme {plateforme} non déclarée pour {cfg_app.get('nom')}.")
     mode = config.get("mode") or "guidee"
+    if cadre.get("mode"):  # le parcours dit qui navigue : son mode s'impose (l'agent ne s'affranchit pas de la confirmation)
+        mode = cadre["mode"]
     if mode not in MODES:
         raise ValueError(f"Mode : {', '.join(MODES)}.")
     entier = lambda k, d: max(1, int(config.get(k) or d))  # noqa: E731
@@ -195,7 +211,7 @@ def creer(config: dict) -> dict:
     s = {"id": sid, "statut": "Préparée", "cree": _maintenant(), "auteur": _auteur(),
          "config": {"app": app, "app_nom": cfg_app.get("nom", app), "build": config.get("build") or cfg_app.get("build", ""),
                     "plateforme": plateforme, "environnement": config.get("environnement") or cadre.get("environnement", ""),
-                    "device": config.get("device", ""), "langue": config.get("langue") or cfg_app.get("langue", "fr"),
+                    "device": config.get("device", "") or _appareil_pilote(config), "langue": config.get("langue") or cfg_app.get("langue", "fr"),
                     "mode": mode, "point_depart": config.get("point_depart") or cadre.get("point_depart", ""),
                     "profondeur": entier("profondeur", 3),
                     "max_ecrans": entier("max_ecrans", 30),
@@ -203,6 +219,7 @@ def creer(config: dict) -> dict:
                     "perimetre_noeud": borne["noeud"] if borne else "",
                     "profil_donnees": _profil_donnees(config.get("profil_donnees") or cadre.get("profil_donnees", "")),
                     "parcours": cadre.get("parcours", ""), "parcours_nom": cadre.get("parcours_nom", ""),
+                    "pilote": cadre.get("pilote", ""), "resultat_attendu": cadre.get("resultat_attendu", ""),
                     "actions_interdites": [a.strip() for a in config.get("actions_interdites") or [] if str(a).strip()]},
          "periodes": [], "annotations": 0, "sensibles": 0}
     _ecrire(s)
@@ -210,6 +227,74 @@ def creer(config: dict) -> dict:
     if cadre:
         parcours_utilisateur.rattacher_session(cadre["parcours"], sid)
     return s
+
+
+# --------------------------------------------------------------------------- confirmation humaine (« L'IA navigue, je confirme »)
+# L'agent (processus MCP) et QAFlow (processus de l'atelier) se parlent par un fichier à côté de la session : l'action
+# proposée y attend la décision de l'automaticien. Une seule action en attente à la fois ; sans réponse, rien n'est fait.
+DELAI_CONFIRMATION_S = 180
+
+
+def _f_attente(sid: str):
+    if "/" in sid or "\\" in sid or ".." in sid:
+        raise KeyError(f"Session inconnue : {sid}")
+    return _d() / f"{sid}.attente"  # pas « .json » : la liste des sessions lit DS-*.json
+
+
+def action_en_attente(sid: str) -> dict | None:
+    f = _f_attente(sid)
+    try:
+        return json.loads(f.read_text("utf-8")) if f.exists() else None
+    except (OSError, ValueError):
+        return None
+
+
+def demander_confirmation(s: dict, action: str, element: dict, locator: str, affiche: str = "",
+                          delai_s: float | None = None) -> None:
+    """Bloque l'action de l'agent jusqu'à la décision de l'automaticien. Acceptée : rend la main ; refusée, sans réponse ou
+    session arrêtée : PermissionError (l'action n'est pas faite)."""
+    sid = s["id"]
+    import re
+
+    from atelier.execution.jdd import CHAMP_SENSIBLE
+
+    lib = (element.get("libelle") or element.get("key") or locator)[:120]
+    if affiche and not re.fullmatch(r"\s*\{\{\s*var\s*:[^}]+\}\}\s*", affiche) and CHAMP_SENSIBLE.search(f"{lib} {locator}"):
+        affiche = "••••"  # valeur littérale dans un champ sensible : jamais affichée ni écrite
+    aid = f"A-{time.time_ns()}"
+    quoi = f"Toucher « {lib} »" if action == "tap" else f"Saisir {affiche or '…'} dans « {lib} »"
+    _f_attente(sid).write_text(json.dumps({"id": aid, "action": action, "quoi": quoi, "element": lib, "locator": locator,
+                                           "texte": affiche, "demande": _maintenant(), "statut": "en attente"}, ensure_ascii=False), "utf-8")
+    _evenement(sid, {"type": "a_confirmer", "detail": f"agent propose : {quoi}"[:300]})
+    fin = time.time() + (DELAI_CONFIRMATION_S if delai_s is None else delai_s)
+    while True:
+        x = action_en_attente(sid)
+        if not x or x.get("id") != aid:
+            raise PermissionError("Demande de confirmation retirée : action non faite.")
+        if x["statut"] == "acceptée":
+            _f_attente(sid).unlink(missing_ok=True)
+            return
+        if x["statut"] == "refusée":
+            _f_attente(sid).unlink(missing_ok=True)
+            raise PermissionError(f"Refusée par l'automaticien{' : ' + x['motif'] if x.get('motif') else ''}. Propose autre chose.")
+        if time.time() >= fin or _lire(sid)["statut"] != "En cours":
+            _f_attente(sid).unlink(missing_ok=True)
+            _evenement(sid, {"type": "refus", "detail": f"sans réponse : {quoi}"[:300]})
+            raise PermissionError("Sans réponse de l'automaticien (ou session arrêtée) : action non faite. Attends ou propose autre chose.")
+        time.sleep(0.4)
+
+
+def decider(sid: str, aid: str, accepter: bool, motif: str = "") -> dict:
+    """L'automaticien répond depuis QAFlow à l'action proposée par l'agent."""
+    with _verrou:
+        x = action_en_attente(sid)
+        if not x or x.get("id") != aid or x.get("statut") != "en attente":
+            raise KeyError("Cette action n'attend plus de réponse.")
+        x.update(statut="acceptée" if accepter else "refusée", motif=str(motif or "").strip()[:300], decide=_maintenant())
+        _f_attente(sid).write_text(json.dumps(x, ensure_ascii=False), "utf-8")
+    _evenement(sid, {"type": "confirmation" if accepter else "refus", "detail": f"{'confirmé' if accepter else 'refusé'} : {x['quoi']}"
+                     + (f" ({x['motif']})" if x.get("motif") else "")})
+    return x
 
 
 def perimetre_actif() -> dict | None:
@@ -233,21 +318,57 @@ def hors_perimetre(eid: str, p: dict | None) -> bool:
     return bool(p and eid and eid in p["connus_au_debut"] and eid not in p["ecrans"])
 
 
-def active() -> dict | None:
+def _appareil_pilote(config: dict) -> str:
+    """Appareil de la session quand l'appelant ne le dit pas (l'agent par le MCP) : celui que ce processus pilote."""
+    if (config.get("plateforme") or "") == "web":
+        return "navigateur"
+    try:
+        from atelier.discovery import session
+
+        return session.etat.get("udid") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def actives() -> list[dict]:
+    """Sessions en cours ou en pause, la plus récente d'abord (une par appareil : l'automaticien sur l'un, l'IA sur l'autre)."""
     d = _d()
+    out = []
     for f in sorted(d.glob("DS-*.json"), reverse=True) if d.exists() else []:
         s = json.loads(f.read_text("utf-8"))
         if s["statut"] in ("En cours", "En pause"):
-            return s
-    return None
+            out.append(s)
+    return out
+
+
+def active() -> dict | None:
+    """LA session de ce processus : celle de l'appareil qu'il pilote quand plusieurs tournent en parallèle (l'interface
+    pilote l'appareil de l'automaticien, le serveur MCP celui de l'agent), sinon la plus récente."""
+    ss = actives()
+    if len(ss) <= 1:
+        return ss[0] if ss else None
+    try:
+        from atelier.discovery import session
+
+        udid = session.etat.get("udid") or ""
+    except Exception:  # noqa: BLE001
+        udid = ""
+    return next((s for s in ss if udid and (s.get("config") or {}).get("device") == udid), ss[0])
+
+
+def _meme_appareil(a: dict, b: dict) -> bool:
+    """Deux sessions se gênent si elles visent le même appareil (ou si l'une n'en précise pas)."""
+    da, db = (a.get("config") or {}).get("device") or "", (b.get("config") or {}).get("device") or ""
+    return not da or not db or da == db
 
 
 def demarrer(sid: str) -> dict:
     with _verrou:
         s = _lire(sid)
-        a = active()
-        if a and a["id"] != sid:
-            raise PermissionError(f"Session {a['id']} déjà en cours : la terminer d'abord.")
+        a = next((x for x in actives() if x["id"] != sid and _meme_appareil(x, s)), None)
+        if a:
+            raise PermissionError(f"Session {a['id']} déjà en cours sur {(a.get('config') or {}).get('device') or 'cet appareil'} : "
+                                  "la terminer d'abord, ou utiliser un autre appareil.")
         if s["statut"] == "Terminée":
             raise ValueError("Session terminée : en créer une nouvelle (les sessions s'enrichissent les unes les autres).")
         if s["statut"] == "Préparée":
@@ -285,12 +406,32 @@ def arreter(sid: str) -> dict:
     _ecrire(s)
     _evenement(sid, {"type": "arret", "detail": f"{s['resultats']['nouveaux_ecrans']} nouvel(aux) écran(s)"})
     if s["config"].get("parcours"):  # les écrans traversés sont proposés au parcours ; jamais d'échec de l'arrêt pour autant
+        rattachement = None
         try:
             from atelier.discovery import parcours_utilisateur
 
-            parcours_utilisateur.session_terminee(s)
+            try:  # écran arrivé sans transition alors que le fil montre le geste qui y a mené : la transition est rattrapée
+                from atelier.discovery import ecoute_web
+
+                ecoute_web.reparer_transitions()
+            except Exception:  # noqa: BLE001 — invariant : la réparation n'empêche jamais de terminer une session
+                pass
+            rattachement = parcours_utilisateur.session_terminee(s)
         except Exception as e:  # noqa: BLE001
             _evenement(sid, {"type": "parcours", "detail": f"écrans non rattachés au parcours : {e}"[:300]})
+        # fin de Discovery : graphe, MBT du parcours, BDD de la session, automatisation prête (sans autre clic)
+        from atelier.discovery import fin_discovery
+
+        if os.environ.get("PYTEST_CURRENT_TEST"):  # tests : synchrone (aucun fil qui survive au projet temporaire)
+            fin_discovery._sans_echec(s, rattachement)
+        else:
+            fin_discovery.en_arriere_plan(s, rattachement)
+    try:  # la découverte a enrichi la carte : le recalibrage la confronte aux scripts, à part, sans rien bloquer
+        from atelier.discovery import recalibrage
+
+        recalibrage.lancer_en_fond()
+    except Exception:  # noqa: BLE001 — invariant : le recalibrage n'empêche jamais de terminer une session
+        pass
     return s
 
 
@@ -529,7 +670,8 @@ def agir(action: str, locator: str = "", element: dict | None = None, confirme: 
         interdite = _interdite_session(s, el)
         verdict = {"classe": "forbidden", "raison": f"action interdite pour la session (« {interdite} »)", "autorise": False,
                    "motif": "Action interdite par la configuration de la session."} if interdite else \
-            classement.autorise(el, "guidee", s["config"].get("environnement", ""), confirme, s["config"]["app"])
+            classement.autorise(el, "guidee", s["config"].get("environnement", ""), confirme, s["config"]["app"],
+                                autorisees=_autorisees_du_parcours(s))
     else:
         verdict = {"classe": "safe", "raison": "retour", "autorise": True, "motif": ""}
     libelle = el.get("libelle") or el.get("key") or locator or "retour"
@@ -571,6 +713,15 @@ def _session_et_element(locator: str, element: dict | None):
     return s, el, ecran
 
 
+def _autorisees_du_parcours(s: dict) -> list[str]:
+    try:
+        from atelier.discovery import parcours_utilisateur
+
+        return parcours_utilisateur.actions_autorisees_session(s)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _consigner(s: dict, liste: str, entree: dict):
     """Saisie ou vérification gardée dans la session : relue, corrigée ou retirée ensuite (jeux de données du parcours)."""
     with _verrou:
@@ -607,14 +758,19 @@ def saisir(locator: str, valeur=None, element: dict | None = None, cle: str = ""
         from atelier.execution import jdd
 
         jeu, champ = str(depuis["jdd"]).strip(), str(depuis.get("champ") or "").strip()
-        brut = ((jdd.lire(donnees._env_du_parcours(parcours) if parcours else "recette", jeu) or {}).get("donnees") or {})
-        if champ not in brut:
-            raise KeyError(f"Champ « {champ} » absent du jeu {jeu}.")
-        if isinstance(brut[champ], str) and "{{" in brut[champ]:
-            raise ValueError(f"{jeu}.{champ} est calculé au run ({brut[champ]}) : choisir une donnée du catalogue, ou taper la valeur.")
+        try:
+            brut = ((jdd.lire(donnees._env_du_parcours(parcours) if parcours else "recette", jeu) or {}).get("donnees") or {})
+        except (FileNotFoundError, KeyError):
+            brut = {}
         nature = donnees.nature_champ(libelle, el.get("input_type") or "")
-        secret = nature["secret"] or bool(donnees.SECRET.search(champ.upper()))  # mot_de_passe d'un jeu : secret, au coffre
-        d = donnees.enregistrer_saisie((cle or champ).upper(), brut[champ], nom=libelle, type_=nature["type"], secret=secret,
+        if champ in brut:
+            if isinstance(brut[champ], str) and "{{" in brut[champ]:
+                raise ValueError(f"{jeu}.{champ} est calculé au run ({brut[champ]}) : choisir une donnée du catalogue, ou taper la valeur.")
+            valeur_jeu, secret = brut[champ], nature["secret"] or bool(donnees.SECRET.search(champ.upper()))  # au coffre
+        else:  # jeu écrit en Robot dans le dépôt (&{JEU}) : un champ sensible ou renvoyé ailleurs devient {{env:…}}
+            valeur_jeu, reference = jdd.valeur_robot(jeu, champ)
+            secret = nature["secret"] and not reference
+        d = donnees.enregistrer_saisie((cle or champ).upper(), valeur_jeu, nom=libelle, type_=nature["type"], secret=secret,
                                        parcours=parcours, role="saisie")
         source = f"jdd {jeu}.{champ}"
     else:
@@ -629,6 +785,64 @@ def saisir(locator: str, valeur=None, element: dict | None = None, cle: str = ""
                               "source": source})
     return {"execute": True, "variable": d["cle"], "nom": d["nom"], "valeur": d["valeur"], "secret": d["secret"], "profil": d["profil"],
             "source": source, "jdd": jeu_test}
+
+
+def noter_saisie_navigateur(locator: str, valeur: str = "", libelle: str = "", sensible: bool = False, type_html: str = "", ecran: str = "") -> dict:
+    """Saisie faite par l'automaticien directement dans le navigateur piloté (pas par le miroir) : même résultat que
+    « saisir », sans rejouer le geste. La valeur devient une donnée du parcours (jeu de données de test) et le scénario
+    dira « je renseigne … avec la donnée … ». Aucun champ n'est écarté : mot de passe, carte ou code sont des données de
+    test comme les autres ; un champ de type mot de passe suit la règle existante des secrets (rangé au coffre)."""
+    from atelier.discovery import donnees, session
+
+    s = active()
+    if not s or s["statut"] != "En cours":
+        return {}
+    libelle = (libelle or "champ").strip()
+    cle = donnees.cle_de_libelle(libelle).upper()
+    if valeur in (None, ""):  # champ vidé : la saisie est consignée, sans donnée
+        session.action_faite("type_text", {"locator": locator, "text": ""})
+        _consigner(s, "saisies", {"date": _maintenant(), "ecran": ecran, "locator": locator, "champ": libelle, "variable": cle, "source": "navigateur (champ vidé)"})
+        return {"variable": cle, "gardee": False}
+    nature = donnees.nature_champ(libelle, type_html)
+    d = donnees.enregistrer_saisie(cle, valeur, nom=libelle, type_=nature["type"], secret=nature["secret"],
+                                   parcours=s["config"].get("parcours", ""), role="saisie")
+    session.action_faite("type_text", {"locator": locator, "text": d["reference"]})  # la référence, jamais la valeur, au fil de la session
+    _consigner(s, "saisies", {"date": _maintenant(), "ecran": ecran, "locator": locator, "champ": libelle, "variable": d["cle"], "source": "navigateur"})
+    return {"variable": d["cle"], "gardee": True}
+
+
+def noter_saisie_agent(locator: str, texte: str) -> dict:
+    """L'agent a saisi par le MCP (type_text) une donnée du référentiel ({{var:CLE}}) : la saisie est consignée dans la
+    session comme celles du miroir et du navigateur, sur l'écran courant. Sans elle, le BDD généré oublierait l'étape
+    « je renseigne … avec la donnée … » (le Checkout ne passe pas sans l'e-mail). Valable web et mobile."""
+    from atelier.discovery import carte, donnees, session
+    from atelier.discovery.observation import observer
+
+    cles = donnees.REF_SAISIE.findall(texte or "")
+    s = active()
+    if not cles or not s or s["statut"] != "En cours":
+        return {}
+    ecran = ""
+    try:
+        ecran = (observer() or {}).get("id", "")
+    except Exception:  # noqa: BLE001 — écran illisible : la saisie reste consignée, sans écran
+        pass
+    libelle = ""
+    try:
+        k = carte.cle_pour_locator(ecran, locator, session.etat.get("platform") or "") if ecran else ""
+        libelle = ((carte.ecran(ecran).get("elements") or {}).get(k) or {}).get("libelle", "") if k else ""
+    except Exception:  # noqa: BLE001
+        pass
+    for cle in dict.fromkeys(cles):
+        nom = libelle
+        if not nom:
+            try:
+                nom = donnees.variable(cle).get("nom") or ""
+            except Exception:  # noqa: BLE001 — variable inconnue : son nom technique
+                nom = ""
+        _consigner(s, "saisies", {"date": _maintenant(), "ecran": ecran, "locator": locator, "champ": nom or cle.lower(),
+                                  "variable": cle, "source": "agent"})
+    return {"ecran": ecran, "variables": list(dict.fromkeys(cles))}
 
 
 def verifier(locator: str, mode: str = "texte", element: dict | None = None, attendu=None, cle: str = "", nom: str = "") -> dict:

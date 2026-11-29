@@ -33,6 +33,73 @@ SECRET_RE = re.compile(r"\{\{\s*env\s*:")
 READ_ONLY_RE = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
 
+# --------------------------------------------------------------------------- jeux écrits en Robot dans le dépôt
+DOSSIERS_ROBOT = ("resources/variables", "resources/data", "data")
+CHAMP_SENSIBLE = re.compile(r"(?i)(mot_?de_?passe|password|passwd|secret|token|pin|cvv|otp|identifiant|login)")
+_DICT = re.compile(r"^&\{([A-Za-z0-9_]+)\}\s*(.*)$")
+_MEMO_ROBOT: dict = {}
+
+
+def _cellules(l: str) -> list[str]:
+    return [c for c in re.split(r"\s{2,}|\t", l.strip()) if c]
+
+
+def jeux_robot() -> list[dict]:
+    """Jeux de données écrits dans le dépôt Robot de l'application, en dictionnaires « &{NOM}  champ=valeur » de la
+    section Variables (resources/variables/*_data.robot…) : la forme des jeux des projets existants, à côté de
+    data/jdd/<env>.yaml. Lecture seule. Une valeur n'est JAMAIS renvoyée pour un champ sensible (mot de passe,
+    identifiant, code…) ni quand elle vient d'une autre variable (${…}, %{…}) : seule la référence est donnée."""
+    racine = projet.racine_code()
+    fichiers = sorted({f for d in DOSSIERS_ROBOT if (racine / d).is_dir() for f in (racine / d).rglob("*.robot")}
+                      | {f for d in DOSSIERS_ROBOT if (racine / d).is_dir() for f in (racine / d).rglob("*.resource")})
+    sig = tuple((str(f), f.stat().st_mtime_ns) for f in fichiers)
+    if _MEMO_ROBOT.get("sig") == sig:
+        return _MEMO_ROBOT["jeux"]
+    jeux = []
+    for f in fichiers:
+        section, courant = "", None
+        for brut in f.read_text("utf-8", errors="replace").splitlines():
+            if brut.startswith("***"):
+                section = brut.strip("* ").lower()
+                courant = None
+                continue
+            if not section.startswith("variable") or not brut.strip() or brut.lstrip().startswith("#"):
+                continue
+            m = _DICT.match(brut)
+            if m:
+                courant = {"jeu": m.group(1), "fichier": f.relative_to(racine).as_posix(), "champs": [], "source": "dépôt Robot"}
+                jeux.append(courant)
+                cellules = _cellules(m.group(2))
+            elif courant and brut.lstrip().startswith("..."):
+                cellules = _cellules(brut.lstrip()[3:])
+            else:
+                courant = None
+                continue
+            for c in cellules:
+                if "=" not in c or c.startswith("#"):
+                    continue
+                champ, valeur = c.split("=", 1)
+                reference = "${" in valeur or "%{" in valeur
+                sensible = bool(CHAMP_SENSIBLE.search(champ))
+                courant["champs"].append({"champ": champ.strip(), "secret": sensible, "reference": valeur.strip() if reference else "",
+                                          "valeur": None if (sensible or reference) else valeur.strip()})
+    _MEMO_ROBOT.update(sig=sig, jeux=jeux)
+    return jeux
+
+
+def valeur_robot(jeu: str, champ: str) -> tuple[str, bool]:
+    """Valeur d'un champ d'un jeu Robot, lue côté serveur pour l'ajouter à un parcours : (valeur, secret). Un champ
+    sensible ou qui renvoie à une autre variable donne une référence {{env:…}} : aucune valeur sensible n'est recopiée."""
+    j = next((x for x in jeux_robot() if x["jeu"] == jeu), None)
+    c = next((x for x in (j or {}).get("champs") or [] if x["champ"] == champ), None)
+    if not c:
+        raise KeyError(f"Champ {champ} introuvable dans le jeu {jeu}.")
+    if c["valeur"] is not None:
+        return c["valeur"], False
+    m = re.search(r"[$%]\{([A-Za-z0-9_]+)", c["reference"])
+    return "{{env:" + (m.group(1) if m else f"{jeu}_{champ}".upper()) + "}}", True
+
+
 # --------------------------------------------------------------------------- fichiers
 def _jdd_dir() -> Path:
     return projet.racine_code() / os.environ.get("JDD_DIR", "data/jdd")
@@ -253,7 +320,8 @@ def ecrire_fichier_variables(resolus: dict, chemin: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- import CSV / JSON
-CLE_SENSIBLE = re.compile(r"(?i)(password|passwd|mot_?de_?passe|mdp|secret|token|jeton|api_?key|pin|iban|carte|cvv)")
+# mot entier du nom de champ (séparé par _ ou en bord) : « pin » est sensible, « shipping » ne l'est pas
+CLE_SENSIBLE = re.compile(r"(?i)(?:^|_)(password|passwd|mot_?de_?passe|mdp|secret|token|jeton|api_?key|pin|code_pin|iban|carte|cvv)(?:_|$|s_|s$)")
 
 
 def _jeux_importes(contenu: str, format_: str) -> dict:

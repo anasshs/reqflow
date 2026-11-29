@@ -62,8 +62,12 @@ def appel_direct(lecture: dict, systeme: str, champ: str, deposer: Callable[[lis
     les outils MCP indiqués. Le dépôt passe par les mêmes contrôles que celui de Cursor."""
     from atelier.intelligence import fournisseur_ia as ia
 
-    if ia.fournisseur() == "cursor":
-        return {"disponible": False, "raison": f"Fournisseur « cursor » : demander à Cursor (outils MCP {outils_cursor})."}
+    if ia.fournisseur() == "cursor":  # l'agent choisi (Cursor ou Claude Code) fait le jugement par le MCP
+        sujet = str(lecture.get("cle") or "") if isinstance(lecture, dict) else ""
+        premier = outils_cursor.split()[0]
+        return ia.confier_a_l_agent(f"Jugement IA · {premier}{' · ' + sujet if sujet else ''}",
+                                    f"Jugement demandé par l'atelier{' pour ' + sujet if sujet else ''} : lis les éléments à juger, "
+                                    "juge chacun avec une justification, puis dépose tes jugements.", outils_cursor)
     if not ia.configure():
         return {"disponible": False, "raison": f"IA « {ia.fournisseur()} » non disponible : présélection par règles uniquement (secours)."}
     brut = ia.completer(systeme, json.dumps(lecture, ensure_ascii=False), jetons)

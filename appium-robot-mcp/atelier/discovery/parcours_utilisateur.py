@@ -25,13 +25,27 @@ from datetime import datetime
 
 from atelier.domain import projet
 
-PILOTES = {"moi": "Je navigue", "cursor": "Cursor navigue"}
+# Qui navigue pendant le déroulé, et le mode de la session Discovery qui en découle (imposé : l'agent ne le choisit pas) :
+# - moi : l'automaticien navigue sur le miroir ; l'IA capture (session guidée) ;
+# - ia_confirme : l'agent navigue, chaque action (tap, saisie) attend la confirmation de l'automaticien (session assistée) ;
+# - ia : l'agent navigue seul du point de départ au résultat attendu (session autonome).
+PILOTES = {"moi": "Je navigue", "ia_confirme": "L'IA navigue, je confirme chaque action", "ia": "L'IA navigue seule"}
+MODE_PILOTE = {"moi": "guidee", "ia_confirme": "assistee", "ia": "autonome"}
+ANCIENS_PILOTES = {"cursor": "ia"}  # « Cursor navigue » (avant 2026-11-26) : l'agent navigue seul
+
+
+def pilote(p: dict) -> str:
+    v = str(p.get("pilote") or "moi")
+    v = ANCIENS_PILOTES.get(v, v)
+    return v if v in PILOTES else "moi"
+
 STATUTS = ("Brouillon", "Prêt", "En cours", "Exploré", "Validé", "Archivé")
 TYPES_EXIGENCE = ("epic", "user_story", "bug")
-LIMITES = {"nom": 120, "objectif": 1000, "point_depart": 150, "resultat_attendu": 1000, "environnement": 60}
+LIMITES = {"nom": 120, "objectif": 1000, "point_depart": 150, "point_depart_ecran": 80, "resultat_attendu": 1000, "environnement": 60}
 LIBELLES = {"nom": "nom", "objectif": "objectif", "point_depart": "point de départ", "resultat_attendu": "résultat attendu",
             "exigences": "exigences", "profil_donnees": "profil de données", "plateforme": "plateforme",
-            "environnement": "environnement", "pilote": "qui navigue"}
+            "environnement": "environnement", "pilote": "qui navigue", "actions_autorisees": "actions autorisées pendant le Discovery",
+            "point_depart_ecran": "écran de départ"}
 JOURNAL_MAX = 300
 _ID = re.compile(r"^PU-[a-z0-9_]{1,60}$")
 _verrou = threading.RLock()
@@ -147,11 +161,65 @@ def _controler(champs: dict, p: dict, app: str) -> dict:
             raise ValueError(f"Plateforme {plateforme} non déclarée pour l'application ({', '.join(declarees) or 'aucune'}).")
         out["plateforme"] = plateforme
     if "pilote" in champs:
-        pilote = str(champs["pilote"] or "moi").strip()
-        if pilote not in PILOTES:
+        v = str(champs["pilote"] or "moi").strip()
+        v = ANCIENS_PILOTES.get(v, v)
+        if v not in PILOTES:
             raise ValueError(f"Qui navigue : {', '.join(PILOTES)}.")
-        out["pilote"] = pilote
+        out["pilote"] = v
+    if "actions_autorisees" in champs:
+        out["actions_autorisees"] = _actions_autorisees(champs["actions_autorisees"])
+    if "point_depart_ecran" in champs:  # écran connu de la carte : l'agent y va directement (chemin rejoué)
+        eid = _texte("point_depart_ecran", champs["point_depart_ecran"])
+        if eid:
+            try:
+                e = carte.ecran(eid)
+            except KeyError:
+                raise ValueError(f"Écran de départ inconnu de la carte : {eid}.") from None
+            eid = e["id"]
+            if not str(champs.get("point_depart") or "").strip():  # le nom de l'écran choisi, sauf texte donné avec
+                out["point_depart"] = e.get("nom") or e.get("titre") or eid
+        out["point_depart_ecran"] = eid
     return out
+
+
+def _actions_autorisees(v) -> list[str]:
+    """Actions que le parcours autorise pendant ses sessions Discovery (motif de la liste rouge comme « checkout », ou
+    libellé d'action sensible comme « Ajouter au panier ») : liste, ou texte séparé par des virgules / retours à la ligne.
+    Décision humaine du cadrage, journalisée ; jamais déduite par l'IA."""
+    brut = v if isinstance(v, list) else re.split(r"[,\n;]", str(v or ""))
+    out = list(dict.fromkeys(str(x).strip() for x in brut if str(x).strip()))
+    if len(out) > 20 or any(len(x) > 60 for x in out):
+        raise ValueError("Actions autorisées : 20 au plus, 60 caractères chacune.")
+    return out
+
+
+def _extrait_profil(tache: str, parcours: str = "") -> dict:
+    try:
+        from atelier.discovery import profil
+
+        return profil.extrait(tache, parcours=parcours)
+    except Exception:  # noqa: BLE001 — profil illisible : l'agent part de l'observation seule
+        return {}
+
+
+def actions_autorisees_application() -> list[str]:
+    """Actions autorisées par les parcours (non archivés) de l'application active : elles valent aussi quand l'agent
+    automatise les tests de ces parcours hors session Discovery (clic de contrôle, mise au point d'un locator)."""
+    try:
+        return list(dict.fromkeys(a for p in _tous(_app()) if not p.get("archive") for a in p.get("actions_autorisees") or []))
+    except Exception:  # noqa: BLE001 — aucune application : aucune autorisation en plus
+        return []
+
+
+def actions_autorisees_session(s: dict | None) -> list[str]:
+    """Actions autorisées par le parcours de cette session Discovery (vide sans parcours)."""
+    pid = ((s or {}).get("config") or {}).get("parcours") or ""
+    if not pid:
+        return []
+    try:
+        return list(_lire(pid).get("actions_autorisees") or [])
+    except (KeyError, FileNotFoundError, OSError, ValueError):
+        return []
 
 
 # --------------------------------------------------------------------------- Knowledge Graph
@@ -235,17 +303,23 @@ def _ecrans(p: dict) -> list[dict]:
     from atelier.discovery import carte
     from atelier.domain import declarations
 
-    relations = declarations.charger()["relations"] if p.get("ecrans") else {}
+    from atelier.domain import memo
+
+    # lus une fois par calcul d'écran (la couverture ouvre tous les parcours : 24 relectures de la carte et des déclarations)
+    relations = memo.memoiser(("declarations",), declarations.charger)["relations"] if p.get("ecrans") else {}
     dernier = set((p.get("deroules") or [{}])[-1].get("chemin") or [])
-    out = []
+    out, liste = [], memo.memoiser(("carte.ecrans", carte.app_courante()), carte.ecrans) if p.get("ecrans") else []
     for eid in p.get("ecrans", []):
         try:
-            e = carte.ecran(eid)
+            e = carte.ecran(eid, liste=liste)
         except KeyError:
             out.append({"id": eid, "nom": eid, "connu": False, "lien": "écran absent de la carte"})
             continue
         r = relations.get(f"{p['noeud']}|contient|ecran:{e.get('nom') or e['id']}") or {}
+        vues = {pf: v.get("vignette") for pf, v in (e.get("plateformes") or {}).items() if isinstance(v, dict) and v.get("vignette")}
+        vignette = vues.get(p.get("plateforme") or "") or next(iter(vues.values()), "")  # capture de la plateforme du parcours d'abord
         out.append({"id": eid, "nom": e.get("nom") or e.get("titre") or eid, "titre": e.get("titre", ""), "module": e.get("module", ""),
+                    "vignette": vignette,
                     "nomme": bool(e.get("nom")), "connu": True, "lien": r.get("statut") or "sans lien",
                     "au_dernier_deroule": eid in dernier})
     return out
@@ -298,16 +372,49 @@ def _controles(p: dict, exigences: list[dict], donnees_: dict | None) -> dict:
                               f"{', '.join(x['cle'] for x in donnees_['bloquees'][:6])}.")
     if PRODUCTION.search(str(p.get("environnement") or "")):
         avertissements.append("Environnement de production : explorer de préférence en recette. Les actions sensibles restent bloquées ; "
-                              + ("Cursor navigue seul, sans revue avant chaque clic." if p.get("pilote") == "cursor"
-                                 else "aucune donnée réelle à saisir."))
-    if not p.get("objectif") or not p.get("resultat_attendu"):
-        avertissements.append("Objectif ou résultat attendu vide : Cursor ne saura pas où s'arrêter.")
+                              + ({"ia": "L'IA navigue seule, sans revue avant chaque clic.",
+                                  "ia_confirme": "l'IA navigue, chaque action attend ta confirmation."}.get(pilote(p))
+                                 or "aucune donnée réelle à saisir."))
+    if pilote(p) != "moi" and not p.get("resultat_attendu"):
+        bloquants.append("L'IA navigue : écrire le résultat attendu, c'est sa condition d'arrêt.")
+    elif not p.get("objectif") or not p.get("resultat_attendu"):
+        avertissements.append("Objectif ou résultat attendu vide : l'IA ne saura pas ce que le test doit prouver.")
+    if pilote(p) != "moi" and not p.get("point_depart_ecran"):
+        avertissements.append("Point de départ non choisi parmi les écrans connus : l'agent devra trouver le chemin lui-même.")
+    if pilote(p) != "moi":
+        rouges = liste_rouge_sur_le_chemin(p)
+        if rouges:
+            avertissements.append(f"L'objectif passe par {', '.join('« ' + x + ' »' for x in rouges)}, dans la liste rouge de "
+                                  f"l'application pour « {p.get('environnement') or 'cet environnement'} » : l'IA s'y arrêtera. "
+                                  "Si le parcours doit y passer, l'ajouter aux actions autorisées du parcours (cadrage).")
     return {"pret": not bloquants, "bloquants": bloquants, "avertissements": avertissements}
 
 
+def liste_rouge_sur_le_chemin(p: dict) -> list[str]:
+    """Motifs de la liste rouge de l'application (non levés pour l'environnement du parcours) que l'objectif ou le
+    résultat attendu nomment : l'agent buterait dessus en cours de route (déroulé IA du 2026-11-28 sur « Checkout »).
+    Ce qui est écrit à la négative (« ne jamais payer ») ne compte pas. Lecture seule."""
+    try:
+        from atelier.discovery import carte, classement
+
+        app = p.get("app") or None
+        r = classement.regles(app)
+        motifs = (r.get("liste_rouge") or {}).get("textes") or carte.LISTE_ROUGE_DEFAUT
+        leves = set(r.get("liste_rouge_levee", {}).get(str(p.get("environnement") or "").strip(), []))
+    except Exception:  # noqa: BLE001 — application inconnue : rien à signaler
+        return []
+    texte = f"{p.get('objectif') or ''}. {p.get('resultat_attendu') or ''}"
+    texte = re.sub(r"(?i)\b(ne|n')\s*(jamais|pas|rien)\b[^.;,]*|\bsans\b[^.;,]*", " ", texte)  # les interdits écrits ne sont pas le chemin
+    autorisees = [str(x) for x in p.get("actions_autorisees") or []]
+
+    def couvert(m: str) -> bool:  # « checkout » autorisé, ou un libellé qui contient le motif (« Shipping & Payment Info »)
+        return any(m.replace("\\b", "").lower() == a.lower() or re.search(m, a, re.I) for a in autorisees)
+    return [m.replace("\\b", "") for m in motifs if m not in leves and not couvert(m) and re.search(m, texte, re.I)]
+
+
 def _resume(p: dict) -> dict:
-    return {**{k: p.get(k, "") for k in ("id", "nom", "objectif", "profil_donnees", "plateforme", "environnement", "pilote",
-                                           "auteur", "cree", "modifie", "noeud")},
+    return {**{k: p.get(k, "") for k in ("id", "nom", "objectif", "profil_donnees", "plateforme", "environnement",
+                                           "auteur", "cree", "modifie", "noeud")}, "pilote": pilote(p),
             "exigences": list(p.get("exigences", [])), "statut": statut(p), "sessions": len(p.get("sessions", [])),
             "ecrans": len(p.get("ecrans", [])), "archive": bool(p.get("archive")), "valide": p.get("valide")}
 
@@ -338,7 +445,11 @@ def options() -> dict:
             "profils": [{"nom": x["nom"], "nature": x["nature"], "description": x["description"], "variables": len(x["variables"])}
                         for x in donnees.profils()],
             "environnements": envs, "pilotes": PILOTES,
-            "ecrans": sorted({e.get("nom") or e.get("titre") or e["id"] for e in carte.ecrans()})}
+            "ecrans": sorted({e.get("nom") or e.get("titre") or e["id"] for e in carte.ecrans()}),
+            # point de départ choisi parmi les écrans connus : l'agent y va directement (goto_screen)
+            "ecrans_carte": sorted(({"id": e["id"], "nom": e.get("nom") or e.get("titre") or e["id"], "module": e.get("module") or "",
+                                     "plateformes": sorted((e.get("plateformes") or {}).keys()) if isinstance(e.get("plateformes"), dict)
+                                     else list(e.get("plateformes") or [])} for e in carte.ecrans()), key=lambda x: (x["module"], x["nom"]))}
 
 
 def obtenir(pid: str) -> dict:
@@ -347,7 +458,9 @@ def obtenir(pid: str) -> dict:
     exigences, donnees_ = _exigences(p), _donnees(p)
     ecrans = _ecrans(p)
     return {**_resume(p), "statut": statut(p, sessions), "point_depart": p.get("point_depart", ""),
-            "resultat_attendu": p.get("resultat_attendu", ""), "app": p.get("app", ""), "exigences": exigences,
+            "point_depart_ecran": p.get("point_depart_ecran", ""), "point_arrivee_ecran": p.get("point_arrivee_ecran", ""), "acces_depart": acces_depart(p),
+            "pilotes": PILOTES, "resultat_attendu": p.get("resultat_attendu", ""), "app": p.get("app", ""), "exigences": exigences,
+            "actions_autorisees": list(p.get("actions_autorisees") or []), "liste_rouge_sur_le_chemin": liste_rouge_sur_le_chemin(p),
             "donnees": donnees_, "controles": _controles(p, exigences, donnees_), "sessions": sessions, "ecrans": ecrans,
             "ecrans_a_valider": sum(e.get("lien") == "à valider" for e in ecrans),
             "session_active": next((s["id"] for s in sessions if s["statut"] in ("En cours", "En pause")), ""),
@@ -371,7 +484,7 @@ def enregistrer(pid: str = "", champs: dict | None = None) -> dict:
                 raise ValueError(f"Ce parcours appartient à l'application « {p.get('app')} », pas à l'application active.")
         else:
             p = {"app": app, "nom": "", "objectif": "", "point_depart": "", "resultat_attendu": "", "exigences": [], "profil_donnees": "",
-                 "plateforme": "", "environnement": "", "pilote": "moi", "sessions": [], "deroules": [], "ecrans": [], "historique": []}
+                 "plateforme": "", "environnement": "", "pilote": "moi", "point_depart_ecran": "", "sessions": [], "deroules": [], "ecrans": [], "historique": []}
             if "nom" not in champs:
                 raise ValueError("Le nom du parcours est obligatoire.")
             plats = (carte.config_app() or {}).get("plateformes") or []
@@ -400,8 +513,8 @@ def enregistrer(pid: str = "", champs: dict | None = None) -> dict:
 def dupliquer(pid: str, nom: str) -> dict:
     """Nouveau parcours avec le même cadrage (variante d'un parcours) ; les déroulés et les écrans ne sont pas repris."""
     p = _lire(pid)
-    return enregistrer("", {"nom": nom, **{c: p.get(c) for c in ("objectif", "point_depart", "resultat_attendu", "exigences",
-                                                                   "profil_donnees", "plateforme", "environnement", "pilote")}})
+    return enregistrer("", {"nom": nom, **{c: p.get(c) for c in ("objectif", "point_depart", "point_depart_ecran", "resultat_attendu", "exigences",
+                                                                   "profil_donnees", "plateforme", "environnement", "pilote", "actions_autorisees")}})
 
 
 def archiver(pid: str, archive: bool = True, motif: str = "") -> dict:
@@ -430,7 +543,8 @@ def cadre_session(pid: str, app: str = "") -> dict:
         raise ValueError(f"Le parcours {pid} appartient à l'application « {p.get('app')} ».")
     return {"parcours": pid, "parcours_nom": p["nom"], "perimetre": p["nom"], "point_depart": p.get("point_depart", ""),
             "profil_donnees": p.get("profil_donnees", ""), "environnement": p.get("environnement", ""),
-            "plateforme": p.get("plateforme", "")}
+            "plateforme": p.get("plateforme", ""), "pilote": pilote(p), "mode": MODE_PILOTE[pilote(p)],
+            "resultat_attendu": p.get("resultat_attendu", "")}
 
 
 def rattacher_session(pid: str, sid: str):
@@ -460,12 +574,19 @@ def chemin_de_session(sid: str) -> list[str]:
 
     evts = sessions_discovery.timeline(sid, 5000)
     chemin: list[str] = []
-    for e in evts:
+    derniere = -1
+    for i, e in enumerate(evts):
         if e.get("type") == "transition" and e.get("vers"):
+            derniere = i
             for x in ([e["de"]] if e.get("de") and not chemin else []) + [e["vers"]]:
                 if not chemin or chemin[-1] != x:
                     chemin.append(x)
     if chemin:
+        # écran atteint après la dernière transition, sans transition reliée (page qui a changé après sa relecture) :
+        # c'est souvent l'écran d'arrivée du parcours, il ne doit pas disparaître du déroulé
+        for e in evts[derniere + 1:]:
+            if e.get("type") == "ecran" and e.get("ecran") and e["ecran"] not in chemin:
+                chemin.append(e["ecran"])
         return chemin
     for e in evts:
         if e.get("type") == "ecran" and e.get("ecran") and (not chemin or chemin[-1] != e["ecran"]):
@@ -585,6 +706,124 @@ def valider(pid: str, ecrans: list[str] | None = None) -> dict:
     return obtenir(pid)
 
 
+def valider_ecrans(pid: str, ecrans: list[str]) -> dict:
+    """Décision humaine, écran par écran ou en lot : les écrans choisis sont confirmés dans le parcours (lien « contient »
+    validé dans le Knowledge Graph). Contrairement à valider(), les écrans non choisis ne sont NI retirés NI rejetés : ils
+    restent « à valider »."""
+    from atelier.discovery import connaissance
+    from atelier.domain import declarations, roles
+
+    roles.exiger("construire")
+    with _verrou:
+        p = _lire(pid)
+        choisis = [e for e in dict.fromkeys(ecrans or []) if e in (p.get("ecrans") or [])]
+        if not choisis:
+            raise ValueError("Aucun écran du parcours choisi.")
+        relations = declarations.charger()["relations"]
+        faits = 0
+        for eid in choisis:
+            try:
+                rid = _relation_ecran(p, eid)
+            except KeyError:
+                continue  # écran absent de la carte : rien à confirmer
+            r = relations.get(rid)
+            if r is None:
+                de, _, vers = rid.split("|")
+                declarations.ajouter_relation(de, vers, "contient", source=f"validation de l'écran dans le parcours {pid} par {_utilisateur()}")
+                declarations.valider_relation(rid)
+            elif r.get("statut") != "validé":
+                declarations.valider_relation(rid)
+            else:
+                continue
+            faits += 1
+        _journal(p, "écrans validés", detail=f"{faits} écran(s) confirmé(s) dans le parcours")
+        p["modifie"] = _maintenant()
+        _ecrire(p)
+    connaissance.vider_cache()
+    return {"valides": faits, "parcours": obtenir(pid)}
+
+
+def definir_depart(pid: str, ecran: str, en_amont: list[str] | None = None) -> dict:
+    """Décision humaine : le parcours COMMENCE à cet écran. Ce qui précède (connexion, tableau de bord, menus traversés
+    pour y arriver) n'est pas le parcours : ces écrans `en_amont` en sont retirés (voir retirer_ecrans), l'écran devient
+    l'écran de départ du cadrage (celui où l'agent se rend avant de dérouler). Le Knowledge Graph et la couverture suivent."""
+    from atelier.domain import roles
+
+    roles.exiger("construire")
+    with _verrou:
+        p = _lire(pid)
+        if ecran not in (p.get("ecrans") or []):
+            raise ValueError("Cet écran n'est pas dans le parcours.")
+    amont = [e for e in dict.fromkeys(en_amont or []) if e != ecran and e in p["ecrans"]]
+    retires = retirer_ecrans(pid, amont)["retires"] if amont else 0
+    with _verrou:
+        p = _lire(pid)
+        p["point_depart_ecran"] = ecran
+        _journal(p, "écran de départ", detail=f"départ fixé, {retires} écran(s) en amont retiré(s)")
+        p["modifie"] = _maintenant()
+        _ecrire(p)
+    from atelier.discovery import connaissance
+
+    connaissance.vider_cache()
+    return {"depart": ecran, "retires": retires, "parcours": obtenir(pid)}
+
+
+def definir_arrivee(pid: str, ecran: str = "") -> dict:
+    """Décision humaine : le parcours S'ARRÊTE à cet écran (ex. le panier, pas le paiement). Les tests proposés par le
+    MBT n'iront pas plus loin : c'est son état final. ecran vide : l'arrivée n'est plus imposée."""
+    from atelier.domain import roles
+
+    roles.exiger("construire")
+    with _verrou:
+        p = _lire(pid)
+        if ecran and ecran not in (p.get("ecrans") or []):
+            raise ValueError("Cet écran n'est pas dans le parcours.")
+        p["point_arrivee_ecran"] = ecran
+        _journal(p, "écran d'arrivée", detail="arrivée fixée" if ecran else "arrivée libre")
+        p["modifie"] = _maintenant()
+        _ecrire(p)
+    from atelier.discovery import connaissance
+
+    connaissance.vider_cache()
+    return {"arrivee": ecran, "parcours": obtenir(pid)}
+
+
+def retirer_ecrans(pid: str, ecrans: list[str]) -> dict:
+    """Décision humaine : ces écrans ne font PAS partie du parcours (traversés par erreur pendant un déroulé, ou repris
+    à tort d'un dépôt). Leur lien « contient » quitte le Knowledge Graph (rejeté s'il était à valider, supprimé s'il
+    était validé) et ils ne seront plus reproposés ; la couverture du parcours se recalcule sans eux."""
+    from atelier.discovery import connaissance
+    from atelier.domain import declarations, roles
+
+    roles.exiger("construire")
+    with _verrou:
+        p = _lire(pid)
+        choisis = [e for e in dict.fromkeys(ecrans or []) if e in (p.get("ecrans") or [])]
+        if not choisis:
+            raise ValueError("Aucun écran du parcours choisi.")
+        if len(choisis) >= len(p["ecrans"]):
+            raise ValueError("Garder au moins un écran, ou archiver le parcours.")
+        relations = declarations.charger()["relations"]
+        for eid in choisis:
+            try:
+                rid = _relation_ecran(p, eid)
+                r = relations.get(rid)
+                if r is not None and r.get("statut") != "validé":
+                    declarations.rejeter(rid, f"retiré du parcours {pid} par {_utilisateur()}")
+                elif r is not None:
+                    declarations.supprimer_relation(rid, "validé")
+            except KeyError:
+                pass  # écran absent de la carte : il sort seulement de la liste du parcours
+            p["ecrans"].remove(eid)
+            if eid not in p.setdefault("ecrans_retires", []):
+                p["ecrans_retires"].append(eid)
+        _journal(p, "écrans retirés", detail=f"{len(choisis)} écran(s) retiré(s) du parcours")
+        p["modifie"] = _maintenant()
+        _ecrire(p)
+    connaissance.vider_cache()
+    return {"retires": len(choisis), "parcours": obtenir(pid)}
+
+
 # --------------------------------------------------------------------------- pour la corrélation et pour l'agent
 def exigences_des_ecrans() -> dict:
     """{écran de la carte: {clé d'exigence: [noms des parcours]}} pour l'application active : les exigences d'un
@@ -607,16 +846,188 @@ def exigences_des_ecrans() -> dict:
     return _index["valeur"]
 
 
+def acces_depart(p: dict) -> dict:
+    """Comment l'agent rejoint le point de départ : le chemin connu de la carte, et les étapes déjà automatisées qui y
+    mènent dans les tests du dépôt (préambule Given / And à reproduire à l'écran)."""
+    a = _acces_carte(p)
+    noms = [a.get("nom") or "", p.get("point_depart") or ""]
+    if a.get("ecran"):
+        try:
+            from atelier.discovery import carte
+
+            e = carte.ecran(a["ecran"])
+            noms += [e.get("titre") or "", *(e.get("alias") or [])]
+        except Exception:  # noqa: BLE001 — écran disparu : les noms connus suffisent
+            pass
+    a["etapes_connues"] = etapes_vers_depart(noms)
+    if a["etapes_connues"]["etapes"] and not a.get("trouve"):
+        a["note"] = (f"Pas de chemin complet dans la carte, mais {a['etapes_connues']['tests']} test(s) du dépôt y arrivent déjà : "
+                     "l'agent reproduit leurs étapes à l'écran (connexion avec les données du profil).")
+    return a
+
+
+def _acces_carte(p: dict) -> dict:
+    """Chemin de la carte vers le point de départ : le chemin le plus fiable de la carte, depuis l'écran d'ouverture de
+    l'application jusqu'à l'écran choisi (transitions déjà vues, rejouées par goto_screen). Les saisies (connexion…) n'y
+    figurent pas : l'agent les fait avec les données du profil, par référence {{var:CLE}}.
+    {ecran, nom, depuis, trouve, etapes: [{de, vers, action}], note}"""
+    eid = p.get("point_depart_ecran") or ""
+    if not eid:
+        return {"ecran": "", "nom": p.get("point_depart", ""), "trouve": False, "etapes": [],
+                "note": "Point de départ en texte libre : l'agent cherche l'écran lui-même." if p.get("point_depart") else ""}
+    from atelier.discovery import carte, sessions_discovery
+
+    try:
+        e = carte.ecran(eid)
+    except KeyError:
+        return {"ecran": eid, "nom": p.get("point_depart", ""), "trouve": False, "etapes": [],
+                "note": "Écran de départ disparu de la carte (fusionné ou supprimé) : le choisir à nouveau."}
+
+    def nom(x: str) -> str:
+        try:
+            y = carte.ecran(x)
+            return y.get("nom") or y.get("titre") or x
+        except KeyError:
+            return x
+
+    try:
+        c = sessions_discovery.chemin(eid, plateforme=p.get("plateforme") or "")
+    except Exception as ex:  # noqa: BLE001 — carte sans écran d'ouverture : dit, jamais bloquant
+        return {"ecran": eid, "nom": e.get("nom") or eid, "trouve": False, "etapes": [], "note": f"Chemin non calculable : {ex}"}
+    etapes = []
+    for t in c["etapes"]:
+        a = t.get("action") or {}
+        etapes.append({"de": nom(t["de"]), "vers": nom(t["vers"]),
+                       "action": a.get("libelle") or a.get("cle") or a.get("texte") or a.get("type") or "action"})
+    if c["depuis"] == eid:
+        note = "C'est l'écran d'ouverture de l'application : rien à rejouer."
+    elif c["trouve"]:
+        note = f"{len(etapes)} transition(s) connue(s), rejouée(s) par goto_screen sans confirmation (navigation déjà vue)."
+    else:
+        note = ("Aucun chemin connu dans la carte depuis l'écran d'ouverture (souvent une connexion à saisir) : l'agent "
+                "passe la connexion avec les données du profil, puis goto_screen depuis l'écran atteint.")
+    return {"ecran": eid, "nom": e.get("nom") or e.get("titre") or eid, "depuis": nom(c["depuis"]) if c.get("depuis") else "",
+            "trouve": bool(c["trouve"]), "etapes": etapes, "note": note}
+
+
+_SYNONYMES = {"dashboard": "tableau bord accueil", "login": "connexion", "home": "accueil", "accounts": "comptes",
+              "transfer": "virement", "settings": "parametres reglages"}
+_MOTS_VIDES = {"sur", "les", "des", "une", "est", "que", "suis", "dans", "ecran", "page", "vers", "avec", "pour", "the", "mes", "mon", "ses"}
+_GIVEN = re.compile(r"^(given|and|étant donné|etant donne|et|soit)\b", re.I)
+
+
+def _mots(t: str) -> set[str]:
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower()
+    mots = set(re.findall(r"[a-z0-9]{3,}", t.replace("_", " ")))
+    for m in list(mots):
+        mots |= set(_SYNONYMES.get(m, "").split())
+    return mots - _MOTS_VIDES
+
+
+def etapes_vers_depart(noms: list[str]) -> dict:
+    """Étapes déjà automatisées qui mènent au point de départ : le préambule (Given / And) des tests Robot du dépôt qui
+    passent par cet écran (ex. « Le Compte De Connexion Est → Je Suis Sur L'Écran De Connexion → Je Me Connecte → Je Suis
+    Sur Mes Opérations »). Le préambule le plus fréquent l'emporte. {etapes, tests, exemple} ; vide si rien ne correspond."""
+    voulus = set().union(*(_mots(n) for n in noms if n)) if any(noms) else set()
+    if not voulus:
+        return {"etapes": [], "tests": 0, "exemple": ""}
+    try:
+        from atelier.execution import depot_robot
+
+        inv = depot_robot.lire_depot()
+    except Exception:  # noqa: BLE001 — dépôt illisible : pas d'étapes connues
+        return {"etapes": [], "tests": 0, "exemple": ""}
+    from collections import Counter
+
+    prefixes, exemples, surplus = Counter(), {}, {}
+    for t in inv["tests"].values():
+        appels = [a for a in t.get("appels") or [] if _GIVEN.match(a)]
+        for i, a in enumerate(appels):
+            sans_mot = _GIVEN.sub("", a).strip()
+            m = _mots(sans_mot)
+            # l'étape qui « arrive » sur l'écran (Je Suis Sur…, J'Ouvre…) et le nomme (deux mots en commun s'il en a deux)
+            if len(voulus & m) >= min(2, len(voulus)) and re.search(r"(?i)\b(suis|sur|ouvre|acc[eè]de|arrive|affich)", sans_mot):
+                cle = tuple(appels[:i + 1])
+                prefixes[cle] += 1
+                exemples.setdefault(cle, t["id"])
+                surplus[cle] = len(m - voulus)  # mots en plus de l'écran : « … Et Je Dispose D'Un Compte Titres »
+                break
+    if not prefixes:
+        return {"etapes": [], "tests": 0, "exemple": ""}
+    cle, n = max(prefixes.items(), key=lambda x: (-surplus[x[0]], x[1], -len(x[0])))  # l'étape la plus juste, puis la plus courante
+    return {"etapes": list(cle), "tests": n, "exemple": exemples[cle]}
+
+
+CONSIGNE_PILOTE = {
+    "moi": "L'automaticien navigue : suis-le, propose ce que tu comprends, ne touche pas l'écran.",
+    "ia_confirme": "Tu navigues, l'automaticien confirme : chaque tap et chaque saisie attend son accord dans QAFlow (jusqu'à "
+                   "3 minutes). Une action refusée : lis le motif, propose autre chose ; ne la retente pas telle quelle.",
+    "ia": "Tu navigues seul, sans confirmation : reste strictement dans le parcours ; les actions sensibles restent classées "
+          "par l'atelier (une action refusée ne se contourne pas).",
+}
+
+
 def demande_cursor(p: dict) -> str:
-    """Demande précise à Cursor pour dérouler ce parcours (au lieu d'une demande générique d'exploration)."""
-    pid = p["id"]
-    return (f"Déroule avec moi le parcours utilisateur « {p['nom']} » ({pid}). Commence par discovery_parcours_cadre(\"{pid}\") : "
+    """Demande précise à l'agent pour dérouler ce parcours : rejoindre le point de départ par le chemin connu, avancer
+    jusqu'au résultat attendu (sa condition d'arrêt), le vérifier, terminer."""
+    pid, a, pl = p["id"], acces_depart(p), pilote(p)
+    if a.get("ecran") and a.get("trouve"):
+        trajet = " → ".join([a.get("depuis") or "ouverture"] + [x["vers"] for x in a["etapes"]])
+        depart = f"Rejoins l'écran de départ « {a['nom']} » par goto_screen(\"{a['ecran']}\") : la carte connaît le chemin ({trajet})."
+    elif a.get("ecran"):
+        depart = (f"Rejoins l'écran de départ « {a['nom']} » ({a['ecran']}) : la carte n'a pas de chemin complet depuis "
+                  "l'ouverture ; passe la connexion avec les données du profil (saisie par {{var:CLE}}), puis "
+                  f"goto_screen(\"{a['ecran']}\").")
+    else:
+        depart = f"Rejoins le point de départ « {p.get('point_depart') or 'écran d’ouverture'} »."
+    connues = (a.get("etapes_connues") or {}).get("etapes") or []
+    if connues:
+        depart += (" Les tests du dépôt y arrivent déjà par ces étapes (reproduis-les à l'écran, dans cet ordre ; ce seront "
+                   "aussi les étapes « Étant donné » du scénario) : " + " → ".join(connues) + ".")
+    attendu = p.get("resultat_attendu") or ""
+    arret = (f"CONDITION D'ARRÊT : « {attendu} ». Dès que l'écran le montre, vérifie-le (discovery_verifier sur le texte ou "
+             "l'élément qui le prouve) puis arrête de naviguer. Si tu ne peux pas l'atteindre, arrête-toi et dis pourquoi "
+             "(écran, message) au lieu d'explorer ailleurs." if attendu else
+             "Aucun résultat attendu n'est écrit : arrête-toi à la fin de l'objectif et dis ce que tu as observé.")
+    plat = f", plateforme {p['plateforme']}" if p.get("plateforme") else ""
+    return (f"Déroule le parcours utilisateur « {p['nom']} » ({pid}). Commence par discovery_parcours_cadre(\"{pid}\") : "
             "objectif, point de départ, résultat attendu, exigences avec leurs critères d'acceptation, profil de données et "
-            f"variables prêtes. Ouvre la session (start_session{', plateforme ' + p['plateforme'] if p.get('plateforme') else ''}) "
-            f"puis discovery_demarrer(parcours=\"{pid}\"). Avance écran par écran du point de départ au résultat attendu, sans "
-            "t'écarter du parcours ; saisis par référence {{var:CLE}} ; propose ce que tu comprends (discovery_proposer) ; dis pour "
-            "chaque écran traversé si les exigences du parcours le concernent (discovery_correlations_a_juger puis "
-            f"discovery_juger_correlations). {_consigne_sensibles(p)} puis discovery_terminer.")
+            f"variables prêtes. Ouvre la session (start_session{plat}) puis discovery_demarrer(parcours=\"{pid}\") (le mode de "
+            f"la session vient du parcours). {CONSIGNE_PILOTE[pl]} {depart} Puis avance écran par écran vers le résultat "
+            "attendu, sans t'écarter du parcours ; saisis par référence {{var:CLE}} ; propose ce que tu comprends "
+            "(discovery_proposer) ; dis pour chaque écran traversé si les exigences du parcours le concernent "
+            f"(discovery_correlations_a_juger puis discovery_juger_correlations). {arret} {_consigne_sensibles(p)} puis "
+            "discovery_terminer.")
+
+
+def confier_deroule(pid: str, appareil: str = "", pilote_force: str = "") -> dict:
+    """L'IA navigue (ia_confirme / ia) : la demande de déroulé part à l'agent choisi (Claude Code ou Cursor), suivie dans
+    Activité IA. QAFlow ne prend pas le téléphone : l'agent ouvre lui-même la session (un seul pilote à la fois)."""
+    from atelier.integrations import boite_cursor
+
+    p = _lire(pid)
+    if pilote_force:  # « IA en parallèle » : ce déroulé seulement, la fiche du parcours ne change pas
+        if pilote_force not in ("ia", "ia_confirme") or not appareil:
+            raise ValueError("IA en parallèle : pilote « ia » ou « ia_confirme », sur un appareil désigné.")
+        p = {**p, "pilote": pilote_force}
+    if pilote(p) == "moi":
+        raise ValueError("Ce parcours se déroule en « Je navigue » : démarrer la session depuis QAFlow.")
+    ctl = _controles(p, _exigences(p), _donnees(p))
+    if not ctl["pret"]:
+        raise ValueError("Parcours pas prêt : " + " ".join(ctl["bloquants"]))
+    texte = demande_cursor(p) + (f" Appareil à utiliser : {appareil} (start_session avec ce udid)." if appareil else "")
+    attendus = ["discovery_parcours_cadre", "start_session", "discovery_demarrer", "goto_screen", "discovery_verifier",
+                "discovery_terminer"]
+    d = boite_cursor.deposer(f"Dérouler le parcours · {p['nom']}", texte, attendus, ecran=f"#session/{pid}")
+    with _verrou:
+        q = _lire(pid)
+        _journal(q, "déroulé confié à l'IA", detail=f"{PILOTES[pilote(q)]} · demande {d['id']}")
+        q["modifie"] = _maintenant()
+        _ecrire(q)
+    return {"demande": d["id"], "agent": boite_cursor.nom_agent(), "mode": d.get("mode", ""), "pilote": pilote(p),
+            "consigne": texte}
 
 
 def _consigne_sensibles(p: dict) -> str:
@@ -642,8 +1053,21 @@ def cadre_agent(pid: str = "") -> dict:
                              for x in lister()]}
     v = obtenir(pid)
     return {"id": v["id"], "nom": v["nom"], "statut": v["statut"], "objectif": v["objectif"], "point_depart": v["point_depart"],
-            "resultat_attendu": v["resultat_attendu"], "plateforme": v["plateforme"], "environnement": v["environnement"],
+            "point_depart_ecran": v["point_depart_ecran"], "acces_depart": v["acces_depart"],
+            "resultat_attendu": v["resultat_attendu"], "condition_arret": v["resultat_attendu"],
+            "pilote": v["pilote"], "qui_navigue": PILOTES[v["pilote"]], "mode_session": MODE_PILOTE[v["pilote"]],
+            "plateforme": v["plateforme"], "environnement": v["environnement"],
             "exigences": [{k: x.get(k) for k in ("cle", "type", "resume", "description", "criteres")} for x in v["exigences"] if not x["absente"]],
             "donnees": v["donnees"], "ecrans_deja_traverses": [e["nom"] for e in v["ecrans"]],
-            "consigne": "Reste dans ce parcours : du point de départ au résultat attendu. Les exigences listées sont celles que le "
-                        "parcours réalise ; le lien écran ↔ exigence reste une proposition que l'automaticien confirme."}
+            # ce que le profil de l'application déclare (écrans attendus, données de référence, règles, technique) :
+            # provenance « déclarée », à confirmer par l'observation
+            "profil_application": _extrait_profil("discovery", pid),
+            # motifs de la liste rouge que l'objectif demande de toucher : à dire AVANT de naviguer, pas en cours de route
+            "liste_rouge_sur_le_chemin": liste_rouge_sur_le_chemin(_lire(pid)),
+            "actions_autorisees": v["actions_autorisees"],  # autorisées par le cadrage : les faire si le parcours les demande
+            "consigne": "Reste dans ce parcours : du point de départ (goto_screen sur point_depart_ecran) au résultat attendu, "
+                        "qui est ta condition d'arrêt : vérifie-le (discovery_verifier) puis arrête. " + CONSIGNE_PILOTE[v["pilote"]]
+                        + (" Le chemin passe par des actions de la liste rouge (liste_rouge_sur_le_chemin) : pose ta question "
+                           "(atelier_question) AVANT de naviguer, sans chercher à les contourner." if liste_rouge_sur_le_chemin(_lire(pid)) else "")
+                        + " Les exigences listées sont celles que le parcours réalise ; le lien écran ↔ exigence reste une "
+                        "proposition que l'automaticien confirme."}

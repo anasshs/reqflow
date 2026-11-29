@@ -66,6 +66,11 @@ def _empreinte_projet() -> tuple[str, float]:
                 st = os.stat(p)
             except OSError:
                 continue
+            if nom == "output.xml" and time.time() - st.st_mtime < 300:
+                from atelier.execution.robot import output_complet
+
+                if not output_complet(p):  # run en cours d'écriture : sans effet tant qu'il n'est pas fini (le cache tient)
+                    continue
             h.update(f"\n{p}|{st.st_size}|{st.st_mtime_ns}".encode())
             recent = max(recent, st.st_mtime)
     try:
@@ -328,6 +333,7 @@ def _construire_graphe(avec_declarations: bool = True, inventaire: dict | None =
     DERNIERE_CONSTRUCTION.clear()
     g = Graphe("connaissance")
     _depuis_carte(g)
+    _depuis_profil(g)  # connaissance déclarée (profil de l'application), confrontée à la carte
     inv = inventaire if inventaire is not None else _memo("dépôt Robot", _fichiers(("*.robot", "*.resource")), depot_robot.lire_depot)
     _depuis_depot(g, inv)
     _depuis_jdd(g)
@@ -426,6 +432,12 @@ def _depuis_comportement(g: Graphe):
             cond = f"condition:{m['id']}/{t.get('garde')}"
             if t.get("garde") and cond in g.noeuds:
                 g.relier(tid, cond, "gardee_par", provenance=prov, statut=statut, source="modèle comportemental")
+            # transition VALIDÉE par la QA entre deux états rattachés à des écrans : la navigation entre ces écrans est établie
+            # et se voit dans le graphe (« Parcours et écrans »). Une transition encore « à valider » reste une proposition.
+            ed, ev = ((m.get("etats") or {}).get(t.get("de")) or {}).get("ecran"), ((m.get("etats") or {}).get(t.get("vers")) or {}).get("ecran")
+            if t.get("validation") == "validé" and ed and ev:
+                g.relier(ed, ev, "navigue_vers", provenance=prov, statut="validé", source="modèle comportemental (transition validée)",
+                         proprietes={"transition_mbt": tid})
         for pid, c in (m.get("chemins_generes") or {}).items():
             sc = f"scenario:{c.get('scenario')}"
             if sc not in g.noeuds:
@@ -446,6 +458,65 @@ def _depuis_comportement(g: Graphe):
 
 def _id_ecran(e: dict) -> str:
     return f"ecran:{e.get('nom') or e['id']}"
+
+
+def _depuis_profil(g: Graphe):
+    """Profil de l'application dans le graphe, sans rien écraser de l'observé : un écran attendu déjà observé reçoit
+    sa déclaration et le résultat de la confrontation (confirmé / contredit) ; un écran attendu non vu devient un nœud
+    « déclaré », « à valider » ; chaque règle devient un nœud « regle » (déclaré, à valider) qui « concerne » son écran
+    ou son module (sinon l'application)."""
+    import hashlib
+
+    try:
+        from atelier.discovery import carte, profil
+        from atelier.discovery.carte import slug
+
+        app = carte.app_courante()
+        p = profil.lire(app) if app else None
+        if not p or not (p["ecrans"] or p["regles"]):
+            return
+        etats = profil.etat_des_ecrans(app)
+    except Exception:  # noqa: BLE001 — profil illisible : le graphe reste celui de l'observation
+        return
+    source = "profil de l'application"
+    app_id = f"application:{app}"
+    if app_id not in g.noeuds:
+        g.noeud(app_id, "application", (carte.config_app(app) or {}).get("nom") or app, source=source, provenance="déclaré")
+    vers_noeud: dict = {}
+
+    def module(nom: str) -> str:
+        mid = f"module:{nom}"
+        if mid not in g.noeuds:
+            g.noeud(mid, "module", nom, source=source, provenance="déclaré", statut="à valider")
+            g.relier(app_id, mid, "contient", source=source, provenance="déclaré")
+        return mid
+
+    for e in p["ecrans"]:
+        st = etats.get(e["nom"]) or {}
+        attendu = {k: e[k] for k in ("url", "activite", "titre", "module", "description") if e.get(k)}
+        observe = next((i for i, n in g.noeuds.items() if n.type == "ecran" and (n.proprietes or {}).get("id_carte") == st.get("ecran")), None) \
+            if st.get("ecran") else None
+        if observe:
+            g.noeud(observe, "ecran", "", proprietes={"attendu": {"nom": e["nom"], **attendu}, "confrontation": st["statut"],
+                                                       **({"contradiction": st["motif"]} if st.get("motif") else {})})
+            nid = observe
+        else:
+            nid = f"ecran:{slug(e['nom'])}"
+            if nid not in g.noeuds:
+                g.noeud(nid, "ecran", e["nom"], source=source, provenance="déclaré", statut="à valider", confiance=0.5,
+                        proprietes={"attendu": attendu, "confrontation": "non vu"})
+                g.relier(module(e["module"]) if e.get("module") else app_id, nid, "contient", source=source, provenance="déclaré")
+        vers_noeud[profil._norm(e["nom"])] = nid
+        if e.get("module"):
+            vers_noeud.setdefault(profil._norm(e["module"]), f"module:{e['module']}")
+    for r in p["regles"]:
+        rid = "regle:profil-" + hashlib.sha1(r["texte"].encode("utf-8")).hexdigest()[:10]
+        g.noeud(rid, "regle", r["texte"][:160], source=source, provenance="déclaré", statut="à valider",
+                proprietes={"texte": r["texte"], "cible": r.get("cible", ""), "origine": "profil"})
+        cible = vers_noeud.get(profil._norm(r.get("cible") or ""))
+        if cible and cible.startswith("module:"):
+            module(cible.split(":", 1)[1])
+        g.relier(rid, cible if cible in g.noeuds else app_id, "concerne", source=source, provenance="déclaré")
 
 
 def _depuis_carte(g: Graphe):
@@ -525,14 +596,17 @@ def _depuis_carte(g: Graphe):
             g.relier(n.id, f"test:{cle_test}", "teste_par", source="carte (TNR)")
     for t in transitions:
         if t["de"] in par_id and t["vers"] in par_id:
-            libelle = t["action"].get("libelle") or t["action"].get("cle") or t["action"].get("type")
+            nom_loc = _nom_du_locator(t["action"].get("locator") or "")  # sans clé : le lien touché, lu dans son locator
+            libelle = t["action"].get("libelle") or t["action"].get("cle") or (f"touche « {nom_loc} »" if nom_loc else "") or t["action"].get("type")
             fiab = round(t["reussites"] / max(t["essais"], 1), 2)
             g.relier(par_id[t["de"]], par_id[t["vers"]], "navigue_vers", source=f"carte ({t.get('source', '')})",
                      proprietes={"action": libelle, "plateforme": t["plateforme"], "interdite": t.get("interdite", False),
                                  "fiabilite": fiab})
             # perspective utilisateur : écran → permet → action → aboutit à → écran (condition éventuelle sur le lien)
             de = par_id[t["de"]]
-            cle_action = t["action"].get("cle") or t["action"].get("type") or "action"
+            # trois liens différents touchés sans clé connue ne sont jamais UNE action « tap » : le nom lu dans le locator les distingue
+            cle_action = t["action"].get("cle") or (re.sub(r"\W+", "_", nom_loc.lower()).strip("_") if nom_loc else "") \
+                or t["action"].get("type") or "action"
             aid = f"action:{de.split(':', 1)[1]}.{cle_action}"
             a = g.noeuds.get(aid) or g.noeud(aid, "action", libelle or cle_action, source="carte",
                                               proprietes={"genre": t["action"].get("type", ""), "cle": t["action"].get("cle", ""),
@@ -544,6 +618,15 @@ def _depuis_carte(g: Graphe):
                      proprietes={"plateforme": t["plateforme"], "fiabilite": fiab, "interdite": t.get("interdite", False),
                                  **({"condition": t["condition"]} if t.get("condition") else {}),
                                  **({"alternative": True} if t.get("alternative") else {})})
+
+
+_NOM_LOCATOR = re.compile(r"""(?:\[name=|\bname=|^text=|\btext=|has-text\(|accessibility_id=|content-desc=)\s*["']?([^"'\]\)]{2,60})""", re.I)
+
+
+def _nom_du_locator(locator: str) -> str:
+    """Nom accessible ou texte désigné par un locator (« role=link[name="Privacy Policy" i] » -> « Privacy Policy »)."""
+    m = _NOM_LOCATOR.search(str(locator or ""))
+    return m.group(1).strip() if m else ""
 
 
 def _verifiees_sur(g: Graphe, masquees: set | None = None):
@@ -609,8 +692,15 @@ def identifiant_locator(valeur: str) -> str:
     for genre, rx in _IDENTIFIANTS:
         m = rx.search(valeur or "")
         if m:
-            return f"{genre}:{next(x for x in m.groups() if x)}"
+            ident = f"{genre}:{next(x for x in m.groups() if x)}"
+            # un resource-id générique (« title », « text ») précisé par un texte n'est pas le même élément qu'un autre
+            # texte sur le même id : le titre « Sélection des dates » du vol n'est pas le titre du récapitulatif immo
+            textes = sorted(set(_TEXTES_XPATH.findall(valeur or ""))) if genre != "txt" else []
+            return ident + ("|" + "|".join(t.strip().casefold() for t in textes) if textes else "")
     return ""
+
+
+_TEXTES_XPATH = re.compile(r"""(?:@text\s*=\s*|contains\(\s*@text\s*,\s*|starts-with\(\s*@text\s*,\s*)["']([^"']*)["']""")
 
 
 # un élément présent sur plus d'écrans que cela (barre de navigation, bouton retour de l'en-tête, bouton de popup) est un
@@ -634,6 +724,22 @@ def _correspondances_carte(g: Graphe) -> tuple[dict, dict]:
     return par_valeur, par_ident
 
 
+_CORPS = re.compile(r"^(when|then|quand|lorsque|alors)\s+", re.I)
+
+
+def etapes_du_test(appels: list[str]) -> dict[str, str]:
+    """Keyword -> « preambule » s'il n'est appelé qu'avant la première étape Quand / Alors, sinon « corps ». Un test sans
+    étape Gherkin n'a pas de préambule (tout est corps)."""
+    from atelier.execution.depot_robot import cle_appel
+
+    i = next((n for n, a in enumerate(appels) if _CORPS.match(a.strip())), None)
+    if i is None:
+        return {cle_appel(a): "corps" for a in appels}
+    out = {cle_appel(a): "preambule" for a in appels[:i]}
+    out.update({cle_appel(a): "corps" for a in appels[i:]})
+    return out
+
+
 def _depuis_depot(g: Graphe, inv: dict):
     from atelier.discovery import carte
     from atelier.execution.depot_robot import BIBLIOTHEQUES_UI, nom_bibliotheque
@@ -641,12 +747,30 @@ def _depuis_depot(g: Graphe, inv: dict):
     par_valeur, par_ident = _correspondances_carte(g)
     carte_de: dict = {}  # locator du dépôt -> locators de la carte de même valeur (ou de même identité)
     communs: dict = {}   # locator du dépôt -> nombre d'écrans où l'élément existe (barre de navigation, retour…)
+    try:  # écrans de la carte créés par import d'un fichier de locators du dépôt (pas observés) : nom -> fichier
+        importes = {(e.get("nom") or e["id"]): str(e["importe_de"]) for e in carte.ecrans() if e.get("importe_de")}
+    except Exception:  # noqa: BLE001 — carte illisible : aucun écran importé connu
+        importes = {}
+    ecran_de = lambda c: c.split(":", 1)[1].rsplit("@", 1)[0].rsplit(".", 1)[0]  # noqa: E731
+    cle_de = lambda c: c.split(":", 1)[1].rsplit("@", 1)[0].rsplit(".", 1)[-1]  # noqa: E731
     for lid, loc in inv["locators"].items():
         v, plat = (loc.get("valeur") or "").strip(), loc["plateforme"]
-        cibles = par_valeur.get((v, plat)) or par_ident.get((identifiant_locator(v), plat)) if v else None
+        cibles = (par_valeur.get((v, plat)) or par_ident.get((identifiant_locator(v), plat))) if v else None
+        presents = {ecran_de(c) for c in cibles or ()}
+        if len(presents) > COMPOSANT_COMMUN_MAX:  # composant commun (conteneur, en-tête, retour) : compté AVANT tout filtre
+            communs[f"locator:{lid}"] = len(presents)
+            continue
         if not cibles:
             continue
-        ecrans_cibles = {c.split(":", 1)[1].rsplit("@", 1)[0].rsplit(".", 1)[0] for c in cibles}
+        # 1. l'écran importé du MÊME fichier que ce locator : c'est son écran ; un widget partagé (calendrier, solde, bouton
+        #    « Continuer ») qui existe aussi ailleurs ne rattache pas le test à ces autres écrans
+        propres = {c for c in cibles if importes.get(ecran_de(c)) == loc["fichier"] or (not loc.get("scalaire") and ecran_de(c) == loc.get("ecran"))}
+        # 2. sinon : un écran OBSERVÉ (Discovery), même écrit autrement ; jamais l'écran importé d'un AUTRE fichier, qui
+        #    n'est qu'une autre déclaration d'un élément générique (sauf même clé : même élément déclaré)
+        cibles = propres or {c for c in cibles if ecran_de(c) not in importes or cle_de(c) == loc["cle"]}
+        if not cibles:
+            continue
+        ecrans_cibles = {ecran_de(c) for c in cibles}
         if len(ecrans_cibles) > COMPOSANT_COMMUN_MAX:  # composant commun : le toucher ne dit pas sur quel écran on est
             communs[f"locator:{lid}"] = len(ecrans_cibles)
             continue
@@ -725,6 +849,12 @@ def _depuis_depot(g: Graphe, inv: dict):
                                 "cles_xray": t["cles_xray"], "documentation": t["doc"]})
         g.relier(f"suite:{t['fichier']}", n.id, "contient", source="dépôt")
         lier_refs(n.id, t, t["plateformes"])
+        # préambule (« Étant donné » : se connecter, rejoindre l'écran de départ) / corps (« Quand », « Alors ») : les
+        # écrans d'un parcours se déduisent du corps de ses tests, le préambule n'en donne que le point de départ
+        for k, etape in etapes_du_test(t.get("appels") or []).items():
+            r = g.relations.get(f"{n.id}|appelle|keyword:{k}")
+            if r is not None:
+                r.proprietes["etape"] = etape
         for lib in t["bibliotheques"]:
             g.relier(n.id, f"bibliotheque:{lib}", "utilise", source="dépôt")
         for cle in t["cles_xray"]:

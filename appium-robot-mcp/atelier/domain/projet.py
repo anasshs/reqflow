@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextvars
 import os
 import re
+import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
@@ -53,8 +54,27 @@ def technologie_courante() -> str:
     return _techno.get()
 
 
+_memo_depots: dict = {}
+MEMO_S = 2.0  # un écran fait des milliers de safe_path : la fiche est relue au plus toutes les 2 s (et dès qu'elle change)
+
+
+def invalider_depots():
+    """À appeler quand la fiche de l'application ou l'application active change (carte.maj_app, choix de l'application)."""
+    _memo_depots.clear()
+    _cache_depot.clear()
+
+
 def depots_application() -> list[dict]:
     """Dépôts de l'application active, normalisés : [{technologies, dossier, gitlab_url, gitlab_projet, branche}]."""
+    m = _memo_depots.get(str(PROJECT_DIR))
+    if m and time.monotonic() - m[0] < MEMO_S:
+        return [dict(d, technologies=list(d["technologies"])) for d in m[1]]
+    out = _lire_depots()
+    _memo_depots[str(PROJECT_DIR)] = (time.monotonic(), out)
+    return [dict(d, technologies=list(d["technologies"])) for d in out]
+
+
+def _lire_depots() -> list[dict]:
     try:
         from atelier.discovery import carte
 
@@ -89,11 +109,11 @@ def depot_application(technologie: str | None = None) -> dict:
 def racine_code(technologie: str | None = None) -> Path:
     """Racine du code de la technologie : son dépôt s'il est déclaré pour l'application active, sinon le projet."""
     t = _techno.get() if technologie is None else technologie
-    try:
-        f = PROJECT_DIR / os.environ.get("APP_MAP_DIR", "app_map") / ".app_courante"
-        cle = (str(PROJECT_DIR), f.stat().st_mtime_ns if f.exists() else 0, _mtime_fiche(), _famille(t), t)
-    except OSError:
-        cle = (str(PROJECT_DIR), 0, 0, _famille(t), t)
+    m = _memo_depots.get(str(PROJECT_DIR))
+    if not m or time.monotonic() - m[0] >= MEMO_S:  # mémo expiré : on revérifie la fiche (et l'application active)
+        depots_application()
+        m = _memo_depots[str(PROJECT_DIR)]
+    cle = (str(PROJECT_DIR), m[0], _famille(t), t)
     if cle not in _cache_depot:
         d = str(depot_application(t).get("dossier") or "").strip()
         p = Path(d).expanduser() if d else None
@@ -110,15 +130,6 @@ def racines_code() -> list[Path]:
             p = Path(d["dossier"]).expanduser()
             out.append((p if p.is_absolute() else PROJECT_DIR / p).resolve())
     return list(dict.fromkeys(out))
-
-
-def _mtime_fiche() -> int:
-    try:
-        racine = PROJECT_DIR / os.environ.get("APP_MAP_DIR", "app_map")
-        app = (racine / ".app_courante").read_text("utf-8").strip()
-        return (racine / app / "app.yaml").stat().st_mtime_ns
-    except OSError:
-        return 0
 
 
 def est_code(rel: str) -> bool:

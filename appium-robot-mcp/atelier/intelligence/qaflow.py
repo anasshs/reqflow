@@ -10,6 +10,10 @@ modification), validé par la QA (suite validée). Une génération n'est jamais
 """
 from __future__ import annotations
 
+import json
+
+import re
+
 A_FAIRE, EN_COURS, A_VALIDER, VALIDE = "À faire", "En cours", "À valider", "Validé"
 STATUTS = (A_FAIRE, EN_COURS, A_VALIDER, VALIDE)
 
@@ -41,11 +45,67 @@ def _scenarios(reperes: dict, tous: list[dict], cycles: dict) -> list[dict]:
         if not maintenance.du_parcours(b, reperes):
             continue
         c = cycles.get(b["cle"])
-        out.append({"cle": b["cle"], "titre": b.get("titre", ""), "scenarios": b.get("scenarios", 0),
+        tests = (c or {}).get("detail", [])
+        statuts = [t["statut"] for t in tests]
+        dernier = "FAIL" if "FAIL" in statuts else "PASS" if statuts and all(x == "PASS" for x in statuts) else ""
+        out.append({"cle": b["cle"], "titre": b.get("titre", ""), "scenarios": b.get("scenarios", 0), "origine": b.get("origine", ""),
                     "statut": VALIDE if b.get("statut") == "validé" else A_VALIDER,
-                    "notions": notions(c), "suites": (c or {}).get("suites", []),
+                    "notions": notions(c), "suites": (c or {}).get("suites", []), "automatise": bool(tests),
+                    "tests": tests, "dernier": dernier, "jdd": b.get("jdd", ""),
                     "suivante": maintenance.etape_bdd(b, c)["libelle"]})
     return out
+
+
+def scenario(cle: str, parcours: str = "") -> dict:
+    """Le scénario BDD tel qu'il est écrit (Gherkin) et le jeu de données qu'il utilise, pour le lire sans quitter
+    QAFlow. Lecture seule ; aucune valeur sensible n'est renvoyée (mot de passe, identifiant, code : masqués)."""
+    from atelier.discovery import donnees
+    from atelier.execution import jdd as jdd_moteur
+    from atelier.generation import bdd
+
+    m = bdd.charger(cle)
+    if not m:
+        raise KeyError(f"Scénario BDD {cle} introuvable.")
+    feat, _meta = bdd._fichiers(cle)
+    texte = feat.read_text("utf-8") if feat.exists() else bdd.serialiser(m)
+    noms = list(dict.fromkeys([m.get("jdd") or ""] + [j for s in m.get("scenarios") or [] for j in bdd.jeux_des_exemples(s)]))
+    noms = [n for n in noms if n]
+    try:  # jeux Robot cités dans les étapes (« Le Compte De Connexion Est ${COMPTE_VALIDE} ») : ce sont aussi ses données
+        robot = {j["jeu"] for j in jdd_moteur.jeux_robot()}
+        noms += [n for n in dict.fromkeys(re.findall(r"[$&]\{([A-Za-z][A-Za-z0-9_]*)\}", texte)) if n in robot and n not in noms]
+    except Exception:  # noqa: BLE001 — dépôt Robot illisible
+        pass
+    env = donnees._env_du_parcours(parcours) if parcours else "recette"
+    jeux = []
+    for n in noms:
+        champs, source = [], ""
+        try:
+            brut = (jdd_moteur.lire(env, n) or {}).get("donnees") or {}
+            source = f"data/jdd/{env}.yaml"
+            champs = [{"champ": k, "valeur": donnees.MASQUE if donnees.SECRET.search(k.upper()) or jdd_moteur.CHAMP_SENSIBLE.search(k) or jdd_moteur.SECRET_RE.search(str(v))
+                       else v} for k, v in brut.items()]
+        except (FileNotFoundError, KeyError):
+            r = next((j for j in jdd_moteur.jeux_robot() if j["jeu"] in (n, f"JDD_{n}")), None)
+            if r:
+                source = r["fichier"]
+                champs = [{"champ": c["champ"], "valeur": donnees.MASQUE if c["secret"] else c["valeur"] if c["valeur"] is not None
+                           else c["reference"]} for c in r["champs"]]
+        jeux.append({"jeu": n, "source": source, "champs": champs, "trouve": bool(source)})
+    mots = {"given": "Étant donné", "when": "Quand", "then": "Alors", "and": "Et", "but": "Mais"}
+    scenarios = [{"nom": s.get("nom", ""), "etapes": [{"mot": mots.get(e.get("type"), e.get("type", "")), "texte": e.get("texte", ""),
+                                                       "a_confirmer": bool(e.get("a_confirmer"))} for e in s.get("etapes") or []]}
+                 for s in m.get("scenarios") or []]
+    points = (m.get("mbt") or {}).get("a_confirmer") or []
+    try:  # une question déjà tranchée dans le modèle (validée ou rejetée) n'est plus posée
+        from atelier.domain import comportement as cm
+
+        mod = cm.charger((m.get("mbt") or {}).get("model_id", "")) or {}
+        points = [q for q in points if ((mod.get(q.get("collection")) or {}).get(q.get("id")) or {}).get("validation") not in ("validé", "rejeté")]
+    except Exception:  # noqa: BLE001 — modèle illisible : les questions restent
+        pass
+    return {"cle": cle, "titre": m.get("titre", ""), "gherkin": texte, "jeux": jeux, "env": env, "scenarios": scenarios,
+            "source": m.get("source", ""), "statut": m.get("statut", ""), "a_confirmer": points[:30],
+            "modele": (m.get("mbt") or {}).get("model_id", "")}
 
 
 def statut_parcours(statut_atelier: str, sessions: int, scenarios: list[dict]) -> str:
@@ -94,7 +154,15 @@ def _contexte():
     return tous, cycles
 
 
-def parcours() -> list[dict]:
+def parcours(*a, **k):
+    """Voir _parcours : calculé dans une portée (lectures coûteuses faites une seule fois)."""
+    from atelier.domain import memo
+
+    with memo.portee():
+        return _parcours(*a, **k)
+
+
+def _parcours() -> list[dict]:
     """Une ligne par parcours de l'application active : statut QAFlow, chiffres réels, alertes."""
     from atelier.discovery import parcours_utilisateur
 
@@ -107,13 +175,24 @@ def parcours() -> list[dict]:
                     "statut": statut_parcours(p["statut"], p.get("sessions", 0), sc), "statut_atelier": p["statut"],
                     "ecrans": p.get("ecrans", 0), "sessions": p.get("sessions", 0), "exigences": p.get("exigences", []),
                     "bdd": {"total": len(sc), "valides": sum(1 for s in sc if s["statut"] == VALIDE)},
-                    "tests": {"generes": sum(1 for s in sc if s["notions"]["genere"]),
+                    "a_automatiser": [s["cle"] for s in sc if not s["automatise"]],  # pour proposer « Automatiser » d'un clic
+                    "tests": {"total": len(sc), "automatises": sum(1 for s in sc if s["automatise"]),
+                              "en_echec": sum(1 for s in sc if s["dernier"] == "FAIL"),
+                              "generes": sum(1 for s in sc if s["notions"]["genere"]),
                               "executes": sum(1 for s in sc if s["notions"]["execute"]),
                               "valides_qa": sum(1 for s in sc if s["notions"]["valide_qa"])}})
     return out
 
 
-def parcours_detail(pid: str) -> dict:
+def parcours_detail(*a, **k):
+    """Voir _parcours_detail : calculé dans une portée (lectures coûteuses faites une seule fois)."""
+    from atelier.domain import memo
+
+    with memo.portee():
+        return _parcours_detail(*a, **k)
+
+
+def _parcours_detail(pid: str) -> dict:
     """Espace de travail d'un parcours : cadrage, écrans, scénarios et leurs tests, données, sessions, historique."""
     from atelier.discovery import parcours_utilisateur
     from atelier.generation import perimetre
@@ -130,8 +209,10 @@ def parcours_detail(pid: str) -> dict:
         s["cle_xray"] = par_bdd.get(s["cle"], "")
         s["technologies"] = sorted(impl.get(s["cle_xray"] or s["cle"], {}))
     sc_jdd = jeux_de_donnees(pid, d, sc)
-    return {**{k: d.get(k) for k in ("id", "nom", "objectif", "point_depart", "resultat_attendu", "plateforme", "environnement",
-                                     "pilote", "profil_donnees", "auteur", "cree", "modifie", "noeud", "session_active")},
+    return {**{k: d.get(k) for k in ("id", "nom", "objectif", "point_depart", "point_depart_ecran", "acces_depart", "pilotes",
+                                     "resultat_attendu", "plateforme", "environnement", "controles",
+                                     "pilote", "profil_donnees", "auteur", "cree", "modifie", "noeud", "session_active",
+                                     "point_arrivee_ecran", "actions_autorisees", "liste_rouge_sur_le_chemin")},
             "statut": statut_parcours(d["statut"], len(d.get("sessions", [])), sc), "statut_atelier": d["statut"],
             "exigences": d.get("exigences", []), "ecrans": d.get("ecrans", []), "sessions": d.get("sessions", []),
             "donnees": d.get("donnees"), "scenarios": sc, "alertes": _alertes(d, sc) + sc_jdd["alertes"],
@@ -139,7 +220,15 @@ def parcours_detail(pid: str) -> dict:
 
 
 # --------------------------------------------------------------------------- jeux de données d'un parcours
-def jeux_de_donnees(pid: str, d: dict | None = None, scenarios: list[dict] | None = None) -> dict:
+def jeux_de_donnees(*a, **k):
+    """Voir _jeux_de_donnees : calculé dans une portée (lectures coûteuses faites une seule fois)."""
+    from atelier.domain import memo
+
+    with memo.portee():
+        return _jeux_de_donnees(*a, **k)
+
+
+def _jeux_de_donnees(pid: str, d: dict | None = None, scenarios: list[dict] | None = None) -> dict:
     """Données du parcours, sous trois angles, chacun avec un statut QAFlow :
     - jeux des scénarios (&{JDD_<NOM>}, data/jdd/<env>.yaml) : Validé s'il existe dans l'environnement, À faire sinon,
       ou si une étape consomme une donnée sans jeu ;
@@ -150,7 +239,7 @@ def jeux_de_donnees(pid: str, d: dict | None = None, scenarios: list[dict] | Non
     from atelier.execution import donnees_tests, jdd
 
     d = d or parcours_utilisateur.obtenir(pid)
-    env = d.get("environnement") or donnees_tests._env()
+    env = donnees._env_du_parcours(pid) if d.get("environnement") else donnees_tests._env()  # « site public » -> site_public
     try:
         connus = {j["jeu"]: j for j in jdd.lister(env)}
         variantes = jdd.variantes(env)
@@ -212,7 +301,17 @@ def _variables_du_parcours(profil: str, proposees: set) -> list[dict]:
     out = []
     for v in vs:
         val = v["valeurs"]["profils"].get(profil, v["valeurs"]["defaut"])
-        out.append({"cle": v["cle"], "nom": v["nom"], "type": v["type"], "secret": v["sensibilite"] == "secrète",
+        secret = v["sensibilite"] == "secrète"
+        if secret:  # la valeur d'un secret est au coffre (rangée pour le profil du parcours, ou par défaut) : on ne dit que sa présence
+            try:
+                present = bool(donnees._secret(v["cle"], "", profil))
+            except Exception:  # noqa: BLE001 — coffre illisible
+                present = False
+            val = "••••" if present else None
+        elif val in (None, "") and (v.get("source") or {}).get("type") == "generateur":  # tirée à chaque session : rien à saisir
+            src = v["source"]
+            val = f"(générée : {src.get('generateur')}{' ' + src['motif'] if src.get('motif') else ''})"
+        out.append({"cle": v["cle"], "nom": v["nom"], "type": v["type"], "secret": secret,
                     "valeur": val, "attendu": v["cle"].startswith("ATTENDU_"), "profil": profil,
                     "statut": A_VALIDER if v["cle"] in proposees else VALIDE if val not in (None, "") else A_FAIRE})
     return out
@@ -276,14 +375,27 @@ def activite(limite: int = 30) -> dict:
     from atelier.generation import suivi_automatisation
 
     suivis = {f.stem for f in suivi_automatisation._d().glob("DC-*.json")} if suivi_automatisation._d().exists() else set()
+    from atelier.integrations import questions_agent
+
+    try:
+        ouvertes = {}
+        for q in questions_agent.lister(ouvertes=True):
+            ouvertes.setdefault(q["demande"], q)
+    except Exception:  # noqa: BLE001 — questions illisibles : les demandes restent visibles
+        ouvertes = {}
     for d in boite:
         if d.get("travail"):
             continue  # suivie dans son travail
         etat = _ETAT_BOITE.get(d.get("statut"), "en_attente")
+        q = ouvertes.get(d["id"]) if etat == "en_cours" else None
+        if q:
+            etat = "a_decider"  # l'agent attend une réponse : le travail continue dès qu'elle est donnée
         taches.append({"id": d["id"], "source": "agent", "titre": d.get("titre", ""), "etat": etat, "debut": d.get("cree", ""),
                        "fin": d.get("fini", ""), "etapes": [], "dependance": "l'agent ne l'a pas encore prise" if etat == "en_attente" else "",
                        "livrables": {}, "erreur": str(d.get("erreur") or "")[:300], "compte_rendu": str(d.get("resultat") or "")[:400],
-                       "action": None, "lien": f"#automatisation/{d['id']}" if d["id"] in suivis else (d.get("ecran") or "")})
+                       "action": {"type": "repondre", "libelle": q["question"][:160], "question": q["id"]} if q else None,
+                       "lien": f"#automatisation/{d['id']}" if d["id"] in suivis and not q else f"#agent/{d['id']}",
+                       "ecran": str(d.get("ecran") or "")})  # l'écran dont la demande met à jour les données
     try:
         s = sessions_discovery.active()
     except Exception:  # noqa: BLE001
@@ -293,7 +405,7 @@ def activite(limite: int = 30) -> dict:
         taches.append({"id": s["id"], "source": "session", "titre": f"Session assistée · {cfg.get('parcours_nom') or cfg.get('app_nom', '')}",
                        "etat": "en_cours", "debut": s.get("debut") or s.get("cree", ""), "fin": "", "etapes": [], "dependance": "",
                        "livrables": {}, "erreur": "", "action": None,
-                       "lien": f"#session/{cfg['parcours']}/{s['id']}" if cfg.get("parcours") else "/plateforme#discovery"})
+                       "lien": f"#session/{cfg['parcours']}/{s['id']}" if cfg.get("parcours") else ""})
     ordre = {"a_decider": 0, "en_cours": 1, "en_attente": 2}  # puis le reste (terminé, échoué), du plus récent au plus ancien
     taches = [t for t in taches if t["etat"] != "annule"]
     taches.sort(key=lambda t: t["debut"] or "", reverse=True)
@@ -302,13 +414,176 @@ def activite(limite: int = 30) -> dict:
                                                      "en_cours": sum(t["etat"] in ("en_cours", "en_attente") for t in taches)}}
 
 
+def travail_agent(did: str) -> dict:
+    """Travail de l'agent en direct : la demande (état, durée, compte rendu) et ses questions (ouvertes d'abord)."""
+    from atelier.integrations import boite_cursor, questions_agent
+
+    d = next((x for x in boite_cursor._lire() if x["id"] == did), None)
+    if not d:
+        raise KeyError(f"Demande inconnue : {did}")
+    qs = questions_agent.lister(did, limite=100)
+    qs.sort(key=lambda q: (q["statut"] != "ouverte", q["cree"]))
+    return {"demande": {k: d.get(k, "") for k in ("id", "titre", "statut", "mode", "cree", "pris", "fini", "ecran", "agent")}
+            | {"etat": _ETAT_BOITE.get(d.get("statut"), "en_attente"), "texte": str(d.get("texte") or "")[:4000],
+               "compte_rendu": str(d.get("resultat") or "")[-3000:], "erreur": str(d.get("erreur") or "")[:3000]},
+            "agent": boite_cursor.nom_agent(), "questions": qs, "natures": questions_agent.NATURES,
+            "ouvertes": sum(q["statut"] == "ouverte" for q in qs), "tests": tests_de_la_demande(str(d.get("texte") or "")),
+            "impactes": impactes_de_la_demande(str(d.get("texte") or ""))}
+
+
+def impactes_de_la_demande(texte: str) -> list[dict]:
+    """Autres tests qui partagent un fichier (suite, page, locators) avec les tests de la demande et sont à rejouer."""
+    from atelier.generation import maintenance
+
+    ids = [i for t in tests_de_la_demande(texte) for i in t["tests"]]
+    if not ids:
+        return []
+    try:
+        return maintenance.tests_impactes(ids)["a_rejouer"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+_CACHE_TESTS_DEMANDE: dict = {}  # texte de la demande -> (instant, tests) : l'écran se rafraîchit souvent, le dépôt rarement
+
+
+def tests_de_la_demande(texte: str) -> list[dict]:
+    """Tests BDD cités par une demande à l'agent, avec leur état À JOUR : niveau (conçu, généré, exécuté, fiabilisé, à
+    reprouver), étape suivante, derniers runs réels, tests du dépôt (pour « Rejouer »). Lecture seule ; mis en cache
+    quelques secondes."""
+    import re
+    import time
+
+    from atelier.generation import bdd, maintenance
+
+    cles = [b for b in bdd.lister() if re.search(r"(?<![\w-])" + re.escape(b["cle"]) + r"(?![\w-])", texte)]
+    if not cles:
+        return []
+    vu = _CACHE_TESTS_DEMANDE.get(texte)
+    if vu and time.time() - vu[0] < 8:
+        return vu[1]
+    try:
+        cyc = maintenance.cycle_bdd()
+    except Exception:  # noqa: BLE001 — dépôt illisible : on montre au moins les scénarios
+        cyc = {}
+    out = []
+    for b in cles[:20]:
+        c = cyc.get(b["cle"])
+        detail = (c or {}).get("detail") or []
+        dernier = max(detail, key=lambda x: x.get("fin") or "", default={})
+        out.append({"cle": b["cle"], "titre": b.get("titre") or b["cle"], "statut_bdd": b.get("statut", ""),
+                    "niveau": maintenance.niveau(b, c), "etape": maintenance.etape_bdd(b, c)["libelle"],
+                    "suites": (c or {}).get("suites") or [], "tests": [x["id"] for x in detail if x.get("id")],
+                    "historique": (detail[0].get("historique") if detail else []) or [],
+                    "dernier": {"statut": dernier.get("statut", ""), "fin": dernier.get("fin", "")} if dernier else {}})
+    _CACHE_TESTS_DEMANDE.clear()
+    _CACHE_TESTS_DEMANDE[texte] = (time.time(), out)
+    return out
+
+
+CONSIGNE_MBT_IA = """Analyse comportementale (Model-Based Testing) du parcours « {nom} », par le MCP de l'atelier :
+1. mbt_modele(perimetre="{noeud}") : lis le modèle (états, transitions, conditions, critères, informations manquantes,
+   éléments déjà rejetés à ne pas reproposer).
+2. Cherche ce qui manque au comportement : états, transitions (cas d'erreur, retours, annulations, délais), conditions,
+   incohérences. N'invente jamais un message d'erreur ni une règle absente des textes fournis par mbt_modele.
+3. mbt_deposer_propositions(modele=<id du modèle>, propositions={{...}}) : dépose ce que tu proposes, avec une
+   justification pour chaque élément (tout reste « à valider » par la QA).
+4. mbt_chemins(modele=<id du modèle>, strategie="transitions") : relis les chemins proposés après tes ajouts.
+Ne crée aucun scénario BDD : la QA choisit les chemins dans QAFlow. Termine par un compte rendu SANS narration, en
+quatre blocs exactement, chaque point sur une ligne (« - ») de 20 mots au plus, termes métier (pas d'identifiant technique) :
+**Fait** (ce que tu as ajouté au modèle, chiffres compris) ; **Rapprochement** (une ligne par règle : « règle — vérifications
+connues / observées / à vérifier / scénario proposé » ; « - rien » sans règle) ; **À trancher** (chaque hypothèse que la QA
+doit confirmer, formulée en question fermée) ; **Bloqué** (ce qui t'a manqué : texte de règle, écran jamais vu… ; « - rien »
+sinon)."""
+
+CONSIGNE_RAPPROCHEMENT = """
+Rapprochement des règles (règle d'origine → vérifications → scénarios → preuves) : pour CHAQUE règle ci-dessous [identifiant],
+découpe-la en vérifications ÉLÉMENTAIRES, puis dépose-les dans mbt_deposer_propositions sous "verifications" :
+[{{"regle": "<identifiant>", "texte": "…", "statut": "observé" | "supposé",
+"preuve": "<écran, transition ou message vu, OBLIGATOIRE pour observé>", "scenarios": ["<clé d'un scénario BDD existant>"],
+"donnees": ["<donnée de référence qui sert à la vérifier>"], "ecart": "<seulement si l'observation la contredit>"}}].
+Découpe — une vérification = UNE chose qu'un test peut constater, de ces natures :
+  action possible (on peut faire X) · effet attendu (après X, on voit / on arrive sur Y) · message affiché ·
+  absence (Z n'est pas accessible / pas affiché) · état qui évolue (compteur, contenu, ajout ET retrait) ·
+  calcul (chaque terme, puis le résultat, puis sa cohérence à l'écran) · donnée obligatoire (champ vide → refus).
+Une règle n'a UNE seule vérification que si elle est vraiment atomique. Exemple :
+  « Un utilisateur bloqué ne peut pas accéder à l'application » →
+  1. la connexion d'un utilisateur bloqué est refusée ; 2. un message d'erreur s'affiche ; 3. le catalogue n'est pas
+  accessible (on reste sur l'écran de connexion) — données : LOCKED_USERNAME, PASSWORD.
+Garde le sens du texte d'origine, ne le réécris pas. Sans preuve citée, une vérification reste « supposé » ; une règle
+ne devient pas une transition sans l'information nécessaire ; n'invente aucun écran ni aucun message (le texte exact
+d'un message non vu reste « à préciser »). Redépose la liste COMPLÈTE des vérifications de chaque règle : elle remplace
+ta découpe précédente (ce qui a été observé ou lié par le QA est gardé). Une vérification non couverte : propose le
+chemin qui la couvre (cas proposé). Une règle PROPOSÉE (source Discovery ou agent) qui redit une règle du cahier :
+dépose "equivalences": [{{"regle": "<id proposée>", "meme_que": "<id du cahier>"}}] — elle lui est rattachée, sans doublon."""
+
+
+def analyse_mbt_ia(pid: str) -> dict:
+    """Confie l'analyse comportementale d'un parcours à l'agent (Claude Code ou Cursor) par le MCP : la demande apparaît
+    dans le centre d'activité IA ; ses propositions arrivent dans le modèle, « à valider »."""
+    from atelier.discovery import parcours_utilisateur
+    from atelier.integrations import boite_cursor
+
+    p = parcours_utilisateur._lire(pid)
+    if not p.get("noeud"):
+        raise ValueError("Parcours sans nœud dans le Knowledge Graph : le cadrer d'abord.")
+    texte = CONSIGNE_MBT_IA.format(nom=p["nom"], noeud=p["noeud"])
+    try:  # règles du parcours (profil et US / Discovery), avec leur identifiant : à découper en vérifications et rapprocher
+        a_rapprocher = regles_du_parcours(pid)
+        if a_rapprocher:
+            try:  # données de référence du parcours (par leur nom, jamais leur valeur) : celles qui servent aux vérifications
+                from atelier.discovery import profil as _profil
+
+                refs = [f"{d['cle']} ({d.get('description') or 'donnée'})" for d in _profil.extrait("discovery", parcours=pid).get("donnees_de_reference") or []]
+            except Exception:  # noqa: BLE001
+                refs = []
+            obs = observations_du_parcours(pid)
+            texte += CONSIGNE_RAPPROCHEMENT.format() + (("\nDonnées de référence disponibles : " + " ; ".join(refs[:30])) if refs else "") \
+                + (("\nObservations des sessions Discovery (ce sont des PREUVES citables pour « observé ») :\n- " + "\n- ".join(obs)) if obs else "") + "\n" + "\n".join(
+                f"- [{r['id']}] {r['cible'] + ' : ' if r['cible'] else ''}{r['texte'][:300]} ({r['type']}, {r['statut_affiche']}"
+                f"{', ' + str(len(r['verifications'])) + ' vérification(s) déjà connue(s)' if r['verifications'] else ''})" for r in a_rapprocher[:40])
+    except Exception:  # noqa: BLE001
+        pass
+    try:  # règles métier déclarées dans le profil de l'application : à vérifier, jamais à présenter comme observées
+        from atelier.discovery import profil
+
+        regles = profil.extrait("mbt", parcours=pid).get("regles") or []
+        if regles:
+            texte += ("\nRègles métier DÉCLARÉES par l'automaticien dans le profil de l'application : elles VALENT RÉPONSE. "
+                      "Un élément que tu proposes et qui découle directement d'une règle porte \"regle_profil\" (le texte exact de la règle "
+                      "ci-dessous) : il est alors validé par la règle. Ne mets dans « À trancher » que ce que ni ces règles ni le modèle "
+                      "(observé ou déjà validé) ne disent ; ne redemande jamais ce qu'une règle affirme. Une règle « Non : … » dit "
+                      "qu'un comportement N'EXISTE PAS : ne le propose pas. Un élément DÉJÀ au modèle qu'une règle confirme ou contredit "
+                      "se cite dans \"citations\" ({element, regle_profil, sens: confirme|contredit}) : la règle le valide ou le rejette :\n- "
+                      + "\n- ".join(regles[:40]))
+    except Exception:  # noqa: BLE001
+        pass
+    return boite_cursor.deposer(f"Analyse MBT · {p['nom']}", texte,
+                                ["mbt_modele", "mbt_deposer_propositions", "mbt_chemins"], ecran=f"#parcours/{pid}/mbt")
+
+
+def arreter(tid: str, source: str) -> dict:
+    """Arrêter une tâche du centre d'activité : un travail de l'orchestrateur (ses étapes restantes annulées, la demande à
+    l'agent en cours coupée) ou une demande à l'agent (processus de l'agent coupé s'il tourne)."""
+    from atelier.execution import orchestrateur
+    from atelier.integrations import boite_cursor
+
+    if source == "travail":
+        t = orchestrateur.annuler(tid)
+        return {"id": tid, "etat": "annule", "titre": t.get("titre", "")}
+    if source == "agent":
+        d = boite_cursor.annuler(tid)
+        return {"id": tid, "etat": "annule", "titre": d.get("titre", "")}
+    raise ValueError("Cette tâche ne s'arrête pas d'ici : une session assistée se termine depuis son écran.")
+
+
 # --------------------------------------------------------------------------- Centre d'exécution
 def execution(limite: int = 20) -> dict:
     """Centre d'exécution QAFlow : exécutions en cours et en file, compteurs (exécutions réussies / en échec, tests
     passés / échoués : des nombres, jamais un pourcentage global), exécutions récentes. Lecture seule."""
     from atelier.execution import centre, direct, historique
 
-    v = centre.vue_ensemble()
+    v = centre.vue_ensemble(avec_instables=False)  # QAFlow n'affiche pas le taux d'instables : pas de graphe
     k = v.get("kpi") or {}
     try:  # le run qui tourne vraiment (suivi en direct par le listener), pas seulement la file
         en_direct = bool((direct.vue() or {}).get("en_cours"))
@@ -317,7 +592,9 @@ def execution(limite: int = 20) -> dict:
     recents = []
     for r in historique.lister()[:limite]:
         ctx = r.get("contexte") or {}
-        recents.append({"id": r["id"], "nom": r.get("campagne") or r.get("suite") or r["id"], "type": "Contrôle (dry-run)" if r.get("dry_run") else "Exécution",
+        cb = historique.campagne_chatbot(r.get("suite"))
+        recents.append({"id": r["id"], "nom": r.get("libelle") or r.get("suite") or r["id"],
+                        "type": "Contrôle (dry-run)" if r.get("dry_run") else "Chatbot" if cb else "Exécution", "lien": f"#chatbot/resultats/{cb['id']}" if cb else "",
                         "plateforme": r.get("plateforme") or ctx.get("plateforme", ""), "environnement": ctx.get("environnement", ""),
                         "version": ctx.get("version_application", ""), "statut": r.get("statut", ""), "passes": r.get("passes", 0),
                         "echecs": r.get("echecs", 0), "debut": r.get("debut", ""), "fin": r.get("fin", ""), "xray": r.get("xray")})
@@ -372,6 +649,15 @@ def processus_release(rid: str, bid: str = "") -> dict:
 
 
 # --------------------------------------------------------------------------- session assistée en direct
+def _pilote_ici(device: str) -> bool:
+    """L'interface pilote-t-elle l'appareil de cette session ? Non pour l'appareil que l'IA pilote en parallèle (son miroir
+    est alors en lecture seule : un clic agirait sur l'appareil de l'automaticien)."""
+    from atelier.discovery import session
+
+    mien = session.etat.get("udid") or ""
+    return not device or device == "navigateur" or not mien or device == mien
+
+
 def session_en_direct(sid: str) -> dict:
     """Ce que la session a capturé jusqu'ici : durée effective, compteurs, derniers événements (lecture seule)."""
     import time
@@ -387,7 +673,11 @@ def session_en_direct(sid: str) -> dict:
         duree += max(0.0, fin - p.get("t0", fin))
     r = s.get("resultats") or {}
     return {"id": s["id"], "statut": s["statut"], "parcours": s["config"].get("parcours", ""),
+            "mode": s["config"].get("mode", ""), "pilote": s["config"].get("pilote", ""),
+            "resultat_attendu": s["config"].get("resultat_attendu", ""),
+            "attente": sessions_discovery.action_en_attente(sid) if s["statut"] == "En cours" else None,
             "plateforme": s["config"].get("plateforme", ""), "device": s["config"].get("device", ""),
+            "pilote_ici": _pilote_ici(s["config"].get("device", "")),
             "environnement": s["config"].get("environnement", ""), "duree_s": int(duree),
             "compteurs": {"ecrans": len({e.get("ecran") for e in tl if e.get("ecran")}),
                           "nouveaux_ecrans": sum(1 for e in tl if e.get("type") == "ecran" and e.get("nouveau")),
@@ -398,3 +688,429 @@ def session_en_direct(sid: str) -> dict:
             "evenements": [{"type": e.get("type"), "detail": e.get("detail", ""), "t": e.get("t") or e.get("date", "")}
                            for e in tl[-20:]][::-1],
             "lu": datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
+def parallele(sid: str) -> dict:
+    """« IA en parallèle » pendant une session : appareils Android branchés autres que celui de la session (ni déjà pris
+    par une autre session), et parcours que l'IA peut dérouler seule (résultat attendu et point de départ écrits)."""
+    from atelier.discovery import parcours_utilisateur as pu, session, sessions_discovery
+
+    s = sessions_discovery._lire(sid)
+    pris = {(x.get("config") or {}).get("device") for x in sessions_discovery.actives()}
+    try:
+        branches = [d["udid"] for d in session.diagnostic_devices().get("android_tous") or [] if d.get("etat") == "device"]
+    except Exception:  # noqa: BLE001
+        branches = []
+    libres = [u for u in branches if u not in pris and u != (s.get("config") or {}).get("device")]
+    out = []
+    for p in pu.lister():
+        if p["id"] == (s.get("config") or {}).get("parcours"):
+            continue
+        q = pu._lire(p["id"])
+        if q.get("plateforme") not in ("android", ""):
+            continue
+        manque = [m for c, m in (("resultat_attendu", "résultat attendu"), ("point_depart_ecran", "écran de départ")) if not q.get(c)]
+        out.append({"id": p["id"], "nom": p.get("nom", p["id"]), "pret": not manque,
+                    "raison": f"à écrire dans la fiche : {', '.join(manque)}" if manque else ""})
+    out.sort(key=lambda x: (not x["pret"], x["nom"]))
+    return {"appareils": libres, "parcours": out, "session_appareil": (s.get("config") or {}).get("device", "")}
+
+
+def retour_mbt(pid: str) -> dict | None:
+    """Dernier retour de l'agent sur l'analyse MBT du parcours : son compte rendu et, s'il est écrit en récit, ses
+    points « Fait » ; l'écran complète À trancher / Bloqué avec les chiffres du modèle qu'il a déjà (rien d'inventé)."""
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.integrations import boite_cursor
+
+    p = pu._lire(pid)
+    titre = f"Analyse MBT · {p.get('nom', '')}"
+    d = next((x for x in reversed(boite_cursor._lire()) if x.get("titre") == titre), None)
+    if not d:
+        return None
+    texte = str(d.get("resultat") or "")
+    structure = all(re.search(rf"(?im)^\s*(\*\*|#+\s*){k}", texte) for k in ("Fait", "À trancher", "Bloqué"))
+    out = {"demande": d["id"], "statut": d.get("statut", ""), "date": d.get("fini") or d.get("cree", ""), "compte_rendu": texte,
+           "structure": structure, "fait": [], "a_trancher": [], "bloque": []}
+    if not structure:
+        out["fait"] = [re.sub(r"\*\*|`", "", l.strip()[2:]).split(" : ")[0].strip()[:140] for l in texte.splitlines() if l.strip().startswith("- ")][:4]
+    return out
+
+
+AUTEURS_MACHINE = ("atelier", "ia", "profil de l'application")
+
+_STATUT_PROVENANCE = {"déclaré": "attendu", "observé": "observé", "déduit": "supposé"}
+
+
+def _regles_du_graphe(app: str) -> list[dict]:
+    """Règles textuelles DÉJÀ présentes dans le Knowledge Graph (critères d'US, déclarations, propositions d'agent) :
+    reprises telles quelles, jamais copiées dans le profil. Leur statut suit leur provenance."""
+    try:
+        from atelier.discovery import connaissance
+
+        g = connaissance.construire()
+    except Exception:  # noqa: BLE001
+        return []
+    N = g.noeuds
+    out, vus = [], set()
+    for i, n in N.items():
+        if n.type != "regle" or i.startswith("regle:profil-"):
+            continue
+        entrants = g.entrants(i)
+        us = next((x.de for x in entrants if x.type == "contient" and N.get(x.de) and N[x.de].type == "user_story"), "")
+        ecran = next((N[x.de].libelle for x in entrants if x.type == "contient" and N.get(x.de) and N[x.de].type == "ecran"), "")
+        ecran = ecran or next((N[r.vers].libelle for r in g.sortants(i) if r.type == "concerne" and N.get(r.vers) and N[r.vers].type == "ecran"), "")
+        module = next((N[x.de].libelle for x in entrants if x.type == "contient" and N.get(x.de) and N[x.de].type == "module"), "")
+        if ecran and not module:
+            eid = next((k for k, m in N.items() if m.type == "ecran" and m.libelle == ecran), "")
+            module = next((N[x.de].libelle for x in g.entrants(eid) if x.type == "contient" and N[x.de].type == "module"), "") if eid else ""
+        desc = str((n.proprietes or {}).get("description") or "")
+        observe = i.startswith("regle:obs_") or "observé pendant une session" in desc
+        if us:  # critère d'une US : c'est ce qui est attendu, quelle que soit la façon dont il a été rangé
+            statut, source = "attendu", f"US {us.split(':', 1)[1]}"
+        elif observe:
+            statut, source = "observé", "Discovery"
+        else:
+            statut = _STATUT_PROVENANCE.get(n.provenance, "supposé")
+            if n.provenance == "déduit" and n.statut == "validé":
+                statut = "attendu"  # proposée par un agent puis validée par un humain
+            source = n.source or "graphe"
+        texte = " ".join(str(n.libelle or "").split())
+        cle = (texte.casefold(), ecran, source if us else "")
+        if not texte or cle in vus:  # le même message vu à plusieurs sessions : une ligne
+            continue
+        vus.add(cle)
+        out.append({"id": i, "texte": texte, "module": module, "ecran": ecran, "type": "message" if observe else "règle", "statut": statut,
+                    "source": source, "element": "", "cible": ecran or module, "origine": "graphe",
+                    "detail": desc[:300] if desc and desc != texte else ""})
+    return out
+
+
+CONSIGNE_EXPLORATION = """
+Cette session n'est PAS un déroulé nominal : son but est d'OBSERVER les vérifications encore supposées du parcours,
+listées ci-dessous (cas d'erreur, variantes, effets). Pars du point de départ du parcours, avec les données de référence
+citées (toujours par {{{{var:CLE}}}}). Pour chacune : provoque la situation, lis ce qui s'affiche (texte exact d'un message,
+écran d'arrivée, compteur…), puis reviens à un état connu. Saute ce que tes outils ne permettent pas, en le notant ; ne
+cherche pas à finir une commande si la vérification ne l'exige pas. Le résultat attendu du parcours ne s'applique pas :
+termine par discovery_terminer.
+CHAQUE CONSTAT EST UNE DONNÉE, déposée au fil de l'eau (pas seulement dans le compte rendu) :
+mbt_deposer_propositions(modele=<id rendu par mbt_modele(perimetre="{noeud}")>, propositions={{"verifications": [
+{{"regle": "<R-…>", "id": "<V-…>", "statut": "observé", "preuve": "<ce que tu as vu : écran, message exact, session>",
+"ecart": "<seulement si ce que tu vois contredit la vérification>"}}]}}) — sans preuve, laisse « supposé ».
+Compte rendu : une ligne par vérification — observée (ce qui a été vu) ou impossible (pourquoi).
+Vérifications à observer [règle | vérification] :
+{liste}"""
+
+
+def explorer_a_verifier(pid: str) -> dict:
+    """« Explorer ce qui reste à vérifier » : une session de Discovery sur CE parcours (pas un nouveau parcours), dont
+    l'objectif est construit à partir de ses vérifications supposées. Ses observations nourrissent ensuite l'analyse MBT,
+    qui fait passer les vérifications de « supposé » à « observé » avec leur preuve."""
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.integrations import boite_cursor
+
+    p = pu._lire(pid)
+    if pu.pilote(p) == "moi":
+        raise ValueError("Ce parcours se déroule en « Je navigue » : l'exploration est confiée à l'IA (choisir « L'IA navigue »).")
+    lignes = []
+    for r in regles_du_parcours(pid):
+        ou = r["ecran"] or r["module"] or "application"
+        a_voir = [v for v in r["verifications"] if v["statut_affiche"] in ("supposé", "attendu")]
+        for v in a_voir:
+            lignes.append(f"- [{r['id']} | {v['id']}] [{ou}] {v['texte']}" + (f" (données : {', '.join(v['donnees'])})" if v.get("donnees") else ""))
+        if not r["verifications"]:
+            lignes.append(f"- [{ou}] {r['texte']} (règle pas encore découpée)")
+    if not lignes:
+        raise ValueError("Rien à vérifier : toutes les vérifications du parcours sont observées ou prouvées.")
+    texte = pu.demande_cursor(p) + CONSIGNE_EXPLORATION.format(liste="\n".join(lignes[:60]), noeud=p.get("noeud") or "")
+    d = boite_cursor.deposer(f"Explorer ce qui reste à vérifier · {p['nom']}", texte,
+                             ["discovery_parcours_cadre", "start_session", "discovery_demarrer", "mbt_modele", "mbt_deposer_propositions",
+                              "discovery_terminer"], ecran=f"#parcours/{pid}")
+    with pu._verrou:
+        q = pu._lire(pid)
+        pu._journal(q, "exploration de ce qui reste à vérifier confiée à l'IA", detail=f"{len(lignes)} vérification(s) · demande {d['id']}")
+        q["modifie"] = pu._maintenant()
+        pu._ecrire(q)
+    return {"demande": d["id"], "agent": boite_cursor.nom_agent(), "verifications": len(lignes)}
+
+
+def observations_du_parcours(pid: str) -> list[str]:
+    """Ce que les sessions Discovery ont LU pour ce parcours (valeurs attendues relevées, messages observés) : donné à
+    l'analyse MBT pour qu'elle cite ces observations comme preuves au lieu de les croire absentes. Aucun secret."""
+    from atelier.discovery import donnees, parcours_utilisateur as pu
+
+    out = []
+    try:
+        prof = pu._lire(pid).get("profil_donnees") or ""
+        for v in donnees.variables(profil=prof) if prof else []:
+            if v["cle"].startswith("ATTENDU_") and v["sensibilite"] != "secrète":
+                val = v["valeurs"]["profils"].get(prof, v["valeurs"]["defaut"])
+                if val not in (None, ""):
+                    out.append(f"valeur lue pendant une session : {v['cle']} = « {val} » ({v['nom']})")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for r in regles_du_parcours(pid):
+            if r.get("origine") == "graphe" and r["statut"] == "observé":
+                out.append(f"message observé sur « {r['ecran'] or '?'} » : « {r['texte'][:160]} »")
+    except Exception:  # noqa: BLE001
+        pass
+    try:  # ce que l'agent a constaté pendant les dernières sessions de CE parcours (déroulé, exploration) : compte rendu
+        from atelier.integrations import boite_cursor
+
+        nom = pu._lire(pid).get("nom") or ""
+        faites = [d for d in boite_cursor._lire() if d.get("statut") == "terminée" and d.get("resultat")
+                  and str(d.get("titre") or "") in (f"Dérouler le parcours · {nom}", f"Explorer ce qui reste à vérifier · {nom}")]
+        for d in faites[-2:]:
+            out.append(f"compte rendu de la session « {d['titre']} » ({str(d.get('fini') or '')[:16]}) :\n{str(d['resultat'])[:3500]}")
+    except Exception:  # noqa: BLE001
+        pass
+    return out[:42]
+
+
+def regles_du_parcours(pid: str) -> list[dict]:
+    """Règles qui concernent un parcours : celles de ses écrans et de ses modules (profil ou graphe), plus les règles
+    transversales des modules qu'il traverse."""
+    from atelier.discovery import profil
+
+    x = profil.extrait("mbt", parcours=pid)
+    ecrans = {profil._norm(e) for e in x.get("ecrans_attendus") or []}
+    modules = {profil._norm(m) for m in (x.get("perimetre") or {}).get("modules") or []}
+    lignes = {profil._norm(l) for l in x.get("regles") or []}
+    out = []
+    for r in regles_connaissance()["regles"]:
+        if profil._norm(profil.ligne_regle(r)) in lignes or (r["ecran"] and profil._norm(r["ecran"]) in ecrans) \
+                or (not r["ecran"] and r["module"] and profil._norm(r["module"]) in modules):
+            out.append(r)
+    return out
+
+
+def rapprochement_du_parcours(pid: str) -> dict:
+    """Résumé pour l'onglet MBT (une ligne) : écarts et vérifications à faire sur les règles du parcours."""
+    try:
+        l = regles_du_parcours(pid)
+    except Exception:  # noqa: BLE001
+        return {"regles": 0, "ecarts": 0, "a_verifier": 0, "a_decouper": 0, "prouve": 0}
+    return {"regles": len(l), "ecarts": sum(1 for r in l if r["ecarts"]), "a_verifier": sum(r["a_verifier"] for r in l),
+            "a_decouper": sum(1 for r in l if not r["verifications"]),
+            "prouve": sum(1 for r in l for v in r["verifications"] if v["statut_affiche"] == "prouvé")}
+
+
+_VIDES = set("le la les l un une des du de d à au aux et ou en sur pour par avec sans ne pas peut doit est sont son sa ses "
+               "ce cette qui que dans après apres avant lorsque quand si lors une fois être etre "
+               "the a an of to is be must can not when if after before".split())
+
+
+def _mots(t: str) -> set:
+    import re
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", str(t or "").casefold())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return {w for w in re.findall(r"[a-z0-9]+", t) if len(w) > 1 and w not in _VIDES}
+
+
+def _rattacher_equivalentes(cahier: list[dict], proposees: list[dict], equivalences: dict) -> list[dict]:
+    """Une règle proposée (Discovery, agent) qui redit une règle du cahier n'est pas une ligne de plus : elle lui est
+    rattachée (« aussi proposée par »), ses vérifications la complètent. Équivalence décidée par l'agent MBT
+    (« equivalences ») ou évidente : même écran, et au moins la moitié des mots qui comptent en commun."""
+    par_id = {r["id"]: r for r in cahier}
+    gardees = []
+    for g in proposees:
+        cible = par_id.get(str(equivalences.get(g["id"]) or ""))
+        if not cible and g.get("ecran"):
+            mg = _mots(g["texte"])
+            meilleurs = sorted(((len(mg & _mots(r["texte"])) / max(1, len(mg | _mots(r["texte"]))), r) for r in cahier
+                                if r.get("ecran") and r["ecran"].casefold() == g["ecran"].casefold()), key=lambda x: -x[0])
+            if meilleurs and meilleurs[0][0] >= 0.4:
+                cible = meilleurs[0][1]
+        if cible:
+            cible.setdefault("aussi", []).append({"id": g["id"], "texte": g["texte"], "source": g["source"], "statut": g["statut"]})
+            cible.setdefault("ids_rattaches", []).append(g["id"])
+        else:
+            gardees.append(g)
+    return cahier + gardees
+
+
+def regles_connaissance(app: str | None = None) -> dict:
+    """Le tableau de la connaissance : règles du profil ET règles textuelles déjà présentes (graphe), chacune avec ses
+    vérifications élémentaires, leur statut et leur preuve. PROUVÉ se calcule : une vérification est prouvée quand un
+    scénario BDD qui lui est lié est fiabilisé (runs réels réussis depuis sa dernière modification, validé). Écarts en
+    tête, puis ce qui reste à vérifier. Lecture seule."""
+    from atelier.discovery import carte, profil
+    from atelier.generation import bdd, maintenance
+
+    app = app or carte.app_courante()
+    if not app:
+        return {"regles": [], "compte": {}}
+    p = profil.lire(app)
+    graphe = _regles_du_graphe(app)
+    from atelier.discovery.carte import slug
+
+    par_slug = {slug(e["nom"]): e for e in p["ecrans"] if e.get("nom")}
+    for r in graphe:  # écran de la carte (nom technique) -> son nom métier et son module déclarés au profil
+        e = par_slug.get(slug(r["ecran"])) if r["ecran"] else None
+        if e:
+            r.update(ecran=e["nom"], module=r["module"] or e.get("module") or "", cible=e["nom"])
+    regles = _rattacher_equivalentes([{**r, "origine": "profil"} for r in p["regles"]], graphe, p.get("equivalences") or {})
+    try:
+        cyc = maintenance.cycle_bdd()
+        statuts_bdd = {b["cle"]: b for b in bdd.lister()}
+    except Exception:  # noqa: BLE001
+        cyc, statuts_bdd = {}, {}
+    niveau = {c: maintenance.niveau(b, cyc.get(c)) for c, b in statuts_bdd.items()}
+    contredits = {}
+    try:
+        for x in profil.confronter(app)["contredits"]:
+            contredits[profil._norm(x["attendu"]["nom"])] = x["motif"]
+    except Exception:  # noqa: BLE001
+        pass
+    compte = {"regles": 0, "verifications": 0, "prouve": 0, "observe": 0, "a_verifier": 0, "ecarts": 0, "sans_verification": 0}
+    for r in regles:
+        vs, vus_v = [], set()
+        for v in p["verifications"].get(r["id"], []) + [x for i in r.get("ids_rattaches") or [] for x in p["verifications"].get(i, [])]:
+            cle_v = " ".join(sorted(_mots(v["texte"])))
+            if cle_v in vus_v:  # la même vérification déposée sous la règle proposée et sous celle du cahier : une fois
+                continue
+            vus_v.add(cle_v)
+            prouve = any(niveau.get(c) == "fiabilisé" for c in v.get("scenarios") or [])
+            st = "prouvé" if prouve else v["statut"]
+            vs.append({**v, "statut_affiche": st,
+                       "scenarios": [{"cle": c, "titre": (statuts_bdd.get(c) or {}).get("titre", c), "niveau": niveau.get(c, "inconnu")}
+                                     for c in v.get("scenarios") or []],
+                       "proposes": [{"cle": c, "titre": (statuts_bdd.get(c) or {}).get("titre", c), "niveau": niveau.get(c, "inconnu")}
+                                    for c in v.get("proposes") or []]})
+        ecart = [v["ecart"] for v in vs if v.get("ecart")]
+        if r.get("ecran") and profil._norm(r["ecran"]) in contredits:
+            ecart.append(contredits[profil._norm(r["ecran"])])
+        r.update(verifications=vs, ecarts=ecart,
+                 a_verifier=sum(1 for v in vs if v["statut_affiche"] in ("supposé", "attendu")),
+                 statut_affiche=("prouvé" if vs and all(v["statut_affiche"] == "prouvé" for v in vs) else r["statut"]))
+        compte["regles"] += 1
+        compte["verifications"] += len(vs)
+        compte["prouve"] += sum(1 for v in vs if v["statut_affiche"] == "prouvé")
+        compte["observe"] += sum(1 for v in vs if v["statut_affiche"] == "observé")
+        compte["a_verifier"] += r["a_verifier"]
+        compte["ecarts"] += bool(ecart)
+        compte["sans_verification"] += not vs
+        compte["liens_proposes"] = compte.get("liens_proposes", 0) + sum(len(v["proposes"]) for v in vs)
+    regles.sort(key=lambda r: (not r["ecarts"], not r["a_verifier"], bool(r["verifications"]) is False, r["module"], r["ecran"], r["texte"]))
+    modules = sorted({r["module"] for r in regles if r["module"]})
+    return {"regles": regles, "compte": compte, "modules": modules, "types": list(profil.TYPES), "statuts": list(profil.STATUTS) + ["prouvé"],
+            "ecrans": sorted({e["nom"] for e in p["ecrans"] if e.get("nom")} | {r["ecran"] for r in regles if r["ecran"]}),
+            "scenarios": [{"cle": c, "titre": b.get("titre") or c, "niveau": niveau.get(c, "")} for c, b in list(statuts_bdd.items())[:400]]}
+
+
+def _a_fiabiliser(liste: list, niveaux: dict, cyc: dict) -> list[dict]:
+    """Tests exécutés pas encore fiabilisés (ou à reprouver) : parcours, suites, derniers résultats réels (pastilles),
+    étapes du scénario (aperçu) et ce qui reste à faire. Les plus proches du but d'abord, à reprouver en tête."""
+    from atelier.generation import bdd, maintenance
+
+    try:
+        from atelier.discovery import parcours_utilisateur
+
+        noms = {}
+        for p in parcours_utilisateur.lister(archives=True):
+            noms[p["id"]] = p["nom"]
+            if p.get("noeud"):
+                noms[p["noeud"]] = p["nom"]
+    except Exception:  # noqa: BLE001
+        noms = {}
+    out = []
+    for b in liste:
+        c = cyc.get(b["cle"]) or {}
+        # déjà exécutés, à reprouver, ou générés dont le dernier run précède une modification (suite ou page) : à rejouer
+        perime = niveaux[b["cle"]] == "généré" and any(d.get("statut") for d in c.get("detail") or [])
+        if niveaux[b["cle"]] not in ("exécuté", "à reprouver") and not perime:
+            continue
+        try:
+            sc = ((bdd.charger(b["cle"]) or {}).get("scenarios") or [{}])[0]
+        except Exception:  # noqa: BLE001
+            sc = {}
+        detail = c.get("detail") or []
+        out.append({"cle": b["cle"], "titre": b.get("titre", ""), "origine": b.get("origine", ""),
+                    "parcours": noms.get(b.get("parcours") or "", "") or "Sans parcours", "suites": c.get("suites") or [],
+                    "historique": (detail[0].get("historique") if detail else []) or [],
+                    "etapes": [{"mot": e.get("mot", ""), "texte": e.get("texte", "")} for e in sc.get("etapes") or []][:30],
+                    "manque": maintenance.manque_pour_fiabiliser(b, c), **maintenance.besoins_pour_fiabiliser(b, c)})
+    out.sort(key=lambda x: (x["parcours"], not x["a_reprouver"], x["runs"], x["titre"]))
+    return out[:100]
+
+
+def _seuils() -> dict:
+    try:
+        from atelier.intelligence import gouvernance
+
+        return gouvernance.parametres()["seuils"]
+    except Exception:  # noqa: BLE001
+        return {"runs_fiabilisation": 1}
+
+
+def mesure_connaissance(conf: dict | None = None) -> dict:
+    """Indicateurs du cahier (§ 8), tirés de l'existant, rien d'estimé : interventions humaines (décisions MBT, réponses
+    aux questions de l'agent), questions tranchées d'office par le profil, questions MBT en attente, contradictions ;
+    et par parcours modélisé. Lecture seule ; une source illisible compte zéro."""
+    out = {"decisions_mbt": 0, "reponses_profil": 0, "questions_mbt_en_attente": 0, "questions_agent": 0,
+           "questions_agent_ouvertes": 0, "contradictions": len((conf or {}).get("contredits") or []), "parcours": []}
+    try:
+        from atelier.integrations import questions_agent
+
+        qs = questions_agent.lister(limite=100000)
+        out["questions_agent"] = sum(1 for q in qs if q.get("statut") == "répondue")
+        out["questions_agent_ouvertes"] = sum(1 for q in qs if q.get("statut") == "ouverte")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from atelier.domain import comportement as cm
+        from atelier.intelligence import mbt
+
+        for x in mbt.modeles():
+            m = cm.charger(x["id"]) or {}
+            if not m.get("transitions") and not m.get("conditions"):
+                continue
+            humaines = sum(1 for h in m.get("historique_validations") or [] if h.get("element") != "modèle"
+                           and h.get("auteur") not in AUTEURS_MACHINE)
+            profil_ = sum(1 for c in ("transitions", "conditions", "etats") for e in (m.get(c) or {}).values()
+                          if "profil de l'application" in (e.get("valide_par"), e.get("rejete_par")))
+            attente = len(mbt.points_a_confirmer(m, [], list(m.get("transitions") or {})))
+            out["decisions_mbt"] += humaines
+            out["reponses_profil"] += profil_
+            out["questions_mbt_en_attente"] += attente
+            out["parcours"].append({"modele": x["id"], "nom": m.get("nom") or x["id"], "decisions": humaines, "par_le_profil": profil_,
+                                    "en_attente": attente})
+    except Exception:  # noqa: BLE001
+        pass
+    out["interventions"] = out["decisions_mbt"] + out["questions_agent"]
+    out["parcours"].sort(key=lambda r: -r["en_attente"])
+    return out
+
+
+def connaissance_application() -> dict:
+    """Page « Connaissance de l'application » : le fil conducteur en trois étapes — Décrire (le profil), Confronter
+    (écrans attendus face aux écrans observés), Fiabiliser (où en sont les tests : générés, exécutés, validés). Lecture
+    seule."""
+    from atelier.discovery import carte, profil
+    from atelier.generation import bdd, maintenance
+
+    app = carte.app_courante()
+    cfg = carte.config_app(app) if app else {}
+    p = profil.lire(app) if app else {"ecrans": [], "donnees": [], "regles": [], "technique": ""}
+    conf = profil.confronter(app) if app else {"confirmes": [], "contredits": [], "non_vus": [], "nouveaux": []}
+    try:
+        cyc = maintenance.cycle_bdd()
+    except Exception:  # noqa: BLE001 — dépôt illisible : pas d'avancement des tests
+        cyc = {}
+    liste = bdd.lister()
+    niveaux = {b["cle"]: maintenance.niveau(b, cyc.get(b["cle"])) for b in liste}
+    tests = {"bdd": len(liste), "valides": sum(1 for b in liste if b.get("statut") == "validé"),
+             "generes": sum(1 for n in niveaux.values() if n != "conçu"),
+             "executes": sum(1 for n in niveaux.values() if n in ("exécuté", "fiabilisé")),
+             "fiabilises": sum(1 for n in niveaux.values() if n == "fiabilisé"),
+             "a_reprouver": sum(1 for n in niveaux.values() if n == "à reprouver"),
+             "valides_qa": sum(1 for b in liste if (cyc.get(b["cle"]) or {}).get("etat") == "Validé"),
+             # les tests exécutés pas encore fiabilisés, avec ce qui leur manque (le plus proche du but d'abord)
+             "a_fiabiliser": _a_fiabiliser(liste, niveaux, cyc)}
+    decrit = sum(bool(p[k]) for k in ("ecrans", "donnees", "regles", "technique"))
+    return {"application": {"slug": app or "", "nom": cfg.get("nom") or app or "", "type": cfg.get("type") or ""},
+            "profil": p, "confrontation": conf, "tests": tests, "mesure": mesure_connaissance(conf),
+            "seuils": _seuils(),
+            "etapes": {"decrire": decrit, "confronter": len(conf["confirmes"]) + len(conf["contredits"]), "fiabiliser": tests["executes"]}}

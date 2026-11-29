@@ -321,3 +321,136 @@ def test_je_prends_je_ne_prends_pas_en_une_action(t):
     assert st["Hors périmètre"] == "Rejeté" and st["Création nominale"] == "Publié" and len(r["refus"]) == 1  # déjà publié : refusé
     with pytest.raises(ValueError):
         t.prendre("SQ1-10", [], xray=x, jira=j)
+
+
+def test_chercher_une_us_par_cle_ou_titre_et_la_suivre(projet):
+    """Concevoir › User Stories : une US se trouve par sa clé ou son titre (Jira en lecture seule) et entre dans la file."""
+    from atelier.intelligence import testabilite_us as t
+
+    t.enregistrer_espace({"projet_jira": "SQ1", "nom": "Squad Cartes", "projet_xray": "TAM"})
+    jira = FauxJira()
+    assert "au moins deux" in t.chercher("a", jira)["message"]
+    r = t.chercher('carte "multi"', jira)
+    assert [x["cle"] for x in r["resultats"]] == ["SQ1-10", "SQ1-11"] and not r["resultats"][0]["suivie"]
+    assert 'summary ~ "carte  multi "' in jira.jql and "project in (SQ1)" in jira.jql          # guillemets retirés de la requête
+    assert "aucune squad" in t.chercher("AUTRE-5", jira)["message"]                              # clé d'un projet hors des squads : pas de lecture
+    jira.us = jira.us[:1]
+    u = t.suivre("sq1-10", jira)
+    assert u["cle"] == "SQ1-10" and u["statut"] == "Détectée" and jira.jql == 'key = "SQ1-10"'
+    assert [x["cle"] for x in t.file()] == ["SQ1-10"]
+    r = t.chercher("SQ1-10", jira)
+    assert r["resultats"][0]["suivie"] is True and len(r["resultats"]) == 1                      # déjà suivie : pas proposée deux fois
+    with pytest.raises(ValueError, match="aucune squad"):
+        t.suivre("AUTRE-5", jira)
+    jira.us = []
+    with pytest.raises(KeyError):
+        t.suivre("SQ1-99", jira)
+
+
+def test_ia_pas_rappelee_si_l_us_n_a_pas_change_et_us_relue_dans_jira(projet, monkeypatch):
+    """L'IA n'est appelée que si elle a du nouveau à lire ; une US relue dans Jira et modifiée la rend de nouveau utile."""
+    from atelier.intelligence import fournisseur_ia, jugement_ia, testabilite_us as t
+
+    t.enregistrer_espace({"projet_jira": "SQ1", "nom": "Squad Cartes", "projet_xray": "TAM"})
+    jira = FauxJira()
+    jira.us = jira.us[:1]
+    t.suivre("SQ1-10", jira)
+    appels = []
+    monkeypatch.setattr(fournisseur_ia, "fournisseur", lambda: "interne")
+    monkeypatch.setattr(fournisseur_ia, "configure", lambda: True)
+    monkeypatch.setattr(fournisseur_ia, "modele", lambda: "faux")
+    monkeypatch.setattr(jugement_ia, "exiger_ia", lambda: None)
+    import json
+
+    reponse = json.dumps({"constats": [{"message": "Plafond non précisé"}],
+                          "cas": [{"titre": "Créer une carte", "gherkin": "Given un client" + chr(10) + "When il crée une carte" + chr(10) + "Then la carte existe"}]})
+    monkeypatch.setattr(fournisseur_ia, "completer", lambda systeme, demande, n=0: appels.append(demande) or reponse)
+    u = t.analyser_ia("SQ1-10")
+    assert len(appels) == 1 and u["ia_etat"]["a_jour"] and [c["titre"] for c in u["cas"]] == ["Créer une carte"]
+    r = t.analyser_ia("SQ1-10")
+    assert r["ia_inchangee"] is True and len(appels) == 1 and len(r["cas"]) == 1          # US inchangée : aucun appel, rien d'ajouté
+    assert t.relire("SQ1-10", jira)["changee"] is False and len(appels) == 1
+    jira.us[0]["fields"]["summary"] = "Création d'une carte multi-usage avec plafond"         # l'US change dans Jira
+    jira.us[0]["fields"]["updated"] = "2026-11-20T10:00:00.000+0000"
+    u = t.relire("SQ1-10", jira)
+    assert u["changee"] is True and u["ia_etat"]["a_jour"] is False and u["alertes"]          # signalée « à revoir », l'IA redevient utile
+    t.analyser_ia("SQ1-10")
+    assert len(appels) == 2
+    t.analyser_ia("SQ1-10", forcer=True)                                                      # décision explicite de l'utilisateur
+    assert len(appels) == 3
+
+
+def test_squelette_par_regles_marque_a_preciser_ce_qu_il_ne_sait_pas(projet):
+    from atelier.intelligence import testabilite_us as t
+
+    t.enregistrer_espace({"projet_jira": "SQ1", "nom": "Squad Cartes", "projet_xray": "TAM"})
+    jira = FauxJira()
+    jira.us = jira.us[:1]
+    t.suivre("SQ1-10", jira)
+    u = t.proposer_cas("SQ1-10")
+    assert u["cas"] and all("le contexte de l'US est en place" not in c["gherkin"] for c in u["cas"])
+    assert all(c["verification"]["bdd"] for c in u["cas"]) and any("à préciser" in c["gherkin"] for c in u["cas"])   # donc non validable tel quel
+    with pytest.raises(ValueError):
+        t.decider_cas("SQ1-10", u["cas"][0]["id"], "valider")
+
+
+def test_couverture_des_us_d_un_sprint_par_les_tests(projet, monkeypatch):
+    """Plans de test › Couverture des US : statut Jira, tests liés, dernier résultat connu, et ce qui reste à couvrir."""
+    from atelier.intelligence import patrimoine_xray, testabilite_us as t
+
+    t.enregistrer_espace({"projet_jira": "SQ1", "nom": "Squad Cartes", "projet_xray": "TAM"})
+    d = {"SQ1-10": {"cle": "SQ1-10", "espace": "SQ1", "resume": "Créer une carte", "statut": "Couverte", "statut_jira": "En cours", "assigne": "Salma",
+                    "tests_lies": ["TAM-1", "TAM-2"], "cas": [], "sprints": {"7": {"nom": "Sprint 7"}}},
+         "SQ1-11": {"cle": "SQ1-11", "espace": "SQ1", "resume": "Plafond", "statut": "Cas proposés", "statut_jira": "Ouvert", "assigne": "",
+                    "tests_lies": [], "cas": [{"statut": "Proposé"}], "sprints": {"7": {"nom": "Sprint 7"}}},
+         "SQ1-12": {"cle": "SQ1-12", "espace": "SQ1", "resume": "Opposition", "statut": "Détectée", "statut_jira": "Ouvert", "assigne": "",
+                    "tests_lies": ["TAM-3"], "cas": [], "sprints": {"8": {"nom": "Sprint 8"}}}}
+    t._sauver_us(d)
+    monkeypatch.setattr(patrimoine_xray, "charger", lambda: {"executions": [
+        {"cle": "E-2", "cree": "2026-11-20", "runs": {"TAM-1": {"statut": "PASSED"}}},
+        {"cle": "E-1", "cree": "2026-11-10", "runs": {"TAM-1": {"statut": "FAILED"}, "TAM-2": {"statut": "FAILED"}}}]})
+    c = t.couverture_sprint("", "7")
+    assert c["kpi"] == {"us": 2, "annulees": 0, "couvertes": 1, "sans_test": 1, "tests": 2, "taux": 50.0, "en_echec": 1, "reussies": 0, "en_conception": 1}
+    par = {u["cle"]: u for u in c["us"]}
+    assert par["SQ1-10"]["resultats"] == {"reussi": 1, "echec": 1, "autre": 0, "non_execute": 0} and par["SQ1-10"]["etat"] == "echec"   # dernier run de chaque test
+    assert par["SQ1-11"]["etat"] == "sans_test" and par["SQ1-11"]["cas"] == 1 and c["us"][0]["cle"] == "SQ1-11"                       # à couvrir, en tête
+    assert c["par_statut"] == [{"nom": "En cours", "us": 1, "couvertes": 1, "sans_test": 0, "tests": 2}, {"nom": "Ouvert", "us": 1, "couvertes": 0, "sans_test": 1, "tests": 0}]
+    assert c["par_squad"][0]["nom"] == "Squad Cartes"
+    tout = t.couverture_sprint()
+    assert tout["kpi"]["us"] == 3 and {u["cle"]: u["etat"] for u in tout["us"]}["SQ1-12"] == "non_execute"                            # test lié, jamais exécuté
+    # une US annulée reste listée (en dernier) mais sort de tous les chiffres : le taux ne porte que sur ce qui sera livré
+    d["SQ1-11"]["statut_jira"] = "Annulé"
+    t._sauver_us(d)
+    c = t.couverture_sprint("", "7")
+    assert c["kpi"]["us"] == 1 and c["kpi"]["annulees"] == 1 and c["kpi"]["taux"] == 100.0 and c["kpi"]["sans_test"] == 0
+    assert [(u["cle"], u["annulee"]) for u in c["us"]] == [("SQ1-10", False), ("SQ1-11", True)] and [g["nom"] for g in c["par_statut"]] == ["En cours"]
+
+
+def test_analyse_ia_confiee_a_l_agent_interrompue_n_est_pas_comptee_comme_faite(projet, monkeypatch):
+    """Une demande partie à l'agent n'est « faite » qu'au dépôt de ses propositions : interrompue ou en échec, elle se relance."""
+    from atelier.intelligence import fournisseur_ia, jugement_ia, testabilite_us as t
+
+    t.enregistrer_espace({"projet_jira": "SQ1", "nom": "Squad Cartes", "projet_xray": "TAM"})
+    jira = FauxJira()
+    jira.us = jira.us[:1]
+    t.suivre("SQ1-10", jira)
+    boite, depots = {}, []
+    monkeypatch.setattr(fournisseur_ia, "fournisseur", lambda: "cursor")
+    monkeypatch.setattr(jugement_ia, "exiger_ia", lambda: None)
+    monkeypatch.setattr(t, "_demande_agent", lambda did, cle="": boite.get(did, {}))
+
+    def confier(titre, consigne, outils, ecran=""):
+        depots.append(titre)
+        boite[f"DC-{len(depots)}"] = {"id": f"DC-{len(depots)}", "statut": "prise"}
+        return {"disponible": False, "envoye": True, "demande": f"DC-{len(depots)}", "raison": "Demandé à l'agent"}
+
+    monkeypatch.setattr(fournisseur_ia, "confier_a_l_agent", confier)
+    assert t.analyser_ia("SQ1-10")["envoye"] and t.detail("SQ1-10")["ia_etat"]["en_cours"] is True
+    assert t.analyser_ia("SQ1-10").get("ia_en_cours") is True and len(depots) == 1                    # l'agent y travaille : pas de seconde demande
+    boite["DC-1"] = {"id": "DC-1", "statut": "échouée", "erreur": "Interrompue : l'atelier a été arrêté pendant son traitement."}
+    e = t.detail("SQ1-10")["ia_etat"]
+    assert e["a_jour"] is False and e["en_cours"] is False and "Interrompue" in e["echec"]              # l'analyse n'a pas eu lieu
+    assert t.analyser_ia("SQ1-10")["envoye"] and len(depots) == 2                                     # relancée sans « l'US n'a pas changé »
+    t.deposer_proposition("SQ1-10", [{"message": "Plafond non précisé"}], [], source="Claude Code")   # l'agent rend son analyse
+    boite["DC-2"]["statut"] = "terminée"
+    assert t.detail("SQ1-10")["ia_etat"]["a_jour"] is True and t.analyser_ia("SQ1-10")["ia_inchangee"] is True and len(depots) == 2

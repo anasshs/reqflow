@@ -74,7 +74,9 @@ def test_strategies_et_chemins_justifies(appli):
     assert all(p["valeur_ajoutee"].startswith("Couvre") and p["apport"] >= 1 for p in a["chemins"])
     assert all(p["justification"] and p["id"].startswith("P-") for p in a["chemins"])
     nominal = next(p for p in a["chemins"] if p["type"] != "negatif")
-    assert nominal["titre"].startswith("accueil → connexion → tableau_de_bord")
+    assert nominal["chemin_complet"].startswith("accueil → connexion → tableau_de_bord")
+    assert "→" not in nominal["titre"] and nominal["titre"]                     # titre lisible : ce que le test vérifie
+    assert nominal["etapes"][0]["mot"] == "Étant donné" and {"sur", "texte"} <= set(nominal["etapes"][1])
     e = mbt.analyser(m["id"], "etats")
     assert {s for p in e["chemins"] for s in p["etats"]} >= {k for k in m["etats"]}
     assert mbt.analyser(m["id"], "chemins")["chemins"] and mbt.analyser(m["id"], "critiques")["chemins"]
@@ -95,12 +97,18 @@ def test_generation_bdd_tracabilite_et_doublons(appli):
     assert len(r["crees"]) >= 2 and not r["ignores"]
     s = bdd.charger(r["crees"][0]["cle"])
     assert s["mbt"]["model_id"] == m["id"] and s["mbt"]["transition_ids"] and s["mbt"]["generation_origin"] == "MBT"
-    assert s["scenarios"][0]["etapes"][0]["texte"] == "que je suis sur l'écran accueil"
+    assert s["scenarios"][0]["etapes"][0]["texte"] == "que je suis sur l'écran Accueil"
     neg = next(bdd.charger(c["cle"]) for c in r["crees"] if c["type"] == "negatif")
     textes = [e["texte"] for e in neg["scenarios"][0]["etapes"]]
-    assert any("est remplie" in t for t in textes) and neg["scenarios"][0]["tags"] == ["mbt", "a_confirmer"]
-    nom = next(bdd.charger(c["cle"]) for c in r["crees"] if c["type"] == "principal" and "tableau" in c["titre"])
-    assert any("est remplie" in e["texte"] for e in nom["scenarios"][0]["etapes"])                      # critère du nominal
+    conds = {c["libelle"].lower() for c in mbt.cm.exiger(m["id"])["conditions"].values()} if hasattr(mbt, "cm") else set()
+    # la condition se lit comme une condition (« Étant donné que … »), avant l'action, pas comme une vérification
+    assert any(t.lower().removeprefix("que ") in conds or t.startswith("que ce n'est pas le cas") for t in textes) and neg["scenarios"][0]["tags"] == ["mbt", "a_confirmer"]
+    assert next(e for e in neg["scenarios"][0]["etapes"] if e["texte"].startswith("que ") and e is not neg["scenarios"][0]["etapes"][0])["type"] == "given"
+    assert not any("(résultat attendu à confirmer)" in t for t in textes)          # pastille au lieu du texte répété
+    assert any(e.get("a_confirmer") for e in neg["scenarios"][0]["etapes"]) and neg["mbt"]["a_confirmer"]
+    nom = next(s for s in (bdd.charger(c["cle"]) for c in r["crees"] if c["type"] == "principal")
+               if "tableau" in s["mbt"]["chemin_complet"])
+    assert any(e["texte"].lower().removeprefix("que ") in conds for e in nom["scenarios"][0]["etapes"])  # critère du nominal
     assert "user_story:BQ-1" in nom["mbt"]["related_user_story_ids"]
     r2 = mbt_bdd.generer(m["id"], strategie="transitions")                                # tout est couvert : aucun chemin
     assert not r2["crees"] and not r2["ignores"]
@@ -404,3 +412,94 @@ def test_impact_d_une_us_pour_la_non_regression(appli):
     assert im["modeles"] and im["transitions"] >= 2 and set(im["scenarios"]) <= {c["cle"] for c in r["crees"]} and im["scenarios"]
     im_mod = mbt.impact_element(g, "module:Comptes")
     assert im_mod["transitions"] >= im["transitions"]
+
+
+def test_carte_visuelle_des_etats_transitions_et_manques(appli):
+    """Vue « carte » de l'onglet MBT : chaque état et chaque transition avec sa couverture et ce qui lui manque."""
+    from atelier.domain import comportement as cm
+    from atelier.generation import mbt_bdd
+    from atelier.intelligence import mbt
+
+    m = mbt.construire("module", "Comptes")
+    c = mbt.carte(m["id"])
+    assert len(c["etats"]) >= 4 and len(c["transitions"]) >= 3 and c["niveaux"][-1] == "validee"
+    assert all(t["couverture"] == "" for t in c["transitions"]) and c["compteurs"]["transitions_sans_test"] == len(c["transitions"])
+    assert all("Aucun scénario ne couvre cette transition." in t["manques"] for t in c["transitions"])
+    vir = next(e for e in c["etats"] if e["nom"] == "Virement")
+    assert any(x.startswith("Impasse") for x in vir["manques"]) or vir["final"]          # rien ne sort du virement
+    mbt_bdd.generer(m["id"], strategie="transitions")
+    c = mbt.carte(m["id"])
+    assert c["compteurs"]["transitions_sans_test"] == 0 and {t["couverture"] for t in c["transitions"]} <= {"bdd", "conception"}
+    assert all(t["scenarios"] for t in c["transitions"])
+    # une condition avec une seule issue modélisée : la branche manquante est signalée
+    x = cm.exiger(m["id"])
+    tid = next(iter(x["transitions"]))
+    x["conditions"]["C-identifiant_valide"] = {"libelle": "identifiant valide", "validation": "validé", "niveau": "Confirmé"}
+    x["transitions"][tid].update(garde="C-identifiant_valide", issue="vraie")
+    cm.sauver(x, "test : une seule issue")
+    t = next(t for t in mbt.carte(m["id"])["transitions"] if t["id"] == tid)
+    assert t["condition"] == "identifiant valide" and any("une seule issue" in y for y in t["manques"])
+    assert mbt.carte(m["id"])["compteurs"]["branches_manquantes"] >= 1            # dont les conditions déduites des critères
+
+
+def test_cas_lisibles_ecartes_et_retour_agent(appli, monkeypatch):
+    """Lisibilité : un cas porte un titre sans flèches, une phrase « Couvre », des étapes courtes (frise) et ses points
+    à confirmer ; un cas écarté n'est plus proposé ; le retour d'un agent en récit donne ses points « Fait »."""
+    from atelier.intelligence import mbt, qaflow
+    from atelier.integrations import boite_cursor
+
+    m = mbt.construire("module", "Comptes")
+    a = mbt.analyser(m["id"], "transitions", inclure_couverts=True)
+    c = a["chemins"][0]
+    assert "→" not in c["titre"] and "→" not in c["couvre"] and c["pas"] and all("libelle" in x and "sur" in x for x in c["pas"])
+    assert all({"collection", "id", "question"} <= set(q) for q in c["points"])
+    mbt.ecarter_chemin(m["id"], c["id"], "hors périmètre")
+    assert c["id"] not in {x["id"] for x in mbt.analyser(m["id"], "transitions", inclure_couverts=True)["chemins"]}
+    assert mbt.modele_du_parcours("") is None
+
+    from atelier.discovery import parcours_utilisateur as pu
+    p = pu.enregistrer("", {"nom": "Connexion"})
+    monkeypatch.setattr(boite_cursor, "_lire", lambda: [{"id": "DC-1", "titre": "Analyse MBT · Connexion", "statut": "terminée", "fini": "x",
+                                                         "resultat": "J'ai analysé.\n- **13 états** : détail long\n- 27 transitions"}])
+    r = qaflow.retour_mbt(p["id"])
+    assert r["demande"] == "DC-1" and not r["structure"] and r["fait"] == ["13 états", "27 transitions"]
+    monkeypatch.setattr(boite_cursor, "_lire", lambda: [{"id": "DC-2", "titre": "Analyse MBT · Connexion", "resultat": "**Fait**\n- a\n**À trancher**\n- b ?\n**Bloqué**\n- rien"}])
+    assert qaflow.retour_mbt(p["id"])["structure"]
+
+
+def test_cas_proposes_sans_doublon_et_variantes_courtes(projet):
+    """Qualité des cas proposés : deux transitions jumelles (l'une observée, l'autre proposée avec une condition) ne
+    donnent qu'un test ; une variante s'arrête après son étape utile au lieu de rejouer tout le parcours ; rien n'est
+    proposé au-delà de l'écran d'arrivée choisi."""
+    from atelier.intelligence import mbt
+
+    cm = mbt.cm
+    obs = lambda **k: cm.element("observé", "carte (Discovery)", **k)                # noqa: E731
+    ded = lambda **k: cm.element("déduit", "agent", "à valider", **k)                # noqa: E731
+    m = {"etats": {"E-accueil": obs(nom="accueil", type="ecran", initial=True, final=False),
+                   "E-produit": obs(nom="produit", type="ecran", initial=False, final=False),
+                   "E-panier": obs(nom="panier", type="ecran", initial=False, final=False),
+                   "E-paiement": obs(nom="paiement", type="ecran", initial=False, final=True)},
+         "actions": {"A-ouvrir": obs(libelle="ouvrir", cle="lien_produit"), "A-ajouter": obs(libelle="add to bag", cle="bouton_add_to_bag"),
+                     "A-payer": obs(libelle="checkout", cle="bouton_checkout"), "A-retour": ded(libelle="continue shopping", cle="lien_continue")},
+         "conditions": {"C-qte": ded(libelle="La quantité saisie est valide", regle="")},
+         "transitions": {"T-1": obs(de="E-accueil", vers="E-produit", action="A-ouvrir", garde="", issue=""),
+                         "T-2": obs(de="E-produit", vers="E-panier", action="A-ajouter", garde="", issue=""),
+                         "T-2b": ded(de="E-produit", vers="E-panier", action="A-ajouter", garde="C-qte", issue="vraie"),   # la jumelle proposée
+                         "T-3": obs(de="E-panier", vers="E-paiement", action="A-payer", garde="", issue=""),
+                         "T-4": ded(de="E-panier", vers="E-accueil", action="A-retour", garde="", issue="")}}
+    etats, trans = mbt._actifs(m, "exploratoire")
+    assert set(trans) == {"T-1", "T-2", "T-3", "T-4"} and trans["T-2"]["garde"] == "C-qte"         # une seule, qui porte la condition
+    st = mbt._structure(m, etats, trans)
+    chemins = mbt._par_strategie("transitions", m, etats, trans, st, dict(mbt.LIMITES_DEFAUT))
+    suites = [p for p, _, _ in chemins]
+    assert suites[0] == ["T-1", "T-2", "T-3"]                                                      # le parcours de bout en bout, entier
+    assert ["T-1", "T-2", "T-4"] in suites and all(len(p) <= 3 for p in suites) and len(suites) == 2   # la variante s'arrête au retour
+    m["arrivee"] = "E-panier"                                                                      # « Arrivée ici » : on s'arrête au panier
+    for e in m["etats"].values():
+        e["final"] = False
+    m["etats"]["E-panier"]["final"] = True
+    etats, trans = mbt._actifs(m, "exploratoire")
+    assert set(trans) == {"T-1", "T-2"}                                                            # ni paiement, ni retour : rien après l'arrivée
+    st = mbt._structure(m, etats, trans)
+    assert [p for p, _, _ in mbt._par_strategie("transitions", m, etats, trans, st, dict(mbt.LIMITES_DEFAUT))] == [["T-1", "T-2"]]

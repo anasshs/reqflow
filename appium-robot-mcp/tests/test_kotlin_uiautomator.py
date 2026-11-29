@@ -254,3 +254,30 @@ def test_espresso_genere_dans_le_projet_de_tests(kotlin):
     t.ecrire(m, g)
     with pytest.raises(ValueError, match="code source de l'application"):
         facade.run_tests(["com.demo.banque.tnr.VirementEspressoTest"], technologie="espresso")
+
+
+def test_projet_kotlin_dans_le_depot_dedie_de_l_application(kotlin, tmp_path):
+    """Un dépôt déclaré pour uiautomator (Paramètres › Dépôts) porte le projet Kotlin : le code y est généré et écrit,
+    hors du projet de tests ; la technologie par défaut de l'application est celle de sa fiche."""
+    from atelier.discovery import carte
+    from atelier.domain import projet
+    from atelier.generation import perimetre, technologies
+    from atelier.generation.technologies.kotlin import ProjetKotlin
+
+    kt = tmp_path / "Demo_KT"
+    shutil.move(str(kotlin / "uiautomator"), str(kt))
+    carte.creer_app("Démo mobile", ["android"], android={"app_package": "com.demo"})
+    assert technologies.par_defaut() == "robot-appium"
+    carte.maj_app(None, depots=carte.normaliser_depots([{"technologies": ["uiautomator"], "dossier": str(kt)}]),
+                  automatisation={"technologie_defaut": "uiautomator"})
+    projet.invalider_depots()
+    assert technologies.par_defaut() == "uiautomator"
+    assert perimetre.dossier_kotlin() == kt.resolve().as_posix()
+    pk = ProjetKotlin()
+    assert pk.racine == kt.resolve() and pk.paquet == "ma.demo.tnr"
+    pk.exiger_socle()
+    t = technologies.obtenir("uiautomator")
+    g = t.ecrire(_modele(), t.generer(_modele()))
+    assert (kt / "app/src/androidTest/java/ma/demo/tnr/bdd/VirementBddTest.kt").exists(), g["chemin"]
+    assert not (kotlin / "uiautomator").exists()                                  # rien écrit dans le projet de tests
+    assert projet.racine_code("robot-appium") == projet.PROJECT_DIR                # Robot reste dans le projet

@@ -12,6 +12,7 @@ import pytest
 
 
 @pytest.fixture
+
 def boite(projet, monkeypatch):
     from atelier.integrations import boite_cursor
 
@@ -25,6 +26,11 @@ def boite(projet, monkeypatch):
     monkeypatch.setattr(boite_cursor.shutil, "which", lambda c, *a, **k: c if str(c).endswith("faux_agent.py") and os.path.exists(c) else None)
     monkeypatch.setattr(boite_cursor.subprocess, "run",
                         lambda cmd, *a, **k: vrai_run([sys.executable, *cmd] if str(cmd[0]).endswith(".py") else cmd, *a, **k))
+    class FauxPopen(subprocess.Popen):  # lancement interruptible de l'agent (Arrêter) : même faux agent ; une classe, car
+        def __init__(self, cmd, *a, **k):  # d'autres modules utilisent subprocess.Popen comme type (Popen[bytes])
+            super().__init__([sys.executable, *cmd] if str(cmd[0]).endswith(".py") else cmd, *a, **k)
+
+    monkeypatch.setattr(boite_cursor.subprocess, "Popen", FauxPopen)
     return boite_cursor
 
 
@@ -46,14 +52,14 @@ def test_depot_prise_et_compte_rendu(boite):
     b = boite.deposer("Doublons de DEMO-2", "Vérifie les doublons de l'US DEMO-2.")
     assert boite.etat()["en_attente"] == 2 and a["statut"] == "en attente"
     r = facade.atelier_demande_suivante(0)                                   # la plus ancienne d'abord
-    assert r["demande"] == {"id": a["id"], "titre": "Keywords de DEMO-1", "texte": "Vérifie les keywords du scénario DEMO-1.",
+    assert r["demande"] == {"id": a["id"], "titre": "Keywords de DEMO-1", "texte": "Vérifie les keywords du scénario DEMO-1." + _q(a["id"]),
                             "attendus": ["studio_juger_keywords"]} and r["restantes"] == 1 and "atelier_demande_terminee" in r["consigne"]
-    with pytest.raises(ValueError, match="déjà prise"):
-        boite.annuler(a["id"])
     assert boite.annuler(b["id"])["statut"] == "annulée"
     assert facade.atelier_demande_suivante(0)["demande"] is None             # une demande annulée n'est jamais servie
     fin = facade.atelier_demande_terminee(a["id"], "2 étapes jugées, 1 keyword à reprendre ; contact : test@exemple.fr")
     assert fin["statut"] == "terminée" and "atelier_demande_suivante" in fin["consigne"]
+    with pytest.raises(ValueError, match="déjà terminée"):                  # une demande finie n'a plus rien à arrêter
+        boite.annuler(a["id"])
     d = {x["id"]: x for x in boite.etat()["demandes"]}
     assert d[a["id"]]["resultat"].startswith("2 étapes jugées") and "test@exemple.fr" not in d[a["id"]]["resultat"]   # résumé masqué
     with pytest.raises(ValueError, match="seule une demande prise"):
@@ -93,7 +99,7 @@ def test_ligne_de_commande(boite, projet, monkeypatch, tmp_path):
     d = boite.deposer("Analyse", piege, mode="cli", attendre=True)
     assert d["statut"] == "terminée" and d["mode"] == "cli"
     # la demande est UN argument, tel quel : aucun shell ne l'interprète ; l'agent tourne dans le projet de tests
-    assert f"ARGS=-p|{piege}|--output-format|text|--approve-mcps|--trust" in d["resultat"]
+    assert _un_argument(d, f"ARGS=-p|{piege}", "|--output-format|text|--approve-mcps|--trust\n")
     assert f"CWD={os.path.realpath(projet)}" in d["resultat"]
     assert boite.suivante(0)["demande"] is None                              # une demande « cli » n'est jamais servie par la boîte
     monkeypatch.setenv("ATELIER_CURSOR_CLI", _faux_agent(tmp_path, code_retour=3))
@@ -154,7 +160,7 @@ def test_lanceur_windows_la_demande_passe_par_un_fichier(boite, projet, monkeypa
     arg = d["resultat"].split("ARGS=-p|", 1)[1].split("|--output-format", 1)[0]
     assert arg == f"Lis le fichier studio/demandes_cursor/{d['id']}.md du projet et execute la demande qu il contient, avec les regles de l atelier."
     assert re.fullmatch(r"[A-Za-z0-9 ./_,-]+", arg)                               # rien que l'interpréteur de commandes puisse réinterpréter
-    assert (projet / "studio" / "demandes_cursor" / f"{d['id']}.md").read_text("utf-8") == piege
+    assert (projet / "studio" / "demandes_cursor" / f"{d['id']}.md").read_text("utf-8") == piege + _q(d["id"])
     boite.regler_envoi("cli")                                                     # le réglage n'écrit aucun fichier de demande
     assert len(list((projet / "studio" / "demandes_cursor").glob("*.md"))) == 1
 
@@ -277,7 +283,7 @@ def test_option_force_choix_explicite(boite, projet, monkeypatch, tmp_path):
     assert boite.cli()["force"] is False and "--force" not in boite.cli()["arguments"]
     assert boite.regler_force(True)["cli"]["force"] is True
     d = boite.deposer("Analyse", "Analyse l'US DEMO-3.", mode="cli", attendre=True)
-    assert "ARGS=-p|Analyse l'US DEMO-3.|--output-format|text|--approve-mcps|--trust|--force" in d["resultat"]
+    assert _un_argument(d, "ARGS=-p|Analyse l'US DEMO-3.", "|--output-format|text|--approve-mcps|--trust|--force\n")
     monkeypatch.setenv("ATELIER_CURSOR_CLI_ARGS", "-p {demande} --force")
     assert boite.cli()["arguments"] == "-p {demande} --force"                 # jamais en double
     monkeypatch.delenv("ATELIER_CURSOR_CLI_ARGS")
@@ -298,7 +304,7 @@ def test_claude_code_en_ligne_de_commande(boite, projet, monkeypatch, tmp_path):
     d = boite.deposer("Construire DEMO-1", "Construis le test DEMO-1.", attendre=True)
     assert d["mode"] == "cli" and d["statut"] == "terminée"                # lancé sans attendre un agent à l'écoute
     args = d["resultat"].split("ARGS=")[1].splitlines()[0].split("|")
-    assert args[:2] == ["-p", "Construis le test DEMO-1."]
+    assert args[0] == "-p" and _un_argument(d, "ARGS=-p|Construis le test DEMO-1.", "|--output-format")
     assert args[2:] == ["--output-format", "text", "--mcp-config", ".mcp.json", "--allowedTools", "mcp__appium-robot"]
     assert d["resultat"].split("CWD=")[1].strip().endswith(projet.name)       # lancé dans le projet de tests
 
@@ -351,3 +357,144 @@ def test_demandes_en_attente_relancees_quand_l_agent_est_pret(boite, projet, mon
             break
         time.sleep(0.05)
     assert x["mode"] == "cli" and x["statut"] == "terminée"
+
+
+
+def test_arreter_une_demande_en_cours(boite, monkeypatch):
+    """Une demande prise par l'agent en ligne de commande s'arrête : son processus est coupé, elle reste « annulée » (le
+    retour tardif du processus ne l'écrase pas) ; au redémarrage, une demande restée « prise » est dite interrompue."""
+    import subprocess
+    import sys
+    import threading
+
+    monkeypatch.setattr(boite, "_ligne", lambda texte, did=None: [sys.executable, "-c", "import time; time.sleep(60)"])
+    boite.regler_envoi("boite")
+    d = boite.deposer("Longue", "Une demande qui dure.", mode="boite")
+    boite._modifier(d["id"], mode="cli")
+    fil = threading.Thread(target=boite._executer_cli, args=(d["id"], "Une demande qui dure."), daemon=True)
+    fil.start()
+    for _ in range(100):
+        if d["id"] in boite._PROCESSUS:
+            break
+        threading.Event().wait(0.05)
+    p = boite._PROCESSUS[d["id"]]
+    r = boite.annuler(d["id"])
+    fil.join(20)
+    assert r["statut"] == "annulée" and "Arrêtée" in r["erreur"] and p.poll() is not None and not fil.is_alive()
+    assert boite._statut(d["id"]) == "annulée"
+
+    e = boite.deposer("Orpheline", "Prise avant un arrêt de l'atelier.", mode="boite")
+    boite._modifier(e["id"], statut="prise", mode="cli")
+    assert boite.reprendre_au_demarrage() == [e["id"]] and boite._statut(e["id"]) == "échouée"
+    assert subprocess  # le module reste utilisé par le lanceur réel
+
+
+def test_liaison_agent_preparee_au_lancement(projet, monkeypatch, tmp_path):
+    """Au lancement (et au changement de projet), l'entrée MCP de l'atelier et les règles sont posées dans le projet de
+    tests sans clic : Claude Code (.mcp.json) les trouve ; les autres serveurs déjà déclarés sont gardés."""
+    import json
+
+    from atelier.integrations import agents_ia
+
+    (projet / ".mcp.json").write_text(json.dumps({"mcpServers": {"autre": {"command": "x"}}}), "utf-8")
+    monkeypatch.setattr(agents_ia, "fichier_config", lambda a: projet / ".mcp.json" if a == "claude_code" else tmp_path / a / "mcp.json")
+    r = agents_ia.preparer_au_lancement(8765)
+    assert "MCP Claude Code installé" in r["fait"] and not r["erreurs"]
+    conf = json.loads((projet / ".mcp.json").read_text("utf-8"))["mcpServers"]
+    assert "autre" in conf and conf["appium-robot"]["args"][0].endswith("server.py")
+    assert not (tmp_path / "cursor" / "mcp.json").exists()                   # Cursor absent (pas de dossier) : rien d'écrit
+    assert (projet / "CLAUDE.md").exists()                                    # règles du projet pour Claude Code
+    assert "MCP Claude Code" not in " ".join(agents_ia.preparer_au_lancement(8765)["fait"])   # déjà prêt : rien à refaire
+
+
+def test_arreter_depuis_le_centre_d_activite(boite):
+    from atelier.intelligence import qaflow
+
+    boite.regler_envoi("boite")
+    d = boite.deposer("A arrêter", "Une demande.", mode="boite")
+    assert qaflow.arreter(d["id"], "agent")["etat"] == "annule" and boite._statut(d["id"]) == "annulée"
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError, match="session"):
+        qaflow.arreter("S-1", "session")
+
+
+def test_analyse_mbt_confiee_a_l_agent(boite, projet):
+    """« Analyse par l'IA » (onglet MBT d'un parcours) : une demande à l'agent, visible dans le centre d'activité, qui
+    passe par les outils MBT du MCP sans créer de scénario."""
+    import shutil
+    from pathlib import Path
+
+    demo = Path(__file__).resolve().parents[1] / "demo" / "banque_connexion"
+    shutil.copytree(demo, projet, dirs_exist_ok=True, ignore=shutil.ignore_patterns("results", "connaissance", "strategie"))
+    from atelier.discovery import parcours_utilisateur
+    from atelier.intelligence import qaflow
+
+    boite.regler_envoi("boite")
+    p = parcours_utilisateur.enregistrer("", {"nom": "Virement", "plateforme": parcours_utilisateur.options()["plateformes"][0]})
+    d = qaflow.analyse_mbt_ia(p["id"])
+    assert d["statut"] == "en attente" and "mbt_modele" in d["attendus"] and p["noeud"] in d["texte"]
+    assert any(t["id"] == d["id"] and t["source"] == "agent" for t in qaflow.activite()["taches"])
+
+
+def _q(did: str) -> str:
+    from atelier.integrations import questions_agent
+
+    return questions_agent.CONSIGNE.format(did=did)
+
+
+def _un_argument(d: dict, debut: str, fin: str) -> bool:
+    """La demande et la consigne des questions forment UN argument (entre « debut » et « fin ») : aucun shell ne l'a
+    découpé. Le faux agent réécrit les accents selon la console : seul le texte ASCII est comparé."""
+    res = d["resultat"]
+    if debut not in res:
+        return False
+    arg = res.split(debut, 1)[1].split(fin, 1)[0]
+    return f"Identifiant de cette demande : {d['id']}" in arg and "|" not in arg
+
+
+def test_le_verdict_de_l_agent_n_est_pas_ecrase_par_la_fin_du_processus(boite):
+    """En ligne de commande, l'agent rend compte par atelier_demande_terminee (réussite ou ÉCHEC déclaré) puis son
+    processus sort avec le code 0 : son verdict reste, la sortie de la commande est gardée à côté."""
+    from types import SimpleNamespace
+
+    boite.regler_envoi("boite")
+    d = boite.deposer("Automatiser DEMO-1", "Automatise DEMO-1.")
+    boite._modifier(d["id"], mode="cli")
+
+    def lanceur(ligne, **k):
+        boite.terminer(d["id"], "jeu de données manquant", echec=True)   # ce que l'agent fait par le MCP pendant son travail
+        return SimpleNamespace(returncode=0, stdout="J'ai terminé.", stderr="")
+
+    boite._ligne = lambda texte, did="": ["agent", texte]
+    boite._executer_cli(d["id"], "Automatise DEMO-1.", lanceur)
+    x = next(x for x in boite._lire() if x["id"] == d["id"])
+    assert x["statut"] == "échouée" and x["erreur"] == "jeu de données manquant" and x["sortie_cli"] == "J'ai terminé."
+
+
+def test_modele_de_claude_code_et_boite_partagee_entre_processus(boite, monkeypatch):
+    """Le modèle choisi pour le projet part en « --model » ; un modèle inconnu est refusé ; la boîte se verrouille par un
+    fichier (interface et serveur MCP sont deux processus), repris s'il est abandonné."""
+    import os
+    import time
+
+    from atelier.intelligence.ia import optimiseur
+
+    boite.regler_agent("claude_code")
+    assert boite.modele_agent() == "" and "--model" not in boite.cli()["arguments"]
+    assert boite.regler_modele("claude-fable-5-2")["modele"] == "claude-fable-5-2"
+    assert boite.cli()["arguments"].endswith("--model claude-fable-5-2")
+    with pytest.raises(ValueError):
+        boite.regler_modele("modele-inconnu")
+    v = boite._fichier().with_suffix(".verrou")
+    with boite._exclusif():
+        assert v.exists()
+    assert not v.exists()
+    v.write_text("", "utf-8")
+    os.utime(v, (time.time() - 60, time.time() - 60))                       # verrou d'un processus mort
+    with boite._exclusif(attente_s=0.5):
+        assert v.exists()
+    assert not v.exists()
+    # réponses d'outils : deux résultats identiques qui se suivent restent deux résultats
+    assert optimiseur.alleger([{"statut": "PASS"}, {"statut": "PASS"}, {"statut": "FAIL", "vide": ""}]) == \
+        [{"statut": "PASS"}, {"statut": "PASS"}, {"statut": "FAIL"}]

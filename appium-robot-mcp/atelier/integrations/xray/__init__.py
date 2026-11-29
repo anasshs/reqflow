@@ -519,6 +519,13 @@ class XrayClient:
              'evidence: $ev) { addedEvidence warnings } }')
         return self.gql(q, {"id": run_id, "ev": ev}) if ev else None
 
+    def remove_evidence(self, run_id: str, filenames: list[str]):
+        """Retire des preuves d'un test run par leur nom de fichier (removeEvidenceFromTestRun, arguments vérifiés par
+        introspection le 2026-11-27 : id, evidenceFilenames, evidenceIds)."""
+        q = ('mutation($id: String!, $f: [String]) { removeEvidenceFromTestRun(id: $id, evidenceFilenames: $f) '
+             '{ removedEvidence warnings } }')
+        return self.gql(q, {"id": run_id, "f": filenames}) if filenames else None
+
     # ------------------------------------------------------------ orchestration
     def prepare(self, ticket: str, test_keys: list[str], exec_summary: str,
                 plan_summary: str = "", envs: list[str] | None = None,

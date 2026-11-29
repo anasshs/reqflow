@@ -107,11 +107,8 @@ def creer_executions(rid: str, bid: str, groupes: list[dict], xray=None) -> dict
     envs = environnements()
     x = _xray(xray)
     projet = _projet()
-    if not p["xray"]:
-        issue, cle = x.create_plan(projet, f"Release {r['nom']}" + (f" ({r['version']})" if r.get("version") and r["version"] not in r["nom"] else ""), [])
-        p["xray"] = {"cle": cle, "issueId": issue, "par": R._auteur(), "date": R._maintenant()}
-        R._journal(r, "Test Plan créé dans Xray", plan=cle)
-    crees = []
+    # tout est contrôlé AVANT la première écriture dans Xray : un groupe refusé n'en laisse aucun autre créé à moitié
+    prets = []
     for g in groupes:
         tests = [t.strip().upper() for t in g.get("tests") or [] if _CLE.match(str(t).strip().upper())]
         env = str(g.get("environnement") or "").strip()
@@ -121,11 +118,19 @@ def creer_executions(rid: str, bid: str, groupes: list[dict], xray=None) -> dict
             raise ValueError(f"Environnement inconnu du projet : {env} (connus : {', '.join(envs)}).")
         ids = x.test_ids(tests)
         if not ids:
-            raise ValueError(f"Aucun des tests de « {g.get('nom', '')} » n'existe dans Xray : rien n'est créé pour ce groupe.")
+            raise ValueError(f"Aucun des tests de « {g.get('nom', '')} » n'existe dans Xray : rien n'est créé.")
         nom = (str(g.get("nom") or "").strip() or f"{r['nom']} · build {b['numero']}")[:200] + (f" · {env}" if env else "")
+        if any(e["build"] == bid and e["nom"] == nom for e in p["executions"]):
+            continue  # déjà créée (nouvel essai après une erreur) : pas de doublon dans Xray
+        prets.append((g, tests, env, ids, nom))
+    if prets and not p["xray"]:
+        issue, cle = x.create_plan(projet, f"Release {r['nom']}" + (f" ({r['version']})" if r.get("version") and r["version"] not in r["nom"] else ""), [])
+        p["xray"] = {"cle": cle, "issueId": issue, "par": R._auteur(), "date": R._maintenant()}
+        R._journal(r, "Test Plan créé dans Xray", plan=cle)
+        R._ecrire(r)  # ce qui existe dans Xray est connu de l'atelier tout de suite
+    crees = []
+    for g, tests, env, ids, nom in prets:
         issue, cle = x.create_execution(projet, nom, list(ids.values()), [env] if env else [])
-        x.add_execs_to_plan(p["xray"]["issueId"], [issue])
-        x.add_tests_to_plan(p["xray"]["issueId"], list(ids.values()))
         n = max([int(e["id"][1:]) for e in p["executions"]] or [0]) + 1
         e = {"id": f"X{n}", "build": bid, "nom": nom, "groupe": str(g.get("groupe") or ""), "environnement": env, "tests": sorted(ids),
              "absents": sorted(set(tests) - set(ids)), "xray": {"cle": cle, "issueId": issue}, "ids_tests": ids, "statuts": {},
@@ -133,6 +138,9 @@ def creer_executions(rid: str, bid: str, groupes: list[dict], xray=None) -> dict
         p["executions"].append(e)
         crees.append(e)
         R._journal(r, "Test Execution créée dans Xray", build=b["numero"], execution=cle, environnement=env, tests=len(ids))
+        R._ecrire(r)  # avant le rattachement au plan : une erreur ensuite ne fait pas recréer l'exécution
+        x.add_execs_to_plan(p["xray"]["issueId"], [issue])
+        x.add_tests_to_plan(p["xray"]["issueId"], list(ids.values()))
     if not crees:
         raise ValueError("Aucune exécution créée : groupes sans test.")
     R._ecrire(r)

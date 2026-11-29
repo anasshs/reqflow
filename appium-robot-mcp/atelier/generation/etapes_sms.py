@@ -20,7 +20,7 @@ TEXTES = {"preparer_sms": "je prépare la réception d'un SMS",
           "lien_recuperer": "je récupère le lien reçu par SMS"}
 KW_MARQUER, KW_CODE, KW_LIEN = "Marquer Le Début De L'Attente SMS", "Récupérer Le Code OTP", "Récupérer Le Lien Reçu Par SMS"
 BIBLIOTHEQUE = "libraries/SmsAdb.py"
-_EXCLUS = re.compile(r"(^|/)(\.venv|venv|node_modules|results|\.git|build|__pycache__)(/|$)")
+_EXCLUS = re.compile(r"(^|/)(\.venv|venv|node_modules|results|\.git|build|__pycache__|corbeille)(/|$)")
 
 
 def _norme(t: str) -> str:

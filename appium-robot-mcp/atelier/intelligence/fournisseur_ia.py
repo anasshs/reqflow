@@ -142,6 +142,31 @@ def modele() -> str:
     return f
 
 
+def confier_a_l_agent(titre: str, consigne: str, outils: str, ecran: str = "") -> dict:
+    """Fournisseur « cursor » (l'agent MCP du projet : Cursor ou Claude Code) : le traitement lui est CONFIÉ par une
+    demande (lancée en ligne de commande, ou laissée dans la boîte si l'agent l'écoute), suivie dans le centre d'activité
+    IA. Avant, l'atelier se contentait de dire « demander à Cursor » : rien ne partait. Une demande identique encore en
+    attente ou en cours n'est pas redoublée. Réponse : disponible=False (aucun résultat immédiat), envoye=True et la
+    raison à afficher ; les propositions de l'agent arrivent ensuite « à valider »."""
+    import re
+
+    from atelier.integrations import boite_cursor
+
+    nom = boite_cursor.nom_agent()
+    try:
+        deja = next((d for d in boite_cursor.etat(50)["demandes"] if d.get("titre") == titre and d.get("statut") in ("en attente", "prise")), None)
+        attendus = list(dict.fromkeys(re.findall(r"\b[a-z]+(?:_[a-z0-9]+)+\b", outils)))
+        d = deja or boite_cursor.deposer(titre, consigne + f"\n\nOutils MCP de l'atelier à utiliser : {outils}. Ne valide rien toi-même : "
+                                                            "tes propositions restent « à valider » par l'automaticien. Termine par un compte rendu court.",
+                                         attendus, ecran=ecran)
+    except Exception as e:  # noqa: BLE001 — agent introuvable, mode « lien »… : dit, jamais silencieux
+        return {"disponible": False, "envoye": False, "agent": nom, "raison": f"{nom} n'a pas pu recevoir la demande : {e}"}
+    comment = "lancé en ligne de commande" if d.get("mode") == "cli" else "en attente dans la boîte de l'agent"
+    return {"disponible": False, "envoye": True, "demande": d["id"], "agent": nom, "deja_en_cours": bool(deja),
+            "raison": f"{'Déjà demandé' if deja else 'Demandé'} à {nom} ({comment}) : suivi dans Activité IA, demande {d['id']} ; "
+                      "ses propositions arriveront à valider."}
+
+
 def completer(systeme: str, demande: str, max_tokens: int = 1500) -> str:
     """Appel direct (fournisseurs « interne » et « anthropic » seulement). Le texte doit déjà être masqué.
     Passe par l'orchestrateur (atelier/intelligence/ia) : opération déduite de l'appelant, budget, routage du modèle,

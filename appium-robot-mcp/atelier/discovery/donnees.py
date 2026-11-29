@@ -307,6 +307,26 @@ def enregistrer_saisie(cle: str, valeur, nom: str = "", type_: str = "texte", se
             "reference": "{{var:" + cle + "}}", "jdd": jdd_du_parcours(parcours) if parcours else None}
 
 
+def ajouter_depuis_jeu(parcours: str, jeu: str, champ: str, cle: str = "") -> dict:
+    """Le champ d'un jeu des tests (data/jdd/<env>.yaml, ou dictionnaire &{JEU} du dépôt Robot) rejoint les données du
+    parcours. La valeur est lue ici, jamais par le navigateur : un secret d'un jeu YAML va au coffre ; un champ sensible
+    d'un jeu Robot (ou qui renvoie à une autre variable) devient une référence {{env:…}}, sans recopier de valeur."""
+    from atelier.execution import jdd
+
+    try:
+        brut = (jdd.lire(_env_du_parcours(parcours), jeu) or {}).get("donnees") or {}
+    except (FileNotFoundError, KeyError):
+        brut = {}
+    if champ in brut:
+        if isinstance(brut[champ], str) and "{{" in brut[champ]:
+            raise ValueError(f"{jeu}.{champ} est calculé au run ({brut[champ]}) : choisir une autre donnée, ou taper la valeur.")
+        valeur, secret = brut[champ], bool(SECRET.search(champ.upper()))
+    else:
+        valeur, _reference = jdd.valeur_robot(jeu, champ)
+        secret = False  # valeur non sensible, ou simple référence {{env:…}} : rien à mettre au coffre
+    return enregistrer_saisie((cle or champ).upper(), valeur, f"{jeu}.{champ}", "texte", secret, parcours, "saisie")
+
+
 def ajouter_au_parcours(parcours: str, cle: str) -> str:
     """La variable rejoint le profil du parcours (créé s'il n'existe pas) ; renvoie le nom du profil."""
     variable(cle)  # inconnue : KeyError, rien n'est ajouté
@@ -342,7 +362,9 @@ def _env_du_parcours(parcours: str, env: str = "") -> str:
         from atelier.execution import donnees_tests
 
         env = donnees_tests._env()
-    return str(env).strip().lower()
+    # nom de fichier data/jdd/<env>.yaml : « site public » ou « Recette 2 » deviennent site_public, recette_2
+    env = re.sub(r"[^a-z0-9_-]+", "_", _sans_accent(str(env).strip().lower())).strip("_")
+    return env
 
 
 def jdd_du_parcours(parcours: str, env: str = "") -> dict:
@@ -376,8 +398,9 @@ def donnees_pour_saisie(parcours: str = "", libelle: str = "", env: str = "") ->
         du_parcours.append({"cle": v["cle"], "nom": v["nom"], "type": v["type"], "secret": v["sensibilite"] == "secrète",
                             "valeur": v["valeurs"]["profils"].get(profil, v["valeurs"]["defaut"])})
     deja = {x["cle"] for x in du_parcours}
-    try:
-        catalogue = [x for x in rechercher(libelle, limite=8) if x["cle"] not in deja] if libelle else []
+    try:  # sans libellé : tout le catalogue de l'application (les premières), pas une liste vide
+        catalogue = [x for x in rechercher(libelle, limite=8) if x["cle"] not in deja] if libelle else \
+            [{**v, "score": 0} for v in variables() if v["cle"] not in deja][:50]
     except Exception:  # noqa: BLE001
         catalogue = []
     env = _env_du_parcours(parcours, env) if parcours else (env or "recette")
@@ -392,6 +415,21 @@ def donnees_pour_saisie(parcours: str = "", libelle: str = "", env: str = "") ->
             jeux.append({"jeu": j["jeu"], "description": j.get("description", ""), "champs": champs})
     except Exception:  # noqa: BLE001 — pas de fichier pour cet environnement
         jeux = []
+    try:  # jeux écrits en Robot dans le dépôt de l'application (&{JEU} des resources/variables)
+        connus = {j["jeu"] for j in jeux}
+        filtre = str(libelle or "").strip().lower()
+        for j in jdd.jeux_robot():
+            if j["jeu"] in connus:
+                continue
+            champs = [{"champ": c["champ"], "calcule": False, "secret": c["secret"],
+                       "valeur": MASQUE if c["secret"] else c["valeur"] if c["valeur"] is not None else c["reference"]}
+                      for c in j["champs"]]
+            if filtre and not (filtre in j["jeu"].lower() or any(filtre in c["champ"].lower() for c in champs)):
+                continue
+            jeux.append({"jeu": j["jeu"], "description": next((c["valeur"] for c in champs if c["champ"] == "description"), ""),
+                         "champs": champs, "source": j["fichier"]})
+    except Exception:  # noqa: BLE001 — dépôt Robot illisible : les autres sources restent proposées
+        pass
     return {"profil": profil, "env": env, "du_parcours": du_parcours,
             "catalogue": [{k: x[k] for k in ("cle", "nom", "type", "sensibilite", "score")} for x in catalogue], "jeux": jeux}
 

@@ -67,7 +67,10 @@ def recevoir(rid: str, numero: str, date_reception: str = "", description: str =
     citees = sorted({k for e in a["evolutions"] if e["type"] == "correction" for k in e["cles_jira"]})
     p = _pilotage()
     ouvertes = sorted(b["cle"] for b in p._sur(p._bugs, [])[0] or [] if p._etat_bug(b) not in ("resolu", "ferme"))
-    n = max([int(b["id"][1:]) for b in r.get("builds") or []] or [0]) + 1
+    connus = [int(b["id"][1:]) for b in r.get("builds") or []] + [int(r.get("dernier_build") or 0)] + \
+        [int(str(e.get("build") or "B0")[1:] or 0) for e in (r.get("plan") or {}).get("executions") or [] if str(e.get("build") or "")[1:].isdigit()]
+    n = max(connus or [0]) + 1
+    r["dernier_build"] = n  # jamais réattribué, même après suppression du dernier build
     b = {"id": f"B{n}", "numero": numero, "date_reception": R._date(date_reception) or date.today().isoformat(),
          "description": (description or "").strip()[:4000], "changements": (changements or "").strip()[:4000], "texte": texte,
          "evolutions": a["evolutions"], "anomalies_declarees": declarees, "anomalies_citees": [k for k in citees if k not in declarees],
@@ -144,7 +147,21 @@ def apres_reception(b: dict, fin: str) -> bool:
     if not fin or fin[:10] < b["date_reception"]:
         return False
     recu = str(b.get("recu_le") or "")
-    return not (fin[:10] == b["date_reception"] == recu[:10]) or fin[:19] >= recu[:19]
+    if not (fin[:10] == b["date_reception"] == recu[:10]):
+        return True
+    a, z = _instant(fin), _instant(recu)
+    return a >= z if a is not None and z is not None else fin[:19] >= recu[:19]
+
+
+def _instant(iso: str):
+    """Instant comparable (UTC) d'une date ISO, avec ou sans décalage (« Z », « +01:00 ») ; sans décalage : heure locale."""
+    from datetime import datetime, timezone
+
+    try:
+        d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.astimezone()).astimezone(timezone.utc)
 
 
 def _resultats_du_build(r: dict, b: dict, suivant: dict, info: dict) -> dict:
@@ -241,11 +258,13 @@ def analyser(r: dict, b: dict, g=None, delta: bool = True) -> dict:
     # bornes : l'impact indirect et la qualification ne retiennent que les tests les plus à risque, le reste est dit
     bornes = _bornes()
     non_retenus = []
+    figes = set((b.get("perimetre_valide") or {}).get("tests") or [])  # validés : gardés quoi que disent les plafonds
 
     def borner(cands, cat, impact, cle_borne):
         restants = {k: v for k, v in cands.items() if k not in reco}
-        classes = sorted(restants, key=lambda k: (-_risque(info.get(k) or {}, p), k))
-        garder = classes[:bornes[cle_borne]] if bornes[cle_borne] > 0 else classes
+        classes = sorted(restants, key=lambda k: (k not in figes, -_risque(info.get(k) or {}, p), k))
+        plafond = max(bornes[cle_borne], sum(1 for k in classes if k in figes)) if bornes[cle_borne] > 0 else 0
+        garder = classes[:plafond] if plafond > 0 else classes
         for k in garder:
             ajouter(k, cat, restants[k], impact)
         for k in classes[len(garder):]:
@@ -389,6 +408,36 @@ def vue(rid: str, bid: str) -> dict:
 
 
 # =========================================================================== résultats relus dans Xray
+def preparation_campagne(rid: str, bid: str, cid: str) -> dict:
+    """Avant de lancer une campagne du build : ce qui part vraiment (tests Robot, catégorie de chaque test dans le périmètre
+    figé, tests manuels laissés à Xray, jeux de données, exécution Xray visée, plateformes). Rien n'est lancé."""
+    from atelier.execution import lancement
+
+    r = R._lire(rid)
+    b = R._build(r, bid)
+    lien = next((c for c in b.get("campagnes") or [] if c["id"] == cid), None)
+    if not lien:
+        raise KeyError(f"Campagne {cid} absente du build {b['numero']}.")
+    if b["statut"] == "Remplacé":
+        raise PermissionError(f"Le build {b['numero']} est remplacé par le build {b.get('remplace_par', '')} : lancer le build en cours.")
+    if not b.get("perimetre_valide"):
+        raise ValueError("Le périmètre du build n'est plus validé (rouvert) : le valider de nouveau avant de lancer.")
+    lignes = vue(rid, bid)["perimetre"]
+    if lien.get("execution"):  # campagne d'une Test Execution : ses tests seulement (manuels compris)
+        e = next((x for x in (r.get("plan") or {}).get("executions") or [] if x["xray"]["cle"] == lien["execution"]), None)
+        if e:
+            lignes = [x for x in lignes if x["test"] in set(e["tests"])]
+    p = lancement.preparer_campagne(cid, lignes, CATEGORIES)
+    from atelier.execution import centre
+
+    dans = set(centre.campagne(cid).get("tests") or [])
+    p["hors_campagne"] = [{"cle": x["test"], "resume": x.get("resume") or ""} for x in lignes if x.get("automatise") and x["test"] not in dans]
+    p["hors_perimetre"] = sorted(dans - {x["test"] for x in lignes})
+    return {**p, "release": {"id": r["id"], "nom": r["nom"], "build": b["numero"], "statut": b["statut"],
+                             "valide_le": b["perimetre_valide"].get("date", ""), "valide_par": b["perimetre_valide"].get("par", ""),
+                             "execution": lien.get("execution") or ""}}
+
+
 def actualiser_xray(rid: str, bid: str, xray=None) -> dict:
     """Relit dans Xray les Test Executions créées depuis la réception du build (statuts PASSED / FAILED posés dans Xray),
     met à jour la copie locale, puis rend la vue du build recalculée. Une erreur Xray est remontée, rien n'est modifié."""
@@ -471,8 +520,9 @@ def operer(rid: str, bid: str, op: str, **p) -> dict:
             raise ValueError("Valider d'abord le périmètre du build.")
         motif = str(p.get("motif") or "").strip()
         res = _resultats(vue(rid, bid)["perimetre"])
-        if op == "passed" and (res["echecs"] or res["non_executes"]) and len(motif) < 10:
-            raise ValueError(f"{res['echecs']} test(s) en échec et {res['non_executes']} non exécuté(s) : justifier le verdict Passed (10 caractères au moins).")
+        if op == "passed" and (res["echecs"] or res["non_executes"] or res["bloques"]) and len(motif) < 10:
+            raise ValueError(f"{res['echecs']} test(s) en échec, {res['bloques']} bloqué(s) et {res['non_executes']} non exécuté(s) : "
+                             "justifier le verdict Passed (10 caractères au moins).")
         b["statut"] = "Passed" if op == "passed" else "Failed"
         b["verdict"] = {"par": par, "date": R._maintenant(), "motif": motif[:400], "resultats": res}
         R._journal(r, f"build déclaré {b['statut']}", build=b["numero"], motif=motif[:120])
@@ -480,13 +530,19 @@ def operer(rid: str, bid: str, op: str, **p) -> dict:
         b["statut"] = "Reçu"
         b.pop("perimetre_valide", None)
         b.pop("verdict", None)
-        R._journal(r, "build rouvert", build=b["numero"])
+        archivees = _archiver_campagnes(b)  # elles portent l'ancienne liste de tests : à recréer après la nouvelle validation
+        R._journal(r, "build rouvert", build=b["numero"], campagnes_archivees=archivees)
     elif op == "supprimer":
+        _archiver_campagnes(b)
         r["builds"].remove(b)
+        plus_recent = next((x for x in reversed(r["builds"]) if x["statut"] != "Remplacé"), None)
         for x in r["builds"]:
             if x["statut"] == "Remplacé" and x.get("remplace_par") == b["numero"]:
-                x["statut"] = x.pop("statut_avant", "Reçu")
-                x.pop("remplace_par", None)
+                if plus_recent and r["builds"].index(plus_recent) > r["builds"].index(x):
+                    x["remplace_par"] = plus_recent["numero"]  # un build plus récent est en cours : il reste remplacé
+                else:
+                    x["statut"] = x.pop("statut_avant", "Reçu")
+                    x.pop("remplace_par", None)
         R._journal(r, "build supprimé", build=b["numero"])
         R._ecrire(r)
         return {"supprime": bid}
@@ -497,6 +553,27 @@ def operer(rid: str, bid: str, op: str, **p) -> dict:
         R._journal(r, "qualification à refaire (un build a changé)")
     R._ecrire(r)
     return vue(rid, bid)
+
+
+def _archiver_campagnes(b: dict) -> int:
+    """Archive dans le centre d'exécution les campagnes du build et les détache : elles gardent la liste de tests du jour
+    de leur création, qui n'est plus celle du périmètre. Une campagne introuvable est simplement détachée."""
+    from atelier.execution import centre
+
+    n = 0
+    for c in b.get("campagnes") or []:
+        try:
+            x = centre.campagne(c["id"])
+            if x.get("statut") != "Archivée":
+                centre.enregistrer_campagne({**x, "statut": "Archivée", "execution_xray": x.get("execution_xray", ""),
+                                             "mode_execution": x.get("mode_execution", "nouvelle")})
+                n += 1
+        except (KeyError, ValueError):
+            pass
+    if b.get("campagnes"):
+        b["campagnes_archivees"] = (b.get("campagnes_archivees") or []) + b["campagnes"]
+        b["campagnes"] = []
+    return n
 
 
 def _campagnes_par_execution(r: dict, b: dict, autos: list, execs: list, par: str) -> dict:

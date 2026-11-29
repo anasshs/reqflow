@@ -13,7 +13,9 @@ def test_cycle_et_etape_suivante():
     v = _vue(("a.robot", "Validé", "parcours_a", [True]), ("b.robot", "À valider", "parcours_b", [True, False]),
              ("c.robot", "À valider", "parcours_c", [True]))
     c = maintenance.cycle_bdd(v)
-    assert c["parcours_a"] == {"script": True, "suites": ["a.robot"], "etat": "Validé", "tests": 1, "verifies": 1, "verifie": True}
+    assert {k: v for k, v in c["parcours_a"].items() if k != "detail"} ==         {"script": True, "suites": ["a.robot"], "etat": "Validé", "tests": 1, "verifies": 1, "verifie": True,
+                                                                                 "stables": 0, "stable": False, "runs_requis": 1}
+    assert [t["suite"] for t in c["parcours_a"]["detail"]] == ["a.robot"]      # chaque test, avec son dernier résultat
     assert c["parcours_b"]["verifies"] == 1 and c["parcours_b"]["verifie"] is False
     etape = lambda cle, statut="validé": maintenance.etape_bdd({"statut": statut}, c.get(cle))["etape"]  # noqa: E731
     assert etape("parcours_a") == "fait"

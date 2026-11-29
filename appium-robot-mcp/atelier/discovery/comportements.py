@@ -34,9 +34,23 @@ def messages(elements: list[dict]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def nettoyer_message(m: str, voisins) -> str:
+    """Le texte d'un message sans celui de ses voisins, que la capture colle parfois au sien : libellés des éléments
+    interactifs de l'écran (« Cancel », « X ») et textes déjà affichés AVANT l'action (bloc d'aide, mentions)."""
+    t = " ".join(str(m or "").split())
+    for v in sorted({" ".join(str(x or "").split()) for x in voisins or []}, key=len, reverse=True):
+        if v and v != t and len(v) >= 1 and (t.endswith(" " + v) or t.startswith(v + " ") or (len(v) >= 12 and v in t)):
+            t = " ".join(t.replace(v, " ").split())
+    return t
+
+
 def comparer(avant: list[dict], apres: list[dict], action: str = "") -> list[dict]:
-    """Comportements observés entre deux états de l'écran, suite à une action."""
-    ma, mb = set(messages(avant)), messages(apres)
+    """Comportements observés entre deux états de l'écran, suite à une action. Un message nouveau est nettoyé des textes
+    voisins (boutons, textes déjà là avant l'action) : la règle proposée garde le seul message."""
+    ma = set(messages(avant))
+    voisins = [e.get("libelle") for e in apres or [] if e.get("type") in INTERACTIFS] \
+        + [e.get("libelle") for e in avant or [] if e.get("type") not in INTERACTIFS]
+    mb = list(dict.fromkeys(x for x in (nettoyer_message(m, voisins) for m in messages(apres)) if len(x) >= 3))
     cles_a = {e.get("key"): e for e in avant or [] if e.get("type") in INTERACTIFS}
     cles_b = {e.get("key"): e for e in apres or [] if e.get("type") in INTERACTIFS}
     out = [{"type": "message", "detail": m, "action": action} for m in mb if m not in ma]

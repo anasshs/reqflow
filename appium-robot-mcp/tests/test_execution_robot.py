@@ -177,4 +177,70 @@ def test_la_file_transmet_le_profil_de_donnees():
     assert "jdd_variantes" not in inspect.signature(facade.run_robot).parameters
     assert "jdd_variantes" in inspect.signature(facade.run_tests).parameters
     app = (Path(__file__).resolve().parents[1] / "atelier" / "adapters" / "web" / "app.py").read_text("utf-8")
-    assert '"jdd_variantes", "fichiers_arguments"))' in app  # profil de données et fichiers d'arguments du projet : le moteur
+    # profil de données, fichiers d'arguments, données changées pour ce run et choix du graphe : le moteur (l'outil MCP ne les connaît pas)
+    assert '"fichiers_arguments", "jdd_surcharges"))' in app and 'params["cartographie"] = bool(robot_moteur.cartographie_par_defaut())' in app
+    assert "jdd_surcharges" not in inspect.signature(facade.run_robot).parameters
+
+
+def test_fichier_d_arguments_du_depot_par_defaut(projet):
+    """Un run lancé par l'atelier sans fichier d'arguments prend celui du dépôt pour la plateforme (args/android.args) :
+    sans lui, PLATFORM et le package du profil (.dev en recette) manquaient et tous les locators échouaient."""
+    from atelier.execution import robot
+
+    (projet / "args").mkdir(exist_ok=True)
+    (projet / "args" / "android.args").write_text("--variable PLATFORM:Android\n", "utf-8")
+    assert robot.arguments_par_defaut({"PLATFORM": "Android"}) == ["args/android.args"]
+    assert robot.arguments_par_defaut({"PLATFORM": "web"}) == []                  # pas de fichier web.args : rien d'imposé
+
+
+def test_run_interrompu_par_un_arret_de_l_atelier_clos(projet, monkeypatch):
+    from atelier.execution import historique, robot
+
+    historique.enregistrer("RUN-20260101-000000", {"target": "tests"}, None, "2026-01-01T00:00:00")
+    monkeypatch.setattr(robot, "runs_orphelins", lambda: [])
+    assert historique.cloturer_interrompus() == ["RUN-20260101-000000"]
+    r = historique.lister(5)[0]
+    assert r["statut"] == "arrêté" and "Interrompu" in r["erreur"]
+
+
+def test_run_encore_vivant_rouvert_puis_clos_avec_son_resultat(projet, monkeypatch):
+    """Un run lancé avant un redémarrage et qui tourne encore n'est pas clos « interrompu » ; clos à tort, il est rouvert,
+    puis, à la fin du processus, son résultat réel est lu dans output.xml."""
+    import threading
+
+    from atelier.execution import historique, robot
+
+    rid = "RUN-20260101-000001"
+    historique.enregistrer(rid, {"target": "tests"}, {"arrete": True, "erreur": historique.ERREUR_INTERROMPU},
+                           "2026-01-01T00:00:00", "2026-01-01T00:01:00")
+    vivants = [{"pid": 1, "run": rid}]
+    monkeypatch.setattr(robot, "runs_orphelins", lambda: list(vivants))
+    assert historique.cloturer_interrompus() == []                        # vivant : jamais clos
+    stop = threading.Event()
+    assert historique.suivre_orphelins(pause_s=0.05, stop=stop) == [rid]
+    assert historique.lister(5)[0]["statut"] == "en cours"                # rouvert
+    (historique.dossier(rid) / "output.xml").write_text("""<?xml version="1.0" encoding="UTF-8"?>
+<robot generator="Robot 7.0" generated="2026-01-01T00:02:00">
+<suite id="s1" name="Demo"><test id="s1-t1" name="Un"><status status="PASS" start="2026-01-01T00:00:01" elapsed="1"/></test>
+<status status="PASS" start="2026-01-01T00:00:00" elapsed="2"/></suite>
+<statistics><total><stat pass="1" fail="0" skip="0">All Tests</stat></total><tag></tag><suite></suite></statistics><errors></errors>
+</robot>
+""", "utf-8")
+    assert robot.output_complet(historique.dossier(rid) / "output.xml")
+    vivants.clear()                                                        # le processus s'arrête
+    for _ in range(100):
+        if historique.lister(5)[0]["statut"] != "en cours":
+            break
+        threading.Event().wait(0.05)
+    stop.set()
+    r = historique.lister(5)[0]
+    assert r["statut"] not in ("en cours", "arrêté") and r["passes"] == 1 and not r.get("erreur")
+
+
+def test_output_en_cours_ignore(projet):
+    from atelier.execution import robot
+
+    f = projet / "results" / "runs" / "RUN-20260101-000002" / "output.xml"
+    f.parent.mkdir(parents=True)
+    f.write_text('<?xml version="1.0"?>\n<robot generator="Robot 7.0">\n<suite id="s1" name="Demo">', "utf-8")
+    assert not robot.output_complet(f) and robot._tests_du_resultat(f) == []

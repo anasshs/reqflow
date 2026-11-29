@@ -231,6 +231,15 @@ def projeter_liens(complet, vue, max_par_noeud: int = 12):
             par_noeud[b] += 1
 
 
+def indicateurs_couverture() -> dict:
+    """Les seuls indicateurs de couverture du patrimoine (tests, automatisés, par module, exigences non couvertes), pour
+    un écran qui n'affiche que des chiffres : ni le graphe à dessiner, ni l'actualisation des modèles MBT (qui reconstruit
+    le Knowledge Graph plusieurs fois et prend des minutes sur un vrai projet)."""
+    from atelier.intelligence import couverture, patrimoine_xray
+
+    return {"indicateurs": couverture.indicateurs(_graphe(), patrimoine_xray.charger_vue()), "instantane": patrimoine_xray.etat()}
+
+
 def vue_couverture(module: str = "", afficher: str = "tous", recherche: str = "", test: str = "") -> dict:
     """test (clé Xray) : ouvre la vue sur le module du test, ou sur sa seule traçabilité s'il n'a pas de module ;
     le test est renvoyé dans « focus » pour être sélectionné et centré."""

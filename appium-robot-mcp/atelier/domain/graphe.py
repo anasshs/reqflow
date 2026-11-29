@@ -193,7 +193,19 @@ class Graphe:
         if de == vers or de not in self.noeuds or vers not in self.noeuds:
             return None
         r = Relation(de, vers, type, **kw)
-        return self.relations.setdefault(r.id, r)
+        rels = self.relations
+        if r.id in rels:
+            return rels[r.id]
+        # index tenu à jour au fil de l'eau : pendant la construction du graphe (lecture des sortants entre deux ajouts),
+        # le reconstruire à chaque relation ajoutée coûtait des dizaines de milliers de passes (≈ 20 s sur un vrai projet)
+        idx = getattr(self, "_idx", None)
+        a_jour = bool(idx) and rels.__class__ is _Relations and idx[0] == (id(rels), rels.version, len(rels))
+        rels[r.id] = r
+        if a_jour:
+            idx[1].setdefault(r.de, []).append(r)
+            idx[2].setdefault(r.vers, []).append(r)
+            self._idx = ((id(rels), rels.version, len(rels)), idx[1], idx[2])
+        return r
 
     def retirer_noeud(self, id: str):
         self.noeuds.pop(id, None)

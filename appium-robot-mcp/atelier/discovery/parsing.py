@@ -53,6 +53,44 @@ def _kind(cls: str) -> str:
     return "bouton"
 
 
+_DONNEE = re.compile(r"^[^a-zà-ÿ]*[A-ZÀ-Ý][^a-zà-ÿ]*$")
+_PREFIXE_BANCAIRE = re.compile(r"^(?:[A-ZÀ-Ý0-9][A-ZÀ-Ý0-9.'/-]+\s+){3}\S")  # « VIR WEB VERS Prénom… » : libellé d'opération
+
+
+_PAQUETS_SYSTEME = ("com.android.systemui", "android.systemui")
+
+
+def _dans_cliquable(node, parents: dict, profondeur: int = 4) -> bool:
+    """L'élément est cliquable, ou porté par un parent cliquable proche (le texte d'un bouton, d'un lien)."""
+    n = node
+    for _ in range(profondeur):
+        if n is None:
+            return False
+        if n.attrib.get("clickable") == "true":
+            return True
+        n = parents.get(n)
+    return False
+
+
+def paquet_systeme(paquet: str) -> bool:
+    """Interface du téléphone, pas de l'application : barre d'état et notifications (« Sonnerie en mode vibreur »,
+    « Signal Wi-Fi excellent »), clavier (« Utiliser la saisie vocale »)."""
+    p = (paquet or "").lower()
+    return bool(p) and (p.startswith(_PAQUETS_SYSTEME) or "inputmethod" in p or "keyboard" in p or p.endswith(".ime")
+                        or p in ("com.touchtype.swiftkey", "com.sohu.inputmethod.sogou.xiaomi"))
+
+
+def donnee_probable(t: str) -> bool:
+    """Texte qui est une DONNÉE plutôt qu'un libellé de l'application : en capitales, plusieurs mots, 8 caractères au moins
+    (nom d'un client ou d'un bénéficiaire, libellé bancaire d'une opération : « VIR.EMIS WEB VERS … »). Les libellés de
+    l'application sont en casse de phrase (« Mes comptes »). Une donnée n'est jamais gardée comme locator ni libellé."""
+    t = (t or "").strip()
+    if len(t) >= 8 and len(t.split()) >= 2 and bool(_DONNEE.match(t)):
+        return True
+    # libellé d'opération qui commence par trois mots en capitales puis le nom du tiers en casse libre, ou marqué « (*) »
+    return len(t) >= 12 and (bool(_PREFIXE_BANCAIRE.match(t)) or t.endswith("(*)"))
+
+
 def parse_elements(source: str, platform: str) -> list[dict]:
     root = ET.fromstring(source.encode("utf-8"))
     parents = {c: p for p in root.iter() for c in p}
@@ -65,12 +103,16 @@ def parse_elements(source: str, platform: str) -> list[dict]:
         if platform == "android":
             if a.get("displayed", "true") == "false":
                 continue
+            if paquet_systeme(a.get("package", "")):  # barre d'état, notifications, clavier : pas l'application testée
+                continue
             rid, text, desc = a.get("resource-id", ""), a.get("text", ""), a.get("content-desc", "")
             clickable = a.get("clickable") == "true"
             cls = a.get("class", node.tag)
             if "EditText" in cls or "TextField" in cls:
                 # champ de saisie : son texte est la VALEUR saisie (identifiant, n° de contrat…), jamais un locator ni un
                 # libellé — aucune donnée client dans la carte ; le champ reste repéré par son id ou son libellé voisin
+                text = ""
+            if donnee_probable(text):  # nom, libellé bancaire : jamais gardé (l'élément reste repéré par son id)
                 text = ""
             if not (rid or text or desc or clickable):
                 continue
@@ -87,6 +129,10 @@ def parse_elements(source: str, platform: str) -> list[dict]:
                                if n is not node and (n.attrib.get("text") or n.attrib.get("content-desc"))), "")
                 if enfant:
                     locs.append(f"xpath=//*[@text={_xq(enfant)}]/ancestor-or-self::*[@clickable='true'][1]")
+            if clickable and not (text or desc) and rid and not enfant:  # bouton identifié dont le texte est porté par un enfant
+                enfant = next((n.attrib.get("text") or n.attrib.get("content-desc") for n in node.iter()
+                               if n is not node and (n.attrib.get("text") or n.attrib.get("content-desc"))), "")
+                enfant = "" if donnee_probable(enfant) else enfant
             label = text or desc or enfant or rid.split("/")[-1]
             base = rid.split("/")[-1] if rid else (desc or text or enfant)
             attr_lib = ("text", text) if text else ("content-desc", desc) if desc else ("", "")
@@ -132,6 +178,7 @@ def parse_elements(source: str, platform: str) -> list[dict]:
         elements.append({
             "key": cle,
             "type": kind,
+            "cliquable": platform == "android" and _dans_cliquable(node, parents),
             "classe": cls.split(".")[-1],
             "libelle": label,
             "locators": locs,

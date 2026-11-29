@@ -211,8 +211,10 @@ def interpreter_ia(rid: str, bid: str = "") -> dict:
     """Interprétation par l'IA à appel direct (texte masqué). Avec « cursor », l'atelier n'appelle rien : il le dit."""
     from atelier.intelligence import fournisseur_ia as ia
 
-    if ia.fournisseur() == "cursor":
-        return {"disponible": False, "raison": f"Fournisseur « cursor » : demander à Cursor (outils MCP {OUTILS_CURSOR})."}
+    if ia.fournisseur() == "cursor":  # l'agent choisi interprète la release par le MCP
+        return ia.confier_a_l_agent(f"Interpréter la release · {rid}{' · ' + bid if bid else ''}",
+                                    f"Interprète la Release Note {rid}{' (build ' + bid + ')' if bid else ''} : évolutions, tests impactés, "
+                                    "synthèse, au format demandé par release_a_interpreter.", OUTILS_CURSOR, ecran="#releases")
     if not ia.configure():
         return {"disponible": False, "raison": f"IA « {ia.fournisseur()} » non disponible : interprétation par les règles uniquement (secours)."}
     lecture = a_interpreter(rid, bid, 250, 250)

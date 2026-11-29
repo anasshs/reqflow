@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -77,6 +78,61 @@ def selection_tests(ids: list[str]) -> dict:
     return {"fichiers": fichiers, "noms": list(dict.fromkeys(noms)), "cible": cible}
 
 
+def arguments_par_defaut(variables: dict | None = None) -> list[str]:
+    """Fichier d'arguments du dépôt pour la plateforme du run (args/android.args, args/ios.args, args/web.args) : c'est le
+    lancement habituel du projet. Sans lui, un run lancé par l'atelier perdait PLATFORM et l'alignement du package sur le
+    profil (APP_PROFILE dev → package .dev) : tous les locators cherchaient le package de production. Plateforme : celle
+    du run (PLATFORM), sinon la première plateforme mobile de l'application, sinon web."""
+    plat = str((variables or {}).get("PLATFORM") or "").strip().lower()
+    if not plat:
+        try:
+            from atelier.discovery import carte
+
+            cfg = carte.config_app() if carte.app_courante() else {}
+            pl = [str(x).lower() for x in cfg.get("plateformes") or []]
+            plat = next((x for x in ("android", "ios") if x in pl), pl[0] if pl else "")
+        except Exception:  # noqa: BLE001 — carte illisible : pas de fichier par défaut
+            plat = ""
+    if not plat:
+        return []
+    f = projet.racine_code() / "args" / f"{plat}.args"
+    return [f"args/{plat}.args"] if f.is_file() else []
+
+
+def runs_orphelins() -> list[dict]:
+    """Runs Robot de ce projet qui tournent encore sans être suivis par cette instance de l'atelier (lancés avant un
+    redémarrage) : [{pid, run}]. Deux runs sur le même téléphone se coupent leur session Appium : la file attend leur fin."""
+    import json as _json
+    import re as _re
+    import sys
+
+    suivi = (EN_COURS.get("proc").pid if EN_COURS.get("proc") and EN_COURS["proc"].poll() is None else None)
+    try:
+        if sys.platform == "win32":
+            # sortie en UTF-8 : les noms de tests accentués de la ligne de commande faisaient échouer la lecture (cp1252),
+            # la liste revenait vide et un run vivant était clos « interrompu » au redémarrage de l'atelier
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                                "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            l = _json.loads(r.stdout or "[]")
+            procs = [(x.get("ProcessId"), x.get("CommandLine") or "") for x in (l if isinstance(l, list) else [l])]
+        else:
+            r = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=20)
+            procs = [(int(x.split(None, 1)[0]), x.split(None, 1)[1]) for x in r.stdout.splitlines() if x.strip() and " " in x.strip()]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    racine = str(projet.PROJECT_DIR / "results" / "runs").lower().replace("\\", "/")
+    out = []
+    for pid, cmd in procs:
+        c = cmd.lower().replace("\\", "/")
+        if "-m robot" in c and racine in c and pid != suivi and pid != os.getpid():
+            m = _re.search(r"(run-\d{8}-\d{6})", c)
+            out.append({"pid": pid, "run": m.group(1).upper() if m else ""})
+    return out
+
+
 def arreter_run() -> str:
     """Demande l'arrêt du run en cours. Linux / macOS : SIGINT, Robot termine proprement et écrit output.xml.
     Windows : un sous-processus ne peut pas recevoir SIGINT ; le run est interrompu (rapport Robot possiblement absent)."""
@@ -126,6 +182,20 @@ def option_listener(listener, *args) -> str:
     return sep.join([str(listener), *args])
 
 
+def cartographie_par_defaut() -> bool:
+    """Mettre le graphe à jour pendant un run (cartographie), quand le lancement ne le précise pas : oui pour une
+    application mobile, sauf si sa fiche dit non (Paramètres › « Mettre à jour le graphe à chaque run »)."""
+    try:
+        app = carte.app_courante()
+        if not app:
+            return False
+        cfg = carte.config_app(app)
+        mobile = bool(set(cfg.get("plateformes") or []) & {"android", "ios"})
+        return mobile and str((cfg.get("automatisation") or {}).get("cartographie_runs", "oui")).lower() not in ("non", "false", "0")
+    except Exception:  # noqa: BLE001 — fiche illisible : pas de cartographie implicite
+        return False
+
+
 def run_robot(target: str, include_tags: list[str] | None = None,
               exclude_tags: list[str] | None = None, variables: dict | None = None,
               dry_run: bool = False, output_dir: str = "results/mcp",
@@ -136,9 +206,10 @@ def run_robot(target: str, include_tags: list[str] | None = None,
               jira_transition_end_if_fail: str = "",
               attach_screenshots: bool = True, jdd_env: str = "",
               jdd_jeux: list[str] | None = None, events_url: str = "",
-              relancer_echecs: bool = False, cartographie: bool = False, timeout_s: int = 3600,
+              relancer_echecs: bool = False, cartographie: bool | None = None, timeout_s: int = 3600,
               tests: list[str] | None = None, jira_champs_execution: dict | None = None,
-              jdd_variantes: dict | None = None, fichiers_arguments: list[str] | None = None) -> dict:
+              jdd_variantes: dict | None = None, fichiers_arguments: list[str] | None = None,
+              jdd_surcharges: dict | None = None) -> dict:
     """Lance une suite ou un dossier Robot Framework du projet puis renvoie le bilan.
     tests : tests précis (« <fichier>::<nom> », d'une ou plusieurs suites) au lieu de target : Robot --test.
     variables : ex. {'PLATFORM': 'android', 'DEVICE': 'emulator-5554'} (sélection du device).
@@ -175,6 +246,10 @@ def run_robot(target: str, include_tags: list[str] | None = None,
     sel = selection_tests(tests) if tests else None
     if sel:
         target = sel["cible"]
+    if cartographie is None:  # non précisé au lancement : le réglage de l'application (mobile : oui)
+        cartographie = not dry_run and cartographie_par_defaut()
+    if fichiers_arguments is None:  # lancement habituel du dépôt (langue, PLATFORM, package du profil, listeners)
+        fichiers_arguments = arguments_par_defaut(variables)
     if not dry_run:
         from atelier.integrations import postes_mac
 
@@ -235,6 +310,10 @@ def run_robot(target: str, include_tags: list[str] | None = None,
     if jdd_jeux:
         jdd_file = jdd.ecrire_fichier_variables(res["jeux"], out_abs / ".jdd_resolu.yaml")
         cmd += ["--variablefile", str(jdd_file)]
+    if jdd_surcharges:  # valeurs de jeux changées avant le run (QAFlow › Exécuter), pour ce run seulement
+        f_surcharges = out_abs / ".jdd_surcharges.json"
+        f_surcharges.write_text(json.dumps(jdd_surcharges, ensure_ascii=False), "utf-8")
+        cmd += ["--listener", option_listener(LISTENERS / "jdd_surcharge_listener.py", f_surcharges)]
     live_xray = bool(xray_ticket) and not dry_run and xray_mode == "live"
     if live_xray or events_url:
         platform = str((variables or {}).get("PLATFORM", ""))
@@ -315,6 +394,16 @@ def run_robot(target: str, include_tags: list[str] | None = None,
                 bilan["xray"]["artefacts"] = {"envoye": False, "erreur": str(e)[:300]}
     if jdd_info:
         bilan["jdd"] = jdd_info
+    if cartographie and not dry_run:
+        try:  # le run a mis la carte à jour : les parcours reçoivent les écrans que le CORPS de leurs tests a traversés
+            from atelier.generation import adoption
+
+            bilan["parcours"] = adoption.ecrans_des_parcours(depuis_depot=False)
+            from atelier.discovery import recalibrage
+
+            recalibrage.lancer_en_fond()  # confronte la carte aux scripts, à part : jamais bloquant
+        except Exception as e:  # noqa: BLE001 — invariant : la mise à jour du graphe n'interrompt jamais un run
+            bilan["parcours"] = {"erreur": str(e)[:300]}
     evenements.publier({"type": "run_bilan", "bilan": bilan})
     return bilan
 
@@ -332,6 +421,31 @@ def derniers_resultats(dossier: str = "results", reels: bool = False) -> dict:
                 continue
             out[cle] = dict(x)
     return out
+
+
+def historique_resultats(dossier: str = "results") -> dict:
+    """Tous les résultats RÉELS de chaque test (dry runs ignorés), du plus ancien au plus récent : clé
+    « <fichier relatif>::<nom du test> » -> [{statut, fin}]. Sert à compter les réussites stables (invariant 5)."""
+    base = projet.safe_path(dossier)
+    out: dict = {}
+    if not base.exists():
+        return out
+    for f in sorted(base.rglob("output.xml"), key=lambda p: p.stat().st_mtime):
+        for cle, x in _tests_du_resultat(f):
+            if x["reel"]:
+                out.setdefault(cle, []).append({"statut": x.get("statut", ""), "fin": x.get("fin", "")})
+    return out
+
+
+def output_complet(f) -> bool:
+    """Robot écrit output.xml au fil du run : le fichier n'est complet (balise </robot> finale) qu'à la fin."""
+    try:
+        with open(f, "rb") as h:
+            h.seek(0, 2)
+            h.seek(max(0, h.tell() - 200))
+            return b"</robot>" in h.read()
+    except OSError:
+        return False
 
 
 _MEMOIRE_RESULTATS: dict = {}  # output.xml -> (date, taille, projet, tests lus) : un résultat de run ne change plus
@@ -359,10 +473,20 @@ def _tests_du_resultat(f: Path) -> list:
             return l
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if not output_complet(f) and time.time() - st.st_mtime < 300:
+        return []  # run en cours : Robot écrit encore ce fichier, le lire (secondes pour une campagne) ne donnerait rien
     try:
         res = ExecutionResult(str(f))
     except Exception:
-        return []  # run en cours d'écriture ou illisible : relu au prochain appel
+        # run en cours d'écriture : relu au prochain appel ; run arrêté (output.xml tronqué, qui ne bouge plus depuis une
+        # minute) : retenu comme vide, sinon chaque écran le relisait en vain (plusieurs secondes pour un gros fichier)
+        if time.time() - st.st_mtime > 60:
+            _MEMOIRE_RESULTATS[str(f)] = (sig, [])
+            try:  # et retenu sur disque : aucun processus ne le relira
+                disque.write_text(json.dumps({"sig": [st.st_mtime_ns, st.st_size], "projet": str(projet.PROJECT_DIR), "tests": []}), "utf-8")
+            except OSError:
+                pass
+        return []
     l = []
     for t in res.suite.all_tests:
         src = Path(str(t.source)) if t.source else None

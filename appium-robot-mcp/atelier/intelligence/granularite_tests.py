@@ -237,9 +237,9 @@ def consolider_ia(cle: str) -> dict:
 
     from atelier.intelligence import fournisseur_ia as ia
 
-    if ia.fournisseur() == "cursor":
-        return {"disponible": False, "raison": "Fournisseur « cursor » : demander à Cursor de consolider (outils MCP test_design_cas_us "
-                                               "puis test_design_proposer_regroupements)."}
+    if ia.fournisseur() == "cursor":  # l'agent choisi consolide par le MCP
+        return ia.confier_a_l_agent(f"Consolider les cas de test · {cle}", f"Consolide les cas de test de l'US {cle} : regroupe ce qui "
+                                    "teste la même chose, sans perdre de vérification.", "test_design_cas_us puis test_design_proposer_regroupements")
     if not ia.configure():
         return {"disponible": False, "raison": f"IA « {ia.fournisseur()} » non disponible : suggestions par règles uniquement (secours)."}
     vue = cas_pour_agent(cle)

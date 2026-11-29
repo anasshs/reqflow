@@ -60,9 +60,10 @@ def parcours_du_test(cle: str, m: dict | None = None) -> dict | None:
         return None
     voulu = (m or {}).get("parcours")
     if voulu:  # choisi à la main : vaut même pour un parcours sans exigence rattachée
-        p = next((p for p in connus if voulu in (p["id"], p["nom"])), None)
+        # « PU-… », nom, ou nœud du Knowledge Graph (« parcours:… », porté par les scénarios issus du MBT)
+        p = next((p for p in connus if voulu in (p["id"], p["nom"], p.get("noeud"))), None)
         if p:
-            return {"id": p["id"], "nom": p["nom"], "exigences": list(p.get("exigences") or []), "autres": [], "choisi": True}
+            return {"id": p["id"], "nom": p["nom"], "noeud": p.get("noeud", ""), "exigences": list(p.get("exigences") or []), "autres": [], "choisi": True}
     tous = [p for p in connus if p.get("exigences")]
     us = _us_du_test(cle)
     candidats = sorted(((len(us & set(p["exigences"])), n, p) for n, p in enumerate(tous) if us & set(p["exigences"])), key=lambda x: (-x[0], x[1]))
@@ -77,13 +78,21 @@ def suite_du_parcours(p: dict, inv: dict, sauf_cle: str = "") -> str:
     from atelier.generation import bdd, conception
 
     cles = _tests_des_us(set(p["exigences"]))
+    noeud = p.get("noeud") or ""
+    if not noeud:  # le résumé d'un parcours ne porte pas toujours son nœud : les scénarios MBT y sont rattachés par lui
+        try:
+            from atelier.discovery import parcours_utilisateur
+
+            noeud = parcours_utilisateur._lire(p["id"]).get("noeud") or ""
+        except Exception:  # noqa: BLE001
+            noeud = ""
     for b in bdd.lister():  # scénarios rattachés à la main au même parcours
-        if (bdd.charger(b["cle"]) or {}).get("parcours") in (p["id"], p["nom"]):
+        if (bdd.charger(b["cle"]) or {}).get("parcours") in {p["id"], p["nom"], noeud or p["id"]}:
             cles |= {b["cle"], conception.cle_xray_du_scenario(b["cle"])} - {""}
     cles -= {sauf_cle, conception.cle_xray_du_scenario(sauf_cle)}
     compte: dict = {}
-    for t in inv["tests"].values():
-        if cles & set(t.get("cles_xray") or []):
+    for t in inv["tests"].values():  # clé Xray, ou identifiant du test BDD en tag (projet sans Xray)
+        if cles & (set(t.get("cles_xray") or []) | set(t.get("tags") or [])):
             compte[t["fichier"]] = compte.get(t["fichier"], 0) + 1
     return min(compte, key=lambda f: (-compte[f], f)) if compte else ""
 

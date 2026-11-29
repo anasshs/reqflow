@@ -14,8 +14,13 @@ from atelier.domain import evenements
 from atelier.integrations import appium as appium_int
 
 APPIUM_URL = os.environ.get("APPIUM_URL", "http://127.0.0.1:4723")
+# 2e appareil en parallèle (l'IA déroule un parcours pendant que l'automaticien en teste un autre) : son propre serveur
+# Appium, sans « session override » (un serveur qui l'a ferme TOUTES ses sessions à chaque nouvelle), et son propre port
+# UiAutomator2 sur le poste
+APPIUM_URL_PARALLELE = os.environ.get("APPIUM_URL_PARALLELE", "http://127.0.0.1:4725")
+PORT_SYSTEME_PARALLELE = 8250
 
-etat: dict = {"driver": None, "platform": None}
+etat: dict = {"driver": None, "platform": None, "udid": ""}
 _webb_inst = None
 
 
@@ -158,10 +163,14 @@ def start_session(platform: str, udid: str = "", app: str = "", app_package: str
                   headless: bool = True) -> dict:
     if etat["platform"]:
         stop_session()
+    _oublier_geste_en_attente()
     p = platform.lower().strip()
     if p == "web":
         info = webb().start(url, browser, headless)
         etat["platform"] = "web"
+        from atelier.discovery import ecoute_web
+
+        ecoute_web.demarrer()  # l'automaticien peut aussi naviguer dans la fenêtre du navigateur : ses gestes sont relevés
         evenements.publier({"type": "session", "etat": "ouverte", "platform": "web"})
         return {"statut": "session ouverte", "platform": "web", **info}
     if p not in ("android", "ios"):
@@ -169,14 +178,25 @@ def start_session(platform: str, udid: str = "", app: str = "", app_package: str
     from atelier.integrations import postes_mac
 
     url = postes_mac.url_appium(udid) or APPIUM_URL  # appareil d'un Mac du Wi-Fi : Appium du Mac, par le relais local
+    if p == "android" and udid and url == APPIUM_URL and autre_appareil_en_session(udid):
+        url = serveur_parallele()
+        extra_caps = {"appium:systemPort": PORT_SYSTEME_PARALLELE, **(extra_caps or {})}
     etat["driver"] = appium_int.creer_driver(url, p, udid, app, app_package, app_activity, bundle_id,
                                              no_reset, extra_caps)
-    etat["platform"] = p
+    etat["platform"], etat["udid"] = p, udid
     evenements.publier({"type": "session", "etat": "ouverte", "platform": p, "udid": udid})
     return {"statut": "session ouverte", "platform": p, "session_id": etat["driver"].session_id}
 
 
+def _oublier_geste_en_attente() -> None:
+    """Un geste dont l'écran n'avait pas encore changé (observation) ne doit rien expliquer dans une autre session."""
+    from atelier.discovery import observation
+
+    observation.oublier_geste_en_attente()
+
+
 def stop_session() -> str:
+    _oublier_geste_en_attente()
     if is_web():
         webb().stop()
         etat["platform"] = None
@@ -187,9 +207,50 @@ def stop_session() -> str:
     try:
         etat["driver"].quit()
     finally:
-        etat["driver"], etat["platform"] = None, None
+        etat["driver"], etat["platform"], etat["udid"] = None, None, ""
     evenements.publier({"type": "session", "etat": "fermee"})
     return "Session fermée."
+
+
+def autre_appareil_en_session(udid: str) -> bool:
+    """Une session de Discovery est en cours sur un AUTRE appareil (fichiers de sessions, communs à l'interface et au
+    serveur MCP de l'agent) : ce nouvel appareil passe par le serveur Appium parallèle."""
+    try:
+        from atelier.discovery import sessions_discovery
+
+        return any((s.get("config") or {}).get("device") not in ("", udid, "navigateur") for s in sessions_discovery.actives())
+    except Exception:  # noqa: BLE001 — sessions illisibles : comportement d'un seul appareil
+        return False
+
+
+def _pret(url: str, delai: float = 2) -> bool:
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/status", timeout=delai) as r:  # noqa: S310 — Appium local
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def serveur_parallele(attendre_s: float = 40) -> str:
+    """URL du serveur Appium du 2e appareil ; démarré au besoin (port de APPIUM_URL_PARALLELE, sans session override)."""
+    url = APPIUM_URL_PARALLELE
+    if _pret(url):
+        return url
+    exe = shutil.which("appium") or shutil.which("appium.cmd")
+    if not exe:
+        raise RuntimeError("Appium introuvable pour le 2e appareil : installer Appium (npm i -g appium) ou définir APPIUM_URL_PARALLELE.")
+    port = re.search(r":(\d+)", url.split("//", 1)[-1])
+    subprocess.Popen([exe, "--port", port.group(1) if port else "4725", "--base-path", "/", "--log-level", "warn"],  # noqa: S603
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    fin = time.time() + attendre_s
+    while time.time() < fin:
+        if _pret(url):
+            return url
+        time.sleep(1)
+    raise RuntimeError(f"Le serveur Appium du 2e appareil ({url}) n'a pas démarré en {int(attendre_s)} s.")
 
 
 # --------------------------------------------------------------------------- lecture

@@ -36,6 +36,59 @@ def _ref(e: dict) -> str:
     return e.get("nom") or e["id"]
 
 
+def aligner_noms_ecrans(ids: list[str] | None = None, anciens: list[str] | None = None) -> dict:
+    """Un écran renommé (ou fusionné) porte son nouveau nom dans les scénarios BDD : chaque étape qui le désigne
+    (« je suis sur l'écran X », « l'écran X est affiché ») est réécrite avec le nom courant de la carte, et le .feature
+    suit. Seul le nom de l'écran change, jamais l'action ni la donnée de l'étape. ids : ne traiter que ces écrans ;
+    anciens : noms qu'ils portaient juste avant. Un scénario lié à un test Xray n'est pas réécrit (son texte fait foi
+    dans Xray) : il est signalé. {scenarios, etapes, ignores}"""
+    from atelier.discovery import carte
+    from atelier.generation import conception
+
+    cibles = set(ids or [])
+    bilan = {"scenarios": [], "etapes": 0, "ignores": []}
+    for b in bdd.lister():
+        m = bdd.charger(b["cle"])
+        if not m:
+            continue
+        change = 0
+        for sc in m.get("scenarios") or []:
+            for et in sc.get("etapes") or []:
+                if not et.get("ecran"):
+                    continue
+                try:
+                    e = carte.ecran(et["ecran"])
+                except KeyError:
+                    continue
+                if cibles and e["id"] not in cibles:
+                    continue
+                nouveau = _lisible(e)
+                vieux = {e.get("titre") or "", e["id"], et["ecran"], *(e.get("alias") or []), *(e.get("ids_fusionnes") or []), *(anciens or [])}
+                vieux = sorted({v for x in vieux if x for v in (x, x.replace("_", " "))} - {nouveau}, key=len, reverse=True)
+                texte = et.get("texte") or ""
+                for v in vieux:
+                    neuf, n = re.subn(rf"(écran\s+(?:«\s*)?){re.escape(v)}(?!\w)", lambda mo: mo.group(1) + nouveau, texte, count=1)
+                    if n:
+                        texte = neuf
+                        break
+                if texte != et.get("texte") or et["ecran"] != e["id"]:
+                    et["texte"], et["ecran"] = texte, e["id"]
+                    change += 1
+        if not change:
+            continue
+        try:
+            lie = conception.cle_xray_du_scenario(m["cle"]) or ""
+        except Exception:  # noqa: BLE001
+            lie = ""
+        if lie:
+            bilan["ignores"].append({"cle": m["cle"], "xray": lie})
+            continue
+        bdd.sauver(m, auteur="atelier")
+        bilan["scenarios"].append(m["cle"])
+        bilan["etapes"] += change
+    return bilan
+
+
 def ecrans_du_parcours(nid: str) -> list[str]:
     """Écrans reliés au nœud parcours (relation « contient »), ordonnés par la navigation de la carte."""
     from atelier.discovery import carte, connaissance
@@ -167,9 +220,13 @@ def _element(ecran_id: str, locator: str, plateforme: str) -> tuple[str, dict]:
         elements = carte.ecran(ecran_id).get("elements") or {}
     except (KeyError, ValueError, RuntimeError):
         return "", {}
+    locator = re.sub(r"\s*>>\s*nth=-?\d+\s*$", "", locator or "")  # « … >> nth=0 » désigne le même élément
     for k, x in elements.items():
         if locator in ((x.get("locators") or {}).get(plateforme) or []):
             return k, x
+    k = carte.cle_pour_locator(ecran_id, locator, plateforme)  # même identité, description ou texte (nom accessible)
+    if k and k in elements:
+        return k, elements[k]
     ident = identifiant_locator(locator)
     if ident:
         for k, x in elements.items():
@@ -247,7 +304,7 @@ def etapes_de_session(sid: str, plateforme: str, noms_variables: dict | None = N
                 etapes.append(bdd._etape("Étant donné", f"que je suis sur l'écran {_lisible(carte.ecran(courant))}", ecran=courant))
             if e["vers"] != courant:
                 courant = e["vers"]
-                etapes.append(bdd._etape("Alors", f"l'écran {_lisible(carte.ecran(courant))} est affiché", ecran=courant))
+                etapes.append(bdd._etape("Alors", f"l'écran « {_lisible(carte.ecran(courant))} » s'affiche", ecran=courant))
             continue
         if t == "ecran" and e.get("ecran") and courant is None:
             courant = e["ecran"]
@@ -294,7 +351,7 @@ def etapes_de_session(sid: str, plateforme: str, noms_variables: dict | None = N
             c = classement.classer({"key": el_cle, "libelle": lib, "type": el.get("type") or "bouton"}, r=regles)
             if c["classe"] in ("sensitive", "forbidden"):
                 avertissements.append(f"Action {classement.LIBELLES[c['classe']]} « {lib} » : à autoriser explicitement dans le scénario.")
-            etapes.append(bdd._etape("Quand", f"je touche {lib.lower()}", ecran=courant or "", locator=a["locator"]))
+            etapes.append(bdd._etape("Quand", f"je touche {lib}" if technique else f"je touche « {lib} »", ecran=courant or "", locator=a["locator"]))
         elif nom == "type_text" and str(a.get("text") or "").strip() == "{{otp}}":
             continue  # saisie du code OTP : c'est l'étape prédéfinie « je saisis le code OTP reçu par SMS »
         elif nom == "type_text" and a.get("locator"):
@@ -450,7 +507,7 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
         if trajet is None:
             avertissements.append(f"Aucun chemin connu de {_lisible(a)} vers {_lisible(b)} ({plat}) : à découvrir.")
             etapes.append(bdd._etape("Quand", f"je vais sur l'écran {_lisible(b)}", ecran=_ref(b)))
-            etapes.append(bdd._etape("Alors", f"l'écran {_lisible(b)} est affiché", ecran=_ref(b)))
+            etapes.append(bdd._etape("Alors", f"l'écran « {_lisible(b)} » s'affiche", ecran=_ref(b)))
             continue
         for t in trajet:
             de, vers = carte.ecran(t["de"]), carte.ecran(t["vers"])
@@ -471,10 +528,10 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
                     sensible = True
                     avertissements.append(f"Action {classement.LIBELLES[c['classe']]} « {lib} » ({c['raison']}) : à autoriser explicitement "
                                           "dans le scénario, sur un environnement autorisé.")
-                texte = f"je touche {lib.lower()}"
+                texte = f"je touche {lib}" if "_" in lib and " " not in lib else f"je touche « {lib} »"
             locators["connus" if loc else "manquants"] += 1
             etapes.append(bdd._etape("Quand", texte, ecran=_ref(de), locator=loc))
-            etapes.append(bdd._etape("Alors", f"l'écran {_lisible(vers)} est affiché", ecran=_ref(vers)))
+            etapes.append(bdd._etape("Alors", f"l'écran « {_lisible(vers)} » s'affiche", ecran=_ref(vers)))
     if profil_donnees and not m_jdd_connu(profil_donnees):
         avertissements.append(f"Profil de données {profil_donnees} : créer son jeu de données des tests (Discovery › Données › "
                               "profil › « Jeu de données des tests »), sinon le script échouera (${JDD} absent).")
@@ -509,3 +566,50 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
             "dossier_xray": rangement.dossier_xray(m), "gherkin": bdd.serialiser(m), "etapes": len(etapes), "ecrans": [_ref(e) for e in seq],
             "locators": locators, "donnees": donnees, "variables": variables, "profil_donnees": profil_donnees,
             "avertissements": avertissements, "controles": bdd.controles(m)}
+
+
+def parcours_du_scenario(m: dict) -> str:
+    """Identifiant du parcours d'un scénario BDD : « PU-… » (brouillon de session) ou le nœud « parcours:… » (MBT)."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    v = str(m.get("parcours") or "").strip()
+    if not v:
+        return ""
+    if v.startswith("PU-"):
+        return v
+    return next((x["id"] for x in pu.lister() if x.get("noeud") == v), "")
+
+
+def jdd_du_scenario(m: dict) -> str:
+    """Jeu de données à associer à un scénario qui utilise des données et n'en a pas : celui de son parcours (profil du
+    parcours, écrit dans data/jdd depuis le profil). Vide s'il n'y en a pas ou si le scénario n'utilise aucune donnée."""
+    from atelier.discovery import donnees
+
+    if m.get("jdd") or not any(e.get("variable") or e.get("jdd") for s in m.get("scenarios") or [] for e in s.get("etapes") or []):
+        return ""
+    pid = parcours_du_scenario(m)
+    if not pid:
+        return ""
+    try:
+        r = donnees.jdd_du_parcours(pid)
+    except Exception:  # noqa: BLE001 — parcours ou profil illisible : rien d'associé, la validation le dira
+        return ""
+    return (r.get("jeu") or "").upper() if r.get("a_jour") else ""
+
+
+def valider(cle: str) -> dict:
+    """Validation humaine d'un scénario BDD, sans détour : s'il utilise des données sans jeu associé et que son parcours
+    en a un, ce jeu est associé d'abord (c'est le seul possible) ; puis les contrôles habituels s'appliquent."""
+    m = bdd.charger(cle)
+    if m:
+        jeu = jdd_du_scenario(m)
+        if jeu:
+            bdd.associer_jdd(cle, jeu)
+        try:
+            en_attente = bdd._doublons_possibles(m)
+        except Exception:  # noqa: BLE001 — dépôt illisible : la garde d'écriture du script reste en place
+            en_attente = []
+        if en_attente:
+            raise ValueError("Décisions de keywords à prendre avant de valider : " + " ; ".join(
+                f"« {x['texte']} » ressemble à « {x['keyword']} »" for x in en_attente[:5]) + " (reprendre le keyword, ou nouveau keyword).")
+    return bdd.valider(cle)

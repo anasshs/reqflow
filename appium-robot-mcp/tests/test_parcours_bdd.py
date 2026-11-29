@@ -32,7 +32,8 @@ def test_brouillon_depuis_un_chemin(carte_virements):
     _, (acc, _vir, sai) = carte_virements
     r = parcours_bdd.brouillon(ecrans=["accueil", "virement_saisie"], titre="Initier un virement")
     g = r["gherkin"]
-    assert "Étant donné que je suis sur l'écran accueil" in g and "Quand je touche virements" in g and "Alors l'écran virement saisie est affiché" in g
+    # même vocabulaire que le MBT : le libellé entre guillemets, « s'affiche » (l'étape retrouve le keyword sans décision)
+    assert "Étant donné que je suis sur l'écran accueil" in g and "Quand je touche « Virements »" in g and "Alors l'écran « virement saisie » s'affiche" in g
     assert r["locators"] == {"connus": 2, "manquants": 0} and r["donnees"] == []
     assert any("Nouveau virement" in a for a in r["avertissements"])  # action sensible signalée
     m = bdd.charger(r["cle"])
@@ -149,5 +150,5 @@ def test_session_d_un_agent_mcp_remise_dans_l_ordre(carte_virements):
         ds._evenement(s["id"], {**e, "date": f"2026-11-23T10:00:{10 + 2 * i:02d}+00:00"})
     etapes, _ = parcours_bdd.etapes_de_session(s["id"], "web")
     assert [(e["type"], e["ecran"]) for e in etapes] == [("given", acc), ("when", acc), ("then", vir)]
-    assert etapes[1]["texte"] == "je touche virements"
+    assert etapes[1]["texte"] == "je touche « Virements »"
     assert pu.chemin_de_session(s["id"]) == [acc, vir, acc]          # l'écran de départ connu fait partie du chemin

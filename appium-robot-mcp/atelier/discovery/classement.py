@@ -45,8 +45,11 @@ CONTEXTES = ("exploration", "suggestion", "guidee")
 def regles(app: str | None = None) -> dict:
     from atelier.discovery import carte
 
-    c = carte.config_app(app).get("classement") or {}
-    return {"sensibles": c.get("sensibles") or list(SENSIBLES_DEFAUT), "cles": dict(c.get("cles") or {}),
+    cfg = carte.config_app(app)
+    c = cfg.get("classement") or {}
+    lr = cfg.get("liste_rouge") or {}
+    return {"liste_rouge": {"cles": list(lr.get("cles") or []), "textes": list(lr.get("textes") or [])},  # lue une fois
+            "sensibles": c.get("sensibles") or list(SENSIBLES_DEFAUT), "cles": dict(c.get("cles") or {}),
             "environnements": {k: list(v) for k, v in (c.get("environnements") or {}).items()},
             "liste_rouge_levee": {k: list(v) for k, v in (c.get("liste_rouge_levee") or {}).items() if v},
             "agent_sensible": {k: dict(v) for k, v in (c.get("agent_sensible") or {}).items() if (v or {}).get("actif")},
@@ -184,29 +187,46 @@ def marquer(cle: str, classe: str, app: str | None = None) -> dict:
     return r
 
 
-def interdit(element: dict, app: str | None = None, r: dict | None = None, environnement: str = "") -> str:
+def autorisee_par_le_parcours(element: dict, autorisees) -> str:
+    """Action autorisée par le cadrage du parcours de la session (motif de liste rouge comme « checkout », ou libellé
+    comme « Ajouter au panier ») qui désigne cet élément ; vide sinon. Comparaison sans casse, sur la clé et le libellé."""
+    if not autorisees:
+        return ""
+    txt = f"{element.get('key', '')} {element.get('libelle', '')}".lower()
+    txt_mots = re.sub(r"[_\W]+", " ", txt)
+    for a in autorisees:
+        x = str(a or "").strip().lower()
+        if x and (x in txt or re.sub(r"[_\W]+", " ", x).strip() in txt_mots):
+            return str(a)
+    return ""
+
+
+def interdit(element: dict, app: str | None = None, r: dict | None = None, environnement: str = "", autorisees=()) -> str:
     """Motif de la liste rouge qui interdit l'élément (vide sinon) ; les motifs levés pour l'environnement ne
-    comptent pas (sans environnement : liste rouge complète)."""
+    comptent pas (sans environnement : liste rouge complète), ni ceux que le parcours de la session autorise."""
     from atelier.discovery import carte
 
     r = r or regles(app)
-    lr = carte.config_app(app).get("liste_rouge") or {}
+    # liste rouge portée par les règles (lues une fois pour tout un graphe : 2 300 éléments relisaient la fiche, ≈ 7 s)
+    lr = r["liste_rouge"] if "liste_rouge" in r else (carte.config_app(app).get("liste_rouge") or {})
     if element.get("key") in (lr.get("cles") or []):
         return element.get("key")
     if environnement and exploration_libre(environnement, r):  # sans restriction : seules les clés interdites une à une restent
         return ""
     leves = set(r["liste_rouge_levee"].get(environnement, [])) if environnement else set()
+    if autorisee_par_le_parcours(element, autorisees):
+        return ""  # le cadrage du parcours autorise explicitement cette action (décision humaine journalisée)
     txt = f"{element.get('key', '')} {element.get('libelle', '')}"
     return next((m for m in (lr.get("textes") or carte.LISTE_ROUGE_DEFAUT) if m not in leves and re.search(m, txt, re.I)), "")
 
 
-def classer(element: dict, app: str | None = None, r: dict | None = None, environnement: str = "") -> dict:
+def classer(element: dict, app: str | None = None, r: dict | None = None, environnement: str = "", autorisees=()) -> dict:
     """Classe d'un élément observé ({key, type, libelle}) et raison, du plus strict au moins strict. environnement :
     les motifs de liste rouge levés pour cet environnement ne s'appliquent pas (actions guidées seulement)."""
     r = r or regles(app)
     cle = element.get("key") or ""
     txt = f"{cle} {element.get('libelle') or ''}"
-    rouge = interdit(element, app, r, environnement)
+    rouge = interdit(element, app, r, environnement, autorisees)
     if rouge:
         return {"classe": "forbidden", "raison": f"liste rouge de l'application (« {rouge} »)"}
     manuel = r["cles"].get(cle)
@@ -224,15 +244,18 @@ def classer(element: dict, app: str | None = None, r: dict | None = None, enviro
 
 
 def autorise(element: dict, contexte: str = "guidee", environnement: str = "", confirme: bool = False,
-             app: str | None = None, agent: bool = False) -> dict:
+             app: str | None = None, agent: bool = False, autorisees=()) -> dict:
     """L'atelier peut-il exécuter cette action ? exploration et suggestion : « safe » seulement ; guidé : classes
-    autorisées pour l'environnement ; une action sensible exige en plus une confirmation explicite."""
+    autorisées pour l'environnement ; une action sensible exige en plus une confirmation explicite.
+    autorisees : actions autorisées par le cadrage du parcours de la session (guidé seulement, automaticien ou agent) :
+    ni liste rouge ni confirmation pour elles, l'environnement devant toujours permettre leur classe (invariant 6)."""
     if contexte not in CONTEXTES:
         raise ValueError(f"Contexte : {', '.join(CONTEXTES)}.")
     r = regles(app)
     libre = contexte in ("exploration", "suggestion") and exploration_libre(environnement, r)
     # exploration : liste rouge complète, sauf exploration sans restriction sur cet environnement
-    c = classer(element, app, r, environnement if contexte == "guidee" or libre else "")
+    par_parcours = autorisee_par_le_parcours(element, autorisees) if contexte == "guidee" else ""
+    c = classer(element, app, r, environnement if contexte == "guidee" or libre else "", autorisees if par_parcours else ())
     classe = c["classe"]
     if classe == "forbidden":
         return {**c, "autorise": False, "motif": "Action interdite (liste rouge) : jamais exécutée par l'atelier."}
@@ -246,6 +269,8 @@ def autorise(element: dict, contexte: str = "guidee", environnement: str = "", c
         return {**c, "autorise": False,
                 "motif": f"Action {LIBELLES[classe]} non autorisée sur l'environnement « {environnement or 'non précisé'} » "
                          f"(autorisées : {', '.join(LIBELLES[x] for x in permises)})."}
+    if par_parcours:
+        return {**c, "autorise": True, "motif": "", "par_parcours": par_parcours}
     if classe == "sensitive" and agent:
         a = r["agent_sensible"].get(environnement)
         if not a:

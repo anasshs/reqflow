@@ -57,11 +57,12 @@ class ProjetKotlin:
         from atelier.domain import projet
         from atelier.generation import perimetre
 
-        self.dossier = (dossier or perimetre.dossier_kotlin()).strip("/")
-        self.racine = projet.PROJECT_DIR / self.dossier
+        d = dossier or perimetre.dossier_kotlin()
+        self.dossier = d if Path(d).is_absolute() else d.strip("/")  # absolu : dépôt Kotlin dédié de l'application
+        self.racine = projet.safe_path(self.dossier)
         self.paquet = self._paquet()
         self.src_rel = f"{self.dossier}/app/src/androidTest/java/{self.paquet.replace('.', '/')}"
-        self.src = projet.PROJECT_DIR / self.src_rel
+        self.src = projet.safe_path(self.src_rel)
 
     def _paquet(self) -> str:
         from atelier.discovery import carte

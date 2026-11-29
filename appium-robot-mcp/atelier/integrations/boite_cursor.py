@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from atelier.domain.yaml_rapide import charger as charger_yaml
 
+import contextlib
 import json
 import os
 import re
@@ -60,6 +61,44 @@ ATTENTE_MAX_S = 40          # un outil MCP qui ne répond pas est coupé par le 
 ARGS_DEFAUT = "-p {demande} --output-format text --approve-mcps --trust"
 GARDEES = 60                # demandes conservées (les plus récentes)
 _verrou = threading.Lock()
+# modèle de Claude Code en ligne de commande (claude -p --model …) ; vide : celui du poste. Réglage du projet (« modele »).
+MODELES_AGENT = {"": "Celui du poste (réglage de Claude Code)", "claude-fable-5-2": "Fable 5.2 (le plus capable)",
+                 "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5 (rapide)"}
+
+
+@contextlib.contextmanager
+def _exclusif(attente_s: float = 8.0):
+    """Lecture-modification-écriture de la boîte, seule à la fois pour TOUS les processus de l'atelier (l'interface et le
+    serveur MCP réécrivent le même fichier) : fichier verrou créé de façon exclusive ; un verrou de plus de 15 s est
+    celui d'un processus mort et se reprend."""
+    with _verrou:
+        v = _fichier().with_suffix(".verrou")
+        v.parent.mkdir(parents=True, exist_ok=True)
+        fin, pris = time.time() + attente_s, False
+        while not pris:
+            try:
+                os.close(os.open(v, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                pris = True
+            except FileExistsError:
+                try:
+                    if time.time() - v.stat().st_mtime > 15:
+                        v.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.time() > fin:
+                    break  # jamais bloquer une demande pour un verrou : on continue comme avant (verrou de fils seul)
+                time.sleep(0.03)
+            except OSError:
+                break
+        try:
+            yield
+        finally:
+            if pris:
+                try:
+                    v.unlink(missing_ok=True)
+                except OSError:
+                    pass
 CONSIGNE_SUITE = ("Exécute cette demande comme si l'automaticien venait de la taper dans le chat, avec les règles de l'atelier. "
                   "Quand elle est finie (ou impossible), appelle atelier_demande_terminee(id, resume), puis rappelle "
                   "atelier_demande_suivante() pour attendre la suivante.")
@@ -87,6 +126,22 @@ def agent() -> str:
     """Agent de l'atelier pour le projet : « cursor » (défaut, historique) ou « claude_code »."""
     v = _reglages().get("agent")
     return v if v in AGENTS else "cursor"
+
+
+def modele_agent() -> str:
+    """Modèle demandé à Claude Code en ligne de commande pour ce projet (vide : celui du poste)."""
+    v = str(_reglages().get("modele") or "")
+    return v if v in MODELES_AGENT else ""
+
+
+def regler_modele(modele: str) -> dict:
+    from atelier.domain import roles
+
+    roles.exiger("construire")
+    if modele not in MODELES_AGENT:
+        raise ValueError(f"Modèle : {', '.join(k or '(celui du poste)' for k in MODELES_AGENT)}.")
+    _ecrire_reglages(modele=modele)
+    return etat()
 
 
 def nom_agent() -> str:
@@ -174,10 +229,16 @@ def _maintenant() -> str:
 
 def _lire() -> list[dict]:
     f = _fichier()
-    try:
-        return json.loads(f.read_text("utf-8")) if f.exists() else []
-    except ValueError:
-        return []
+    for essai in range(4):  # sous Windows, le fichier peut être remplacé par l'autre processus à l'instant de la lecture
+        try:
+            return json.loads(f.read_text("utf-8")) if f.exists() else []
+        except ValueError:
+            return []
+        except OSError:
+            if essai == 3:
+                raise
+            time.sleep(0.05)
+    return []
 
 
 def _ecrire(l: list[dict]):
@@ -187,7 +248,7 @@ def _ecrire(l: list[dict]):
 
 
 def _modifier(did: str, **champs) -> dict:
-    with _verrou:
+    with _exclusif():
         l = _lire()
         d = next((x for x in l if x["id"] == did), None)
         if not d:
@@ -219,6 +280,9 @@ def _cli_claude() -> dict:
     candidats = _candidats_claude()
     trouvee = next((c for c in candidats if shutil.which(c)), "")
     args = os.environ.get("ATELIER_CLAUDE_CLI_ARGS", "").strip() or ARGS_CLAUDE
+    modele = modele_agent()
+    if modele and "--model" not in shlex.split(args):
+        args += f" --model {modele}"
     accordee = "mcp__appium-robot" in args or "mcp__" + SERVEUR_MCP in args
     return {"agent": "claude_code", "commande": trouvee or candidats[0], "trouvee": bool(trouvee), "arguments": args, "force": False,
             "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "900") or 900),
@@ -320,16 +384,17 @@ def verifier_cli(lanceur=None) -> dict:
     etat_ = ligne.split(":", 1)[1].strip().lower() if ligne else ""
     if not ligne:
         r["serveur"] = "absent"
-        r["a_faire"] = "Étape 1 : installer le MCP dans Cursor, puis vérifier à nouveau."
+        r["a_faire"] = f"Installer le MCP de l'atelier pour {nom} (Paramètres › IA de l'atelier), puis vérifier à nouveau."
     elif "approval" in etat_:
         r["serveur"] = "a_approuver"
-        r["a_faire"] = f"Dans un terminal, une fois : {nom} mcp enable {SERVEUR_MCP}"
+        r["a_faire"] = (f"Une fois : dans le dossier du projet de tests ({projet.PROJECT_DIR}), lancer « claude » et approuver le "
+                        f"serveur {SERVEUR_MCP}" if agent() == "claude_code" else f"Dans un terminal, une fois : {nom} mcp enable {SERVEUR_MCP}")
     elif etat_.startswith(("ready", "loaded", "connected")) or "connected" in etat_ or "✓" in etat_:
         r["serveur"] = "charge"
     else:
         r["serveur"] = "en_erreur"
         r["a_faire"] = "Vérifier que l'atelier est lancé (serveur MCP démarré, étape 1), puis vérifier à nouveau."
-    if r["serveur"] == "charge" and not c["permissions"]["accordee"] and not c["force"]:
+    if r["serveur"] == "charge" and agent() == "cursor" and not c["permissions"]["accordee"] and not c["force"]:  # Claude : --allowedTools
         r["a_faire"] = "Serveur chargé, mais ses outils ne sont pas autorisés sans fenêtre : « Autoriser les outils de l'atelier »."
     return r
 
@@ -363,16 +428,70 @@ def _ligne(texte: str, did: str = "") -> list[str]:
     return [exe, *[a.replace("{demande}", texte) for a in shlex.split(c["arguments"])]]
 
 
+_PROCESSUS: dict[str, subprocess.Popen] = {}  # demande -> processus de l'agent en cours (pour pouvoir l'arrêter)
+
+
+def _tuer(p: subprocess.Popen):
+    """Arrête l'agent ET ce qu'il a lancé (serveur MCP, robot…) : arbre de processus entier."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=30)
+        else:
+            p.kill()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _lancer_agent(did: str, ligne: list[str], delai: int) -> subprocess.CompletedProcess:
+    """Comme subprocess.run, mais le processus est gardé le temps de la demande : « Arrêter » peut le couper."""
+    p = subprocess.Popen(ligne, cwd=str(projet.PROJECT_DIR), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _PROCESSUS[did] = p
+    from atelier.integrations import questions_agent
+
+    fin = time.time() + delai
+    try:
+        while True:  # par tranches : le temps où l'agent attend une réponse de l'automaticien ne compte pas dans son délai
+            try:
+                out, err = p.communicate(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                try:
+                    if questions_agent.ouvertes(did):
+                        fin += 5
+                except Exception:  # noqa: BLE001 — questions illisibles : le délai normal s'applique
+                    pass
+                if time.time() >= fin:
+                    _tuer(p)
+                    raise
+    finally:
+        _PROCESSUS.pop(did, None)
+    return subprocess.CompletedProcess(ligne, p.returncode, out, err)
+
+
 def _executer_cli(did: str, texte: str, lanceur=None):
     """Lance l'agent sans fenêtre dans le projet de tests (ses règles et son mcp.json) ; garde la fin de sa réponse."""
     from atelier.execution.echecs import masquer_texte
 
+    from atelier.integrations import questions_agent
+
     try:
-        ligne = _ligne(texte, did)
+        ligne = _ligne(texte + questions_agent.CONSIGNE.format(did=did), did)  # demander au lieu de s'arrêter
         _modifier(did, statut="prise", pris=_maintenant())
-        r = (lanceur or subprocess.run)(ligne, cwd=str(projet.PROJECT_DIR), capture_output=True, text=True, encoding="utf-8",
-                                        errors="replace", timeout=cli()["delai_s"], stdin=subprocess.DEVNULL)
+        if lanceur:
+            r = lanceur(ligne, cwd=str(projet.PROJECT_DIR), capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=cli()["delai_s"], stdin=subprocess.DEVNULL)
+        else:
+            r = _lancer_agent(did, ligne, cli()["delai_s"])
+        if _statut(did) == "annulée":
+            return  # arrêtée par l'utilisateur pendant qu'elle tournait : le compte rendu d'arrêt reste
         sortie = masquer_texte((r.stdout or "").strip()[-4000:], [])
+        if _statut(did) in ("terminée", "échouée"):
+            # l'agent a rendu compte par atelier_demande_terminee (réussite OU échec déclaré) : son verdict fait foi ;
+            # la sortie de la ligne de commande est gardée à côté
+            _modifier(did, sortie_cli=sortie)
+            return
         if r.returncode == 0:
             _modifier(did, statut="terminée", fini=_maintenant(), resultat=sortie)
         else:
@@ -381,7 +500,12 @@ def _executer_cli(did: str, texte: str, lanceur=None):
     except subprocess.TimeoutExpired:
         _modifier(did, statut="échouée", fini=_maintenant(), erreur=f"Aucune fin après {cli()['delai_s']} s : agent arrêté.")
     except Exception as e:  # noqa: BLE001 — l'échec est rapporté sur la demande, jamais perdu dans un fil d'exécution
-        _modifier(did, statut="échouée", fini=_maintenant(), erreur=str(e)[:600])
+        if _statut(did) != "annulée":
+            _modifier(did, statut="échouée", fini=_maintenant(), erreur=str(e)[:600])
+
+
+def _statut(did: str) -> str:
+    return next((x.get("statut", "") for x in _lire() if x["id"] == did), "")
 
 
 # =========================================================================== dépôt et suivi (atelier)
@@ -414,7 +538,7 @@ def deposer(titre: str, texte: str, attendus: list[str] | None = None, ecran: st
          "attendus": [str(a) for a in (attendus or [])][:8], "ecran": str(ecran or "")[:200], "mode": mode,
          "statut": "en attente", "cree": _maintenant(), **({"prioritaire": True} if prioritaire else {}),
          **({"agent": agent} if agent in ("claude_code", "cursor") else {}), **({"travail": travail} if travail else {})}
-    with _verrou:
+    with _exclusif():
         l = _lire()
         l.append(d)
         _ecrire(l)
@@ -449,12 +573,30 @@ def relancer_en_attente(lanceur=None) -> list[str]:
 
 
 def annuler(did: str) -> dict:
+    """Arrête une demande : en attente, elle est retirée ; prise par l'agent en ligne de commande, son processus est
+    coupé (avec ce qu'il a lancé). Une demande prise par un agent qui écoute la boîte (chat Cursor) ne peut pas être
+    coupée de l'extérieur : elle est marquée annulée et l'agent la voit au prochain appel."""
     d = next((x for x in _lire() if x["id"] == did), None)
     if not d:
         raise KeyError(f"Demande inconnue : {did}")
-    if d["statut"] != "en attente":
-        raise ValueError(f"Demande déjà {d['statut']} : seule une demande en attente s'annule.")
-    return _modifier(did, statut="annulée", fini=_maintenant())
+    if d["statut"] not in ("en attente", "prise"):
+        raise ValueError(f"Demande déjà {d['statut']} : rien à arrêter.")
+    arretee = d["statut"] == "prise"
+    d = _modifier(did, statut="annulée", fini=_maintenant(),
+                  **({"erreur": "Arrêtée par l'utilisateur pendant son traitement."} if arretee else {}))
+    p = _PROCESSUS.get(did)
+    if p and p.poll() is None:
+        _tuer(p)
+    return d
+
+
+def reprendre_au_demarrage() -> list[str]:
+    """Au démarrage de l'atelier : une demande restée « prise » en ligne de commande n'a plus de processus (l'atelier
+    s'est arrêté pendant qu'elle tournait). Elle est dite interrompue au lieu de rester « en cours » pour toujours."""
+    l = [d["id"] for d in _lire() if d["statut"] == "prise" and d.get("mode") == "cli" and d["id"] not in _PROCESSUS]
+    for did in l:
+        _modifier(did, statut="échouée", fini=_maintenant(), erreur="Interrompue : l'atelier a été arrêté pendant son traitement.")
+    return l
 
 
 def pret() -> dict:
@@ -482,7 +624,8 @@ def etat(limite: int = 20) -> dict:
     l = _lire()
     return {"demandes": list(reversed(l))[:limite], "en_attente": sum(d["statut"] == "en attente" and d["mode"] == "boite" for d in l),
             "ecoute": _derniere_ecoute(), "cli": cli(), "envoi": envoi(), "envois": ENVOIS, "ia": _fournisseur_ia(),
-            "agent": agent(), "agent_nom": nom_agent(), "agents": AGENTS, "envois_cursor_seul": list(ENVOIS_CURSOR_SEUL)}
+            "agent": agent(), "agent_nom": nom_agent(), "agents": AGENTS, "envois_cursor_seul": list(ENVOIS_CURSOR_SEUL),
+            "modele": modele_agent(), "modeles": MODELES_AGENT}
 
 
 def _fournisseur_ia() -> dict:
@@ -523,7 +666,7 @@ def suivante(attente_s: int = ATTENTE_MAX_S, pause: float = 1.0) -> dict:
         f = _fichier_ecoute()
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"t": time.time()}), "utf-8")
-        with _verrou:
+        with _exclusif():
             l = _lire()
             # une demande destinée à un agent (étape d'un travail : Claude Code ou Cursor) n'est servie qu'à lui
             attente = [x for x in l if x["statut"] == "en attente" and x["mode"] == "boite"
@@ -533,7 +676,10 @@ def suivante(attente_s: int = ATTENTE_MAX_S, pause: float = 1.0) -> dict:
                 d.update(statut="prise", pris=_maintenant())
                 _ecrire(l)
         if d:
-            return {"demande": {k: d[k] for k in ("id", "titre", "texte", "attendus")}, "consigne": CONSIGNE_SUITE,
+            from atelier.integrations import questions_agent
+
+            return {"demande": {**{k: d[k] for k in ("id", "titre", "attendus")},
+                                "texte": d["texte"] + questions_agent.CONSIGNE.format(did=d["id"])}, "consigne": CONSIGNE_SUITE,
                     "restantes": sum(x["statut"] == "en attente" and x["mode"] == "boite" for x in l)}
         if time.time() >= limite:
             return {"demande": None, "consigne": CONSIGNE_VIDE}
@@ -549,6 +695,22 @@ def terminer(did: str, resume: str = "", echec: bool = False) -> dict:
         raise KeyError(f"Demande inconnue : {did}")
     if d["statut"] != "prise":
         raise ValueError(f"Demande {d['statut']} : seule une demande prise se termine.")
+    resume = " ".join(str(resume or "").split())[:1200]
+    a_rejouer = _impactes_non_rejoues(d)
+    if a_rejouer:  # l'automaticien le voit dans le compte rendu : rien n'est caché
+        resume += f" ⚠ {len(a_rejouer)} autre(s) test(s) partageant un fichier modifié ne sont pas rejoués : " + \
+                  ", ".join(a_rejouer[:6]) + ("…" if len(a_rejouer) > 6 else "") + "."
     d = _modifier(did, statut="échouée" if echec else "terminée", fini=_maintenant(),
-                  **{"erreur" if echec else "resultat": masquer_texte(" ".join(str(resume or "").split())[:1200], [])})
-    return {"id": did, "statut": d["statut"], "consigne": "Rappelle atelier_demande_suivante() pour attendre la demande suivante."}
+                  **{"erreur" if echec else "resultat": masquer_texte(resume, [])})
+    return {"id": did, "statut": d["statut"], "tests_impactes_non_rejoues": a_rejouer,
+            "consigne": "Rappelle atelier_demande_suivante() pour attendre la demande suivante."}
+
+
+def _impactes_non_rejoues(d: dict) -> list[str]:
+    """Tests impactés (fichiers partagés avec les tests de la demande) encore à rejouer. Jamais bloquant."""
+    try:
+        from atelier.intelligence import qaflow
+
+        return [x["nom"] for x in qaflow.impactes_de_la_demande(str(d.get("texte") or ""))]
+    except Exception:  # noqa: BLE001
+        return []

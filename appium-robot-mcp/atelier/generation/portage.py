@@ -66,12 +66,13 @@ def reste_a_traduire(dossier_genere: Path) -> list[dict]:
 def porter(lanceur=None) -> dict:
     """Lance outils/robot2kotlin.py du projet Kotlin sur le dépôt Robot, puis fait le bilan par test."""
     from atelier.domain import projet
+    from atelier.generation import perimetre
     from atelier.generation.technologies.kotlin import ProjetKotlin
 
     pk = ProjetKotlin()
     script = pk.racine / "outils" / "robot2kotlin.py"
     if not script.exists():
-        raise ValueError(f"Traducteur absent : {script.relative_to(projet.PROJECT_DIR).as_posix()} (projet Kotlin du dépôt de tests).")
+        raise ValueError(f"Traducteur absent : {perimetre.relatif_projet(script)} (projet Kotlin du dépôt de tests).")
     code, sortie = (lanceur or _executer)([sys.executable, "-I", str(script), str(projet.PROJECT_DIR)], pk.racine)
     if code != 0:
         return {"ok": False, "message": (sortie.strip().splitlines() or ["Échec du traducteur."])[-1][:500]}
@@ -83,4 +84,4 @@ def porter(lanceur=None) -> dict:
             "taux": round(100 * traduites / (traduites + non), 1) if traduites + non else None,
             "tests": len(tests), "tests_complets": sum(1 for t in tests if not t["non_traduits"]),
             "a_traduire": sorted([t for t in tests if t["non_traduits"]], key=lambda t: -t["non_traduits"]),
-            "rapport": a.relative_to(projet.PROJECT_DIR).as_posix() if a.exists() else ""}
+            "rapport": perimetre.relatif_projet(a) if a.exists() else ""}

@@ -107,6 +107,8 @@ def observer(ev: dict) -> None:
             for x in reversed(r.get("pas") or []):  # le dernier keyword ouvert de ce niveau
                 if x["niveau"] == int(ev.get("niveau") or 1) and not x["statut"]:
                     x["statut"] = str(ev.get("statut") or "")
+                    x["fin"] = _maintenant()
+                    x["duree_s"] = _secondes(x["t"], x["fin"])  # durée de l'étape, affichée dans le suivi en direct
                     break
         elif t == "test_fin":
             x = r["tests"].setdefault(ev.get("nom", ""), _test(ev.get("nom", "")))
@@ -123,8 +125,12 @@ def _copie(r: dict | None) -> dict | None:
         return None
     tests = list(r["tests"].values())
     compte = {k: sum(1 for x in tests if x["statut"] == k) for k in ("en attente", "en cours", "réussi", "échec", "ignoré")}
+    # étapes du test en cours (sinon du dernier test joué) : étapes Gherkin et leurs keywords directs, avec heure et durée
+    test = r.get("courant") or next((x["test"] for x in reversed(r.get("pas") or []) if x.get("test")), "")
+    etapes = [{k: x.get(k) for k in ("n", "t", "nom", "niveau", "statut", "duree_s")} for x in r.get("pas") or []
+              if x.get("test") == test and int(x.get("niveau") or 1) <= 2][-60:]
     return {**{k: v for k, v in r.items() if k not in ("tests", "pas")}, "tests": tests, "compte": compte, "total": len(tests),
-            "termines": compte["réussi"] + compte["échec"] + compte["ignoré"]}
+            "termines": compte["réussi"] + compte["échec"] + compte["ignoré"], "etapes_test": test, "etapes": etapes}
 
 
 def etat() -> dict:

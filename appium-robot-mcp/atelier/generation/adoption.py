@@ -249,23 +249,292 @@ def creer_parcours(choix: list[dict]) -> dict:
     return {"parcours_crees": crees, "scenarios_rattaches": rattaches}
 
 
-def _ecrans_par_tests_du_depot() -> dict[str, set]:
-    """Écran de la carte -> clés Xray des tests Robot dont les keywords utilisent un de ses locators (même valeur ou même
-    resource-id ; composants communs et keywords du socle exclus : couverture_avancee)."""
+# keyword de garde : il touche un écran « au cas où » (popup, erreur), ce n'est pas un passage par cet écran
+CONDITIONNEL = re.compile(r"(?i)\bsi\b.*\b(affich|pr[ée]sent|visible|ouvert|n[ée]cessaire)|\bau besoin\b|\b[ée]ventuel")
+
+
+# fichiers de locators partagés importés comme « écrans » : dialogues d'erreur, popups communes ; jamais un écran de parcours
+PAS_UN_ECRAN = {"common", "commun", "communs", "shared", "global", "popups"}
+
+
+def _feature(fichier: str) -> str:
+    """Fonctionnalité d'un fichier du dépôt : tests/vol/vol.robot, resources/locators/vol/… → « vol »."""
+    parts = [x for x in str(fichier or "").replace("\\", "/").split("/") if x]
+    for racine in ("tests", "locators", "keywords", "steps", "pages", "variables"):
+        if racine in parts and parts.index(racine) + 1 < len(parts) - 1:
+            return parts[parts.index(racine) + 1].lower()
+    return ""
+
+
+def _ecrans_par_tests_du_depot() -> dict[str, dict]:
+    """Écran de la carte -> {clé Xray du test: [(identité du locator, fonctionnalité de son fichier)]} : écrans que le
+    CORPS des tests traverse (étapes Quand / Alors et ce qu'elles appellent). Ne comptent ni le préambule (« Étant donné » :
+    connexion, écran de départ), ni les keywords de garde (« … si affichée »), ni le socle commun appelé par la plupart des
+    tests : ils touchent des écrans sans que le parcours y passe."""
     from atelier.discovery import connaissance
-    from atelier.intelligence import couverture_avancee
 
     g = connaissance.construire()
-    out: dict[str, set] = {}
-    for e in couverture_avancee.calculer(g)["ecrans"]:
-        if e.get("tests_xray") and g.noeuds.get(e["id"]) and g.noeuds[e["id"]].source == "carte":
-            out[e["id"]] = set(e["tests_xray"])
+    N = g.noeuds
+
+    def sortants(i, t, corps=False):
+        return [x.vers for x in g.sortants(i) if x.type == t and x.vers in N and not (corps and x.proprietes.get("etape") == "preambule")]
+
+    tests = [i for i, n in N.items() if n.type == "test_robot"]
+    fermetures = {}
+    for tid in tests:
+        vus, pile = set(), sortants(tid, "appelle", corps=True)
+        while pile:
+            k = pile.pop()
+            if k in vus or N[k].type != "keyword" or CONDITIONNEL.search(N[k].libelle):
+                continue
+            vus.add(k)
+            pile += sortants(k, "appelle")
+        fermetures[tid] = vus
+    appels: dict[str, int] = {}
+    for vus in fermetures.values():
+        for k in vus:
+            appels[k] = appels.get(k, 0) + 1
+    socle = {k for k, nb in appels.items() if len(tests) >= 5 and nb / len(tests) >= 0.6}
+    out: dict[str, dict] = {}
+    for tid, vus in fermetures.items():
+        cles = N[tid].proprietes.get("cles_xray") or []
+        if not cles:
+            continue
+        for k in vus - socle:
+            for loc in sortants(k, "utilise"):
+                p = N[loc].proprietes
+                if not p.get("fichier"):  # locator de la carte : atteint par celui du dépôt qui lui correspond
+                    continue
+                ident = connaissance.identifiant_locator(p.get("valeur") or "") or loc
+                feat = _feature(p.get("fichier"))
+                for c in p.get("correspond_a") or []:
+                    for e in (x.de for x in g.entrants(c) if x.type == "contient"):
+                        if N.get(e) and N[e].type == "ecran" and N[e].source == "carte" and N[e].libelle.lower() not in PAS_UN_ECRAN:
+                            for cle in cles:
+                                out.setdefault(e, {}).setdefault(cle, set()).add((ident, feat))
     return out
+
+
+def _ecrans_du_parcours(cles: set, statiques: dict, features: set) -> set[str]:
+    """Écrans (nœuds) que les tests du parcours traversent. Un écran d'une AUTRE fonctionnalité n'est retenu que s'il
+    apporte un élément que les écrans du parcours n'ont pas : un widget partagé (calendrier, choix des passagers déclaré
+    pour la nuitée et réutilisé par le vol) ne fait pas entrer l'écran de la nuitée dans le parcours du vol."""
+    touches = {e: set().union(*[v for k, v in d.items() if k in cles]) for e, d in statiques.items() if cles & set(d)}
+    if not features:
+        return set(touches)
+    propres = {e for e, x in touches.items() if any(f in features for _, f in x)}
+    idents_propres = {i for e in propres for i, _ in touches[e]}
+    autres = {e for e, x in touches.items() if e not in propres and {i for i, _ in x} - idents_propres}
+    return propres | autres
+
+
+SOURCE_DEDUITE = "tests du parcours"
+
+
+def _retirer_deduits_perimes(q: dict, justifies: set) -> int:
+    """Écrans DÉDUITS du dépôt pour ce parcours (à valider, posés par l'atelier) que plus aucun test ne justifie : la
+    relation et l'écran du parcours sont retirés. Un écran observé, validé ou déclaré à la main n'est jamais touché."""
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.domain import declarations
+
+    rels = declarations.charger()["relations"]
+    n = 0
+    for eid in list(q.get("ecrans") or []):
+        if eid in justifies:
+            continue
+        try:
+            nid = pu._noeud_ecran(eid)
+        except KeyError:
+            continue
+        rid = f"{q['noeud']}|contient|{nid}"
+        r = rels.get(rid)
+        if not r or r.get("provenance") != "déduit" or r.get("statut") == "validé" or not str(r.get("source", "")).startswith(SOURCE_DEDUITE):
+            continue
+        declarations.supprimer_relation(rid, r.get("statut", "à valider"), auteur="ia")
+        q["ecrans"].remove(eid)
+        n += 1
+    return n
+
+
+def _features_des_tests(cles: set) -> set[str]:
+    """Fonctionnalités (dossiers tests/<f>/) des tests Robot qui portent ces clés."""
+    from atelier.execution import depot_robot
+
+    try:
+        return {_feature(t["fichier"]) for t in depot_robot.lire_depot()["tests"].values()
+                if set(t.get("cles_xray") or []) & cles} - {""}
+    except Exception:  # noqa: BLE001 — dépôt illisible : aucune préférence de fonctionnalité
+        return set()
+
+
+SOURCE_RUN = "run cartographié des tests du parcours"
+
+
+def _canoniques() -> dict:
+    """Identifiant d'écran (fusionnés compris) -> identifiant courant : un écran fusionné ne compte qu'une fois."""
+    from atelier.discovery import carte
+
+    out = {}
+    for e in carte.ecrans():
+        out[e["id"]] = e["id"]
+        for i in e.get("ids_fusionnes") or []:
+            out.setdefault(i, e["id"])
+    return out
+
+
+def _cles_des_parcours() -> dict:
+    """{parcours: clés de ses tests} (clé du scénario BDD et clé Xray quand elle diffère)."""
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.generation import bdd, conception
+
+    out = {}
+    scenarios = [(b["cle"], (bdd.charger(b["cle"]) or {}).get("parcours")) for b in bdd.lister()]
+    for p in pu.lister():
+        cles = set()
+        for cle, parcours in scenarios:
+            if parcours == p["id"]:
+                cles.add(cle)
+                try:
+                    cles.add(conception.cle_xray_du_scenario(cle) or cle)
+                except Exception:  # noqa: BLE001 — scénario sans test Xray : sa clé suffit
+                    pass
+        out[p["id"]] = cles
+    return out
+
+
+def _ecrans_du_corps(cles: set, canon: dict, depart: str = "") -> tuple[set, set]:
+    """(écrans vus dans le CORPS des tests, tests dont la trace fait foi). Le corps exclut la mise en situation
+    (connexion) et la clôture (déconnexion). Seule la trace la plus récente compte, et seulement si ses phases viennent
+    de la structure du test : une trace plus ancienne confondait corps et clôture, elle ne prouve rien.
+    depart : écran de départ choisi pour le parcours ; ce que le test traverse AVANT d'y arriver ne compte pas."""
+    from atelier.discovery import carte
+
+    c = lambda i: canon.get(i, i)  # noqa: E731
+    vus, fiables = set(), set()
+    for cle, liste in carte.traces().items():
+        if cle not in cles or not liste or liste[0].get("phases") != "structure":
+            continue
+        fiables.add(cle)
+        corps = [e for e in liste[0].get("etapes") or [] if e.get("phase") == "corps"]
+        if depart:
+            debut = next((k for k, e in enumerate(corps) if depart in (c(e.get("ecran") or ""), c(e.get("de") or ""))), None)
+            if debut is not None:
+                premier = corps[debut]
+                corps = corps[debut:]
+                if c(premier.get("ecran") or "") == depart and c(premier.get("de") or "") != depart:
+                    corps = [{**premier, "de": ""}] + corps[1:]  # on ARRIVE au départ : l'écran d'avant n'en fait pas partie
+        if corps and corps[0].get("type") == "passage" and corps[0].get("de"):
+            vus.add(c(corps[0]["de"]))  # l'écran d'où part la première action du corps
+        vus |= {c(e["ecran"]) for e in corps if e.get("ecran")}
+    return vus, fiables
+
+
+def _ecrans_communs(ecrans: list[dict], cles_par_parcours: dict) -> set:
+    """Écrans que traversent les tests d'au moins la moitié des parcours (trois au moins) : connexion, choix du profil,
+    tableau de bord, déconnexion. Ce sont des écrans de service, pas des étapes d'un parcours en particulier."""
+    avec = {pid: c for pid, c in cles_par_parcours.items() if c and any(c & set(e.get("utilise_par") or []) for e in ecrans)}
+    seuil = max(3, -(-len(avec) // 2))
+    return {e["id"] for e in ecrans if sum(1 for c in avec.values() if c & set(e.get("utilise_par") or [])) >= seuil}
+
+
+def _du_sujet(e: dict, nom_parcours: str) -> bool:
+    """L'écran porte le nom du parcours (« login » pour le parcours Login) : commun aux autres, mais sujet de celui-ci."""
+    mots = lambda t: {m[:5] for m in re.findall(r"[a-zà-ÿ]{4,}", str(t or "").lower().replace("_", " "))}  # noqa: E731
+    return bool(mots(nom_parcours) & mots(" ".join(str(e.get(k) or "") for k in ("nom", "titre", "module"))))
+
+
+def _traverses_du_parcours(nom: str, cles: set, ecrans: list[dict], communs: set, canon: dict, depart: str = "") -> tuple[list[str], str]:
+    """(écrans du parcours d'après ses runs, règle appliquée). Test par test : si sa trace distingue les phases, seuls
+    les écrans de son corps comptent ; sinon ses écrans comptent, sauf les écrans de service communs à la plupart des
+    parcours. Un parcours qui EST la connexion (suite technique) garde ses écrans communs : ils sont son sujet."""
+    corps, fiables = _ecrans_du_corps(cles, canon, canon.get(depart, depart) if depart else "")
+    sujet_technique = bool(TECHNIQUE.match(re.sub(r"\s+", "_", (nom or "").strip().lower())))
+    gardes, joues = [], set()
+    for e in ecrans:
+        par = cles & set(e.get("utilise_par") or [])
+        if not par:
+            continue
+        joues |= par
+        if e["id"] in corps or (par - fiables and (sujet_technique or e["id"] not in communs or _du_sujet(e, nom))):
+            gardes.append(e["id"])
+    # « corps » : tous les tests du parcours qui ont été joués ont une trace qui fait foi (un test jamais joué ne compte pas)
+    return gardes, "corps" if fiables and not (joues - fiables) else "communs" if not fiables else "mixte"
+
+
+def assainir_parcours(appliquer: bool = False, seulement_prouves: bool = False) -> dict:
+    """Écrans rattachés à tort à un parcours par un run cartographié : doublons (deux identifiants d'un même écran
+    fusionné), écrans de la mise en situation ou de la clôture, écrans de service communs à la plupart des parcours.
+    Sans « appliquer » : la liste seulement. Jamais touché : un écran ajouté ou validé à la main, un écran venu d'une
+    Discovery, le point de départ choisi. Un écran écarté ici n'est pas « rejeté » : un run dont le corps y passe le
+    rattachera de nouveau."""
+    from atelier.discovery import carte, connaissance, parcours_utilisateur as pu
+    from atelier.domain import declarations
+
+    ecrans = sorted(carte.ecrans(), key=lambda e: e.get("cree") or "")
+    par_id = {e["id"]: e for e in ecrans}
+    canon, cles_pp = _canoniques(), _cles_des_parcours()
+    communs = _ecrans_communs(ecrans, cles_pp)
+    nom_de = lambda i: (par_id.get(i) or {}).get("nom") or i  # noqa: E731
+    bilan = {}
+    for p in pu.lister():
+        with pu._verrou:
+            q = pu._lire(p["id"])
+            actuels = list(q.get("ecrans") or [])
+            gardes, doublons, retires, vus = [], [], [], set()
+            justes, regle = _traverses_du_parcours(q.get("nom") or p["id"], cles_pp.get(p["id"]) or set(), ecrans, communs, canon,
+                                                   q.get("point_depart_ecran") or "")
+            if seulement_prouves and regle != "corps":  # après un run : seuls les parcours dont TOUS les tests font foi
+                continue
+            relations = declarations.charger()["relations"]
+            depart = canon.get(q.get("point_depart_ecran") or "", "")
+            for eid in actuels:
+                c = canon.get(eid, eid)
+                if c in vus:
+                    doublons.append(eid)
+                    continue
+                vus.add(c)
+                try:
+                    rid = pu._relation_ecran(q, c)
+                except KeyError:
+                    gardes.append(eid)
+                    continue
+                r = relations.get(rid) or {}
+                du_run = str(r.get("source", "")).startswith(SOURCE_RUN)
+                if du_run and cles_pp.get(p["id"]) and c not in justes and c != depart:
+                    retires.append((eid, rid, "écran de service commun aux parcours" if c in communs else "hors du corps des tests"))
+                else:
+                    gardes.append(eid)
+            if not gardes and retires:  # jamais un parcours vidé : on ne retire rien, on le signale
+                bilan[p["id"]] = {"nom": q.get("nom"), "regle": regle, "garde": [nom_de(canon.get(e, e)) for e in actuels], "retire": [], "doublons": [],
+                                  "alerte": "tous ses écrans viennent de la mise en situation : à dérouler ou à cadrer"}
+                continue
+            if not doublons and not retires:
+                continue
+            bilan[p["id"]] = {"nom": q.get("nom"), "regle": regle, "garde": [nom_de(canon.get(e, e)) for e in gardes],
+                              "retire": [{"ecran": nom_de(canon.get(e, e)), "motif": m} for e, _, m in retires],
+                              "doublons": [nom_de(canon.get(e, e)) for e in doublons]}
+            if appliquer:
+                hors = q.setdefault("ecrans_hors_perimetre", {})
+                for eid, rid, motif in retires:
+                    if rid in relations:
+                        declarations.supprimer_relation(rid, relations[rid].get("statut", "validé"))
+                    # rien n'est effacé : l'écran reste dans la carte, et le parcours garde la trace qu'il l'a écarté et pourquoi
+                    hors[canon.get(eid, eid)] = {"motif": motif, "date": pu._maintenant()}
+                q["ecrans"] = gardes
+                pu._journal(q, "écrans assainis", detail=f"{len(retires)} écran(s) hors parcours retiré(s), {len(doublons)} doublon(s)")
+                q["modifie"] = pu._maintenant()
+                pu._ecrire(q)
+    if appliquer and bilan:
+        connaissance.vider_cache()
+    return {"applique": bool(appliquer), "parcours": bilan,
+            "ecrans_de_service": sorted(nom_de(i) for i in communs)}
 
 
 def ecrans_des_parcours(depuis_depot: bool = True) -> dict:
     """À chaque parcours, les écrans que ses tests traversent, dans l'ordre où la carte les a découverts :
-    - run cartographié (la carte retient les tests Xray qui passent par chaque écran) : fait observé, lien validé ;
+    - run cartographié : les écrans vus dans le CORPS de ses tests (ni la mise en situation, ni la clôture) ; quand la
+      trace ne distingue pas le corps, les écrans de service communs à la plupart des parcours sont écartés ; fait
+      observé, lien validé ;
     - depuis_depot : écrans dont les locators sont utilisés par les keywords de ses tests Robot (dépôt relié à la carte)
       : lien déduit, proposé « à valider ». Les écrans de passage (chargement, erreur) ne sont jamais déduits.
     Un lien retiré ou rejeté n'est jamais repris."""
@@ -276,22 +545,38 @@ def ecrans_des_parcours(depuis_depot: bool = True) -> dict:
     ecrans = sorted(carte.ecrans(), key=lambda e: e.get("cree") or "")
     statiques = _ecrans_par_tests_du_depot() if depuis_depot else {}
     bilan, deduits_total = {}, 0
+    canon, cles_pp = _canoniques(), _cles_des_parcours()
+    communs = _ecrans_communs(ecrans, cles_pp)
     for p in pu.lister():
         cles = {b["cle"] for b in bdd.lister() if (bdd.charger(b["cle"]) or {}).get("parcours") == p["id"]}
         if not cles:
             continue
+        retenus = _ecrans_du_parcours(cles, statiques, _features_des_tests(cles)) if statiques else set()
         # clés que la carte retient par écran : la clé Xray du test (scénarios repris du dépôt : clé BDD = clé Xray)
-        traverses = [e["id"] for e in ecrans if cles & set(e.get("utilise_par") or [])]
-        deduits = [e["id"] for e in ecrans if e["id"] not in traverses and not pu.ecran_transitoire(e)
-                   and cles & statiques.get(f"ecran:{e.get('nom') or e['id']}", set())]
-        if not traverses and not deduits:
-            continue
+        traverses, regle = _traverses_du_parcours(p.get("nom") or p["id"], cles | (cles_pp.get(p["id"]) or set()), ecrans, communs, canon,
+                                                  pu._lire(p["id"]).get("point_depart_ecran") or "")
+        # un parcours dont tous les tests ont une trace qui fait foi est connu par ses écrans TRAVERSÉS : plus rien n'est
+        # déduit des locators du dépôt (une page de locators couvre plusieurs écrans, ce n'est pas un écran)
+        deduits = [] if regle == "corps" else [
+            e["id"] for e in ecrans if e["id"] not in traverses and not pu.ecran_transitoire(e)
+            and f"ecran:{e.get('nom') or e['id']}" in retenus]
         with pu._verrou:
             q = pu._lire(p["id"])
+            retires = _retirer_deduits_perimes(q, set(traverses) | set(deduits)) if depuis_depot or regle == "corps" else 0
+            if not traverses and not deduits:
+                if retires:
+                    pu._ecrire(q)
+                continue
             ajoutes = proposes = 0
+            deja = {canon.get(x, x) for x in q["ecrans"]}  # un écran fusionné depuis n'est pas rattaché une seconde fois
             for eid, observe in [(e, True) for e in traverses] + [(e, False) for e in deduits]:
-                if eid in q.get("ecrans_retires", []) or eid in q["ecrans"]:
+                if eid in q.get("ecrans_retires", []) or eid in deja:
                     continue
+                if eid in (q.get("ecrans_hors_perimetre") or {}):
+                    if not observe:
+                        continue  # écarté du parcours : une simple déduction du dépôt ne le ramène pas
+                    q["ecrans_hors_perimetre"].pop(eid, None)  # le corps d'un test y passe désormais : il revient
+                deja.add(eid)
                 try:
                     nid = pu._noeud_ecran(eid)
                 except KeyError:
@@ -309,15 +594,20 @@ def ecrans_des_parcours(depuis_depot: bool = True) -> dict:
                                                       source=f"tests du parcours « {q['nom']} » : leurs keywords utilisent les locators de l'écran")
                 ajoutes += observe
                 proposes += not observe
-            if ajoutes or proposes:
+            if ajoutes or proposes or retires:
                 pu._journal(q, "écrans des tests du parcours",
-                            detail=f"{ajoutes} écran(s) traversé(s) au run cartographié, {proposes} déduit(s) du dépôt (à valider)")
+                            detail=f"{ajoutes} écran(s) traversé(s) au run cartographié, {proposes} déduit(s) du dépôt (à valider)"
+                                   + (f", {retires} déduction(s) périmée(s) retirée(s)" if retires else ""))
                 q["modifie"] = pu._maintenant()
                 pu._ecrire(q)
         bilan[p["id"]] = ajoutes + proposes
         deduits_total += proposes
     connaissance.vider_cache()
-    return {"parcours": bilan, "deduits_du_depot": deduits_total}
+    # ce que le corps des tests ne prouve plus sort du parcours (écrans de la mise en situation ou d'avant le départ,
+    # rattachés par un run plus ancien) — seulement pour les parcours dont tous les tests ont une trace qui fait foi
+    assainis = assainir_parcours(appliquer=True, seulement_prouves=True)["parcours"]
+    return {"parcours": bilan, "deduits_du_depot": deduits_total,
+            "assainis": {pid: len(b["retire"]) + len(b["doublons"]) for pid, b in assainis.items()}}
 
 
 def importer_locators() -> dict:

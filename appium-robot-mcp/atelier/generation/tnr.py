@@ -314,6 +314,12 @@ def finaliser_execution(cle: str, transitions: list[str] | None = None, joindre:
             continue
         try:
             faits.append(f"statut : {j.transition(cle, t)}")
+            try:  # changement de statut fait par l'atelier : historisé pour les durées des campagnes (dashboard)
+                from atelier.intelligence import performance_campagnes
+
+                performance_campagnes.noter_qaflow(performance_campagnes.EXECUTION, cle, t, "atelier (campagne TNR)")
+            except Exception:  # noqa: BLE001 — l'historisation ne bloque jamais la finalisation
+                pass
         except Exception as e:  # noqa: BLE001
             erreurs.append(f"transition « {t} » : {str(e)[:200]}")
     if joindre:  # log total d'un run (archive des résultats) joint au ticket, chemin dans le projet de tests

@@ -193,7 +193,7 @@ def _retirer_demandes(t: dict):
     from atelier.integrations import boite_cursor
 
     for d in boite_cursor.etat(200)["demandes"]:
-        if d.get("travail") == t["id"] and d.get("statut") == "en attente":
+        if d.get("travail") == t["id"] and d.get("statut") in ("en attente", "prise"):  # en cours : processus de l'agent coupé
             try:
                 boite_cursor.annuler(d["id"])
             except (KeyError, ValueError):

@@ -20,7 +20,7 @@ from pathlib import Path
 from atelier.domain import projet
 from atelier.integrations.xray import KEY_RE
 
-EXCLUS = {"results", ".mcp_snapshots", "app_map", ".venv", "node_modules", ".git", "connaissance", "patrimoine"}
+EXCLUS = {"results", ".mcp_snapshots", "app_map", ".venv", "node_modules", ".git", "connaissance", "patrimoine", "corbeille"}  # corbeille : ce qui a été supprimé ne compte plus
 PLATEFORMES = {"ANDROID": "android", "IOS": "ios", "WEB": "web"}
 REF_CLE = re.compile(r"LOC_([A-Z0-9_]+?)_(ANDROID|IOS|WEB|\$\{PLATFORM\})(?:_SECOURS)?\}?(?:\.|\[)\s*([A-Za-z_]\w*)")
 REF_ECRAN = re.compile(r"LOC_([A-Z0-9_]+?)_(ANDROID|IOS|WEB|\$\{PLATFORM\})")
@@ -91,8 +91,10 @@ def _lire_depot_memoire(racine: Path | None = None) -> dict:
     import copy
 
     racine = (racine or projet.racine_code()).resolve()  # dépôt de code de l'application active, sinon le projet
+    # chatbot/campagnes : suites GÉNÉRÉES par le module Chatbot pour un run (une par campagne), pas des tests du dépôt à
+    # maintenir — elles n'entrent ni dans « Tests automatisés », ni dans les revues, ni dans le Knowledge Graph
     fichiers = sorted(p for ext in ("*.robot", "*.resource") for p in racine.rglob(ext)
-                      if not (set(p.relative_to(racine).parts) & EXCLUS))
+                      if not (set(p.relative_to(racine).parts) & EXCLUS) and p.relative_to(racine).parts[:2] != ("chatbot", "campagnes"))
     sig = []
     for f in fichiers:
         try:

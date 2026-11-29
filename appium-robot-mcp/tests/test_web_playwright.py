@@ -123,3 +123,121 @@ def test_texte_en_double_locator_borne_et_unique(session_web, site):
         assert session_web.check_locator(loc)["nb_trouves"] == 1
     aide = next(e for e in session_web.get_screen_elements()["elements"] if e.get("libelle") == "Aide")
     assert 'text="Aide"' in aide["locators"]  # texte unique : inchangé
+
+
+def test_gestes_de_l_automaticien_dans_le_navigateur_releves_par_la_session(session_web, site):
+    """L'automaticien navigue lui-même dans la fenêtre du navigateur (pas par le miroir) : ses clics et ses saisies
+    remontent dans la session — action au fil de la session, écran observé, transition, saisie devenue donnée. Un geste
+    piloté par l'atelier n'est pas compté deux fois ; aucune saisie n'est écartée (données de test), et la valeur d'un
+    mot de passe ne figure ni dans la session ni au fil des actions."""
+    from atelier.discovery import carte, ecoute_web, session, sessions_discovery
+    from atelier.domain import projet as projet_
+
+    carte.creer_app("Démo écoute", ["web"], web={"url": site})
+    s = sessions_discovery.creer({"plateforme": "web", "device": "navigateur", "pilote": "moi"})
+    sessions_discovery.demarrer(s["id"])
+    w = session.webb()
+    ecoute_web._etat.update(dernier="", url="")
+    assert ecoute_web.un_tour()["ecran"]                                                   # premier relevé : l'écran de départ est connu
+    depart = ecoute_web._etat["dernier"]
+
+    def geste(fn):  # un vrai geste d'utilisateur : souris et clavier, sans passer par les actions pilotées de l'atelier
+        w._run(fn)
+
+    # 1. une saisie dans un champ ordinaire, puis une saisie dans un champ de mot de passe
+    geste(lambda: (w.page.locator("#montant").click(), w.page.keyboard.type("125"), w.page.keyboard.press("Tab")))
+    geste(lambda: w.page.evaluate("""() => { const i = document.createElement('input'); i.type = 'password'; i.id = 'motDePasse'; i.setAttribute('aria-label', 'Mot de passe'); document.body.appendChild(i); }"""))
+    geste(lambda: (w.page.locator("#motDePasse").click(), w.page.keyboard.type("TopSecret-9"), w.page.keyboard.press("Tab")))
+    b = ecoute_web.un_tour()
+    assert b["saisies"] == 2 and b["transition"] is None
+    saisies = sessions_discovery._lire(s["id"])["saisies"]
+    assert [x["source"] for x in saisies] == ["navigateur", "navigateur"] and saisies[1]["variable"]   # les deux sont gardées
+    assert "TopSecret-9" not in (Path(sessions_discovery._d()) / f"{s['id']}.json").read_text("utf-8")      # jamais écrit
+    assert "TopSecret-9" not in "".join(f.read_text("utf-8", errors="replace") for f in (Path(projet_.PROJECT_DIR) / "discovery").rglob("*") if f.is_file())
+    # 2. un clic qui change de page : action au fil de la session et transition dans la carte
+    geste(lambda: w.page.locator("[data-testid=lien-comptes]").click())
+    geste(lambda: w.page.wait_for_load_state("domcontentloaded"))
+    b = ecoute_web.un_tour()
+    assert b["actions"] == 1 and b["transition"] and b["transition"][0] == depart and b["transition"][1] != depart
+    t = [x for x in carte.transitions() if x["de"] == depart and x["vers"] == b["transition"][1]]
+    assert len(t) == 1 and t[0]["action"]["locator"] == "data-testid=lien-comptes"
+    fil = [e for e in sessions_discovery.timeline(s["id"]) if e["type"] == "action"]
+    assert any("data-testid=lien-comptes" in e["detail"] for e in fil) and any("type_text" in e["detail"] for e in fil)
+    # 2 bis. Alt + clic : une vérification, sans naviguer
+    session_web.open_url(f"{site}/accueil.html")
+    ecoute_web.un_tour()
+    ici = ecoute_web._etat["dernier"]
+    geste(lambda: w.page.locator("#lienAide").click(modifiers=["Alt"]))
+    b = ecoute_web.un_tour()
+    assert b.get("verifications") == 1 and b["transition"] is None and ecoute_web._etat["dernier"] == ici      # la page n'a pas changé
+    assert [x["locator"] for x in sessions_discovery._lire(s["id"]).get("assertions", [])] == ["id=lienAide"]
+    # 3. un geste piloté par l'atelier (miroir, agent) n'est pas relevé une seconde fois
+    session_web.open_url(f"{site}/accueil.html")
+    ecoute_web.un_tour()
+    avant = len([e for e in sessions_discovery.timeline(s["id"]) if e["type"] == "action"])
+    session_web.tap("id=lienAide")
+    assert w.ecoute() == []                                                                 # la page a oublié ce clic
+    apres = len([e for e in sessions_discovery.timeline(s["id"]) if e["type"] == "action"])
+    assert apres == avant + 1                                                               # une seule action : celle du pilote
+    # 4. quand l'IA navigue, l'écoute se tait
+    sessions_discovery.arreter(s["id"])
+    assert ecoute_web.un_tour() == {}
+
+
+def test_le_clic_explique_le_changement_d_ecran_meme_releve_un_tour_plus_tard(projet, monkeypatch):
+    """Page lente : le clic est relevé à un tour, l'écran ne change qu'au suivant. La transition porte quand même ce clic
+    (« je touche Add to Bag »), jamais une « navigation » anonyme ; un changement d'écran sans aucun clic connu reste
+    une navigation ; les transitions déjà enregistrées ainsi retrouvent leur clic d'après le fil des sessions."""
+    from atelier.discovery import carte, ecoute_web, observation, sessions_discovery
+
+    carte.creer_app("Boutique", ["web"], web={"url": "https://boutique.exemple"}, type_="web")
+    courant = {"id": "e_produit"}
+    monkeypatch.setattr(observation, "observer", lambda *a, **k: dict(courant))
+    monkeypatch.setattr(observation, "attendre_stable", lambda *a, **k: [])
+    ecoute_web._etat.update(dernier="e_produit", url="https://boutique.exemple/produit", clic=None, transition=None)
+    clic = {"type": "tap", "locators": ['role=button[name="Add to Bag" i]'], "libelle": "Add to Bag"}
+    b = ecoute_web.traiter([clic], "https://boutique.exemple/produit")
+    assert b["actions"] == 1 and b["transition"] is None and ecoute_web._etat["clic"][0] == clic["locators"][0]     # clic gardé en attente
+    courant["id"] = "e_panier"
+    b = ecoute_web.traiter([], "https://boutique.exemple/panier")                                                # le tour suivant : la page a changé
+    assert b["transition"] == ["e_produit", "e_panier"] and ecoute_web._etat["clic"] is None
+    t = carte.transitions()[0]
+    assert t["action"]["type"] == "tap" and t["action"]["locator"] == clic["locators"][0]
+    # page de passage : le clic mène à un écran vu en cours de chargement, puis l'écran définitif arrive sans clic
+    courant["id"] = "e_chargement"
+    autre = {"type": "tap", "locators": ['role=button[name="Checkout" i]'], "libelle": "Checkout"}
+    ecoute_web.traiter([autre], "https://boutique.exemple/commande")
+    courant["id"] = "e_commande"
+    b = ecoute_web.traiter([], "https://boutique.exemple/commande#etape")
+    assert b["passage"] == "e_chargement" and b["transition"] == ["e_panier", "e_commande"]
+    assert [(x["de"], x["vers"], x["action"]["type"]) for x in carte.transitions()] == [("e_produit", "e_panier", "tap"), ("e_panier", "e_commande", "tap")]
+    carte.maj_transition(carte.transitions()[1]["id"], supprimer=True)
+    ecoute_web._etat.update(dernier="e_panier", transition=None)
+    courant["id"] = "e_accueil"
+    ecoute_web.traiter([], "https://boutique.exemple/")                                                          # adresse tapée : aucun clic connu
+    assert [x["action"]["type"] for x in carte.transitions()] == ["tap", "navigation"]
+    # réparation : le fil d'une session dit quel clic a précédé une transition restée « navigation »
+    d = sessions_discovery._d()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "DS-20260101-000000.jsonl").write_text(
+        '{"type": "action", "detail": "tap {\\"locator\\": \\"id=logo\\"}"}\n{"type": "transition", "de": "e_panier", "vers": "e_accueil"}\n', "utf-8")
+    r = ecoute_web.reparer_transitions()
+    assert [x["locator"] for x in r["reparees"]] == ["id=logo"] and r["restent"] == 0
+    assert [x["action"]["type"] for x in carte.transitions()] == ["tap", "tap"]
+
+
+def test_page_qui_change_apres_le_clic_garde_la_transition(session_web, site):
+    """Paiement chargé dans la même page 3 s après le clic (site marchand) : relu juste après le clic, l'écran est encore
+    le panier ; la lecture suivante trouve le paiement et la transition porte bien le clic sur « Continuer »."""
+    import time
+
+    s = session_web
+    s.map_create_app("Boutique démo", ["web"], url=f"{site}/panier_spa.html")
+    s.open_url(f"{site}/panier_spa.html")
+    panier = s.where_am_i()
+    s.tap("id=continuer")
+    time.sleep(3.5)
+    paiement = s.where_am_i()
+    assert paiement["id"] != panier["id"]
+    sorties = s.screen_info(panier["id"])["sorties"]
+    assert [x["vers"] for x in sorties] == [paiement["id"]]

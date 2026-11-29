@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,120 @@ def enregistrer(run_id: str, params: dict, bilan: dict | None, debut: str, fin: 
                                              ensure_ascii=False, indent=1, default=str), "utf-8")
 
 
+def cloturer_interrompus() -> list[str]:
+    """Au démarrage de l'atelier : un run resté « en cours » (sans fin) dont aucun processus Robot ne tourne plus a été
+    interrompu par l'arrêt de l'atelier. Il est clos « arrêté », avec la raison, au lieu de rester « en cours » pour
+    toujours dans la liste des exécutions. Un run encore vivant (lancé avant le redémarrage) n'est pas touché."""
+    from atelier.execution import robot
+
+    restes = [r for r in lister(200) if r["statut"] == "en cours"]
+    if not restes:
+        return []
+    vivants = {o["run"] for o in robot.runs_orphelins()}
+    clos = []
+    for r in restes:
+        if r["id"] in vivants:
+            continue
+        if _clore_depuis_output(r["id"]):
+            clos.append(r["id"])
+    return clos
+
+
+ERREUR_INTERROMPU = "Interrompu : l'atelier a été arrêté pendant le run."
+
+
+def _clore_depuis_output(run_id: str) -> bool:
+    """Run sans processus : son résultat réel si Robot a écrit un output.xml complet (il a fini pendant que l'atelier
+    était arrêté), sinon « arrêté » avec la raison."""
+    from atelier.execution import robot
+
+    try:  # données du run résolues en clair (secrets compris) : le processus qui devait les effacer n'existe plus
+        (dossier(run_id) / ".jdd_resolu.yaml").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    try:
+        d = json.loads((dossier(run_id) / "bilan.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    b = {k: v for k, v in (d.get("bilan") or {}).items() if k not in ("arrete", "erreur")}
+    out = dossier(run_id) / "output.xml"
+    try:
+        b["resultat"] = robot.parse_robot_output(str(out))
+        b["suivi_apres_redemarrage"] = True
+    except Exception:  # noqa: BLE001 — absent ou tronqué : le run a bien été coupé
+        b.update(arrete=True, erreur=ERREUR_INTERROMPU)
+    enregistrer(run_id, d.get("params") or {}, b, d.get("debut") or "", datetime.now().isoformat(timespec="seconds"))
+    return True
+
+
+def suivre_orphelins(pause_s: float = 30.0, stop=None) -> list[str]:
+    """Au démarrage : un run Robot lancé par une instance précédente de l'atelier et qui TOURNE ENCORE est rouvert « en
+    cours » (s'il avait été clos à tort), puis suivi en arrière-plan : à la fin du processus, son résultat réel est lu
+    dans output.xml. Rend les runs suivis."""
+    import threading
+
+    from atelier.execution import robot
+
+    vivants = sorted({o["run"] for o in robot.runs_orphelins() if o.get("run")})
+    for rid in vivants:
+        try:
+            d = json.loads((dossier(rid) / "bilan.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        b = d.get("bilan") or {}
+        if d.get("fin") and b.get("erreur") == ERREUR_INTERROMPU:  # clos à tort pendant qu'il tournait : rouvert
+            enregistrer(rid, d.get("params") or {}, {k: v for k, v in b.items() if k not in ("arrete", "erreur")},
+                        d.get("debut") or "", None)
+
+    def veiller():
+        restants = set(vivants)
+        while restants and not (stop and stop.is_set()):
+            (stop.wait if stop else time.sleep)(pause_s)
+            encore = {o["run"] for o in robot.runs_orphelins()}
+            for rid in sorted(restants - encore):
+                _clore_depuis_output(rid)
+                restants.discard(rid)
+
+    if vivants:
+        threading.Thread(target=veiller, daemon=True, name="suivi-runs-orphelins").start()
+    return vivants
+
+
+def libelle(params: dict) -> str:
+    """Nom lisible d'un run : la campagne, sinon les tests précis lancés, sinon la ou les suites (« tests/virement/virement.robot »
+    → « Virement ») ; le dossier racine seul (« tests ») devient « Tous les tests »."""
+    if params.get("campagne_nom") or params.get("campagne"):
+        return str(params.get("campagne_nom") or params["campagne"])
+    tests = [str(t).rsplit("::", 1)[-1].strip() for t in params.get("tests") or [] if t]  # « tests/x.robot::Nom » → « Nom »
+    if tests:
+        return tests[0] + (f" + {len(tests) - 1} autre(s)" if len(tests) > 1 else "")
+    cibles = params.get("target") or ""
+    cb = campagne_chatbot(cibles)
+    if cb:  # run d'une campagne du module Chatbot : sa suite s'appelle toujours « suite.robot », son nom est celui de la campagne
+        return f"Chatbot · {cb['nom']}"
+    cibles = [c for c in (cibles if isinstance(cibles, list) else str(cibles).replace(",", " ").split()) if c]
+    if not cibles or all(c.strip("/\\. ") in ("tests", "") for c in cibles):
+        return "Tous les tests"
+    noms = [Path(c.rstrip("/\\")).stem.replace("_", " ").replace("-", " ").strip().capitalize() for c in cibles]
+    return ", ".join(noms[:2]) + (f" + {len(noms) - 2} autre(s)" if len(noms) > 2 else "")
+
+
+_CHATBOT = re.compile(r"^chatbot/campagnes/(CBC-[\w-]+)/suite\.robot$")
+
+
+def campagne_chatbot(cible) -> dict | None:
+    """{id, nom} de la campagne Chatbot dont cette cible est la suite, sinon None (lecture du fichier de la campagne)."""
+    m = _CHATBOT.match(str(cible or "").replace("\\", "/")) if isinstance(cible, str) else None
+    if not m:
+        return None
+    try:
+        nom = json.loads((projet.PROJECT_DIR / "chatbot" / "campagnes" / m.group(1) / "campagne.json").read_text("utf-8")).get("nom") or m.group(1)
+    except (OSError, ValueError):
+        nom = m.group(1)  # campagne supprimée depuis : son identifiant reste lisible
+    return {"id": m.group(1), "nom": str(nom)}
+
+
 def lister(limite: int = 50) -> list[dict]:
     base = projet.PROJECT_DIR / RACINE
     out = []
@@ -45,14 +160,15 @@ def lister(limite: int = 50) -> list[dict]:
         statut = "en cours" if not d.get("fin") else "arrêté" if b.get("arrete") else "bloqué données" \
             if b.get("statut") == "bloqué données" else "erreur" if b.get("statut") == "erreur" or "resultat" not in b \
             else "échec" if r.get("echecs") else "réussi"
-        out.append({"id": d["id"], "suite": (d.get("params") or {}).get("target"), "debut": d.get("debut"),
+        out.append({"id": d["id"], "suite": (d.get("params") or {}).get("target"), "libelle": libelle(d.get("params") or {}),
+                    "debut": d.get("debut"),
                     "fin": d.get("fin"), "statut": statut, "passes": r.get("passes"), "echecs": r.get("echecs"),
                     "plateforme": ((d.get("params") or {}).get("variables") or {}).get("PLATFORM", ""),
                     "xray": (b.get("xray") or {}).get("execution"), "xray_plan": (b.get("xray") or {}).get("plan"), "dry_run": bool((d.get("params") or {}).get("dry_run")),
                     "campagne": (d.get("params") or {}).get("campagne", ""), "priorite": (d.get("params") or {}).get("priorite", ""),
                     "contexte": (d.get("params") or {}).get("contexte") or {},
                     "tests": list((d.get("params") or {}).get("tests") or []),  # tests précis (Tests automatisés › Vérifier)
-                    "erreur": str(b.get("erreur") or b.get("conseil") or "")[:300],  # run qui n'a pas pu se lancer
+                    "erreur": str(b.get("erreur") or "; ".join(str(x) for x in b.get("erreurs") or []) or b.get("conseil") or "")[:300],
                     "tentatives": len(b.get("tentatives") or []) or (1 if "resultat" in b else 0), "instables": b.get("instables") or []})
     return out
 

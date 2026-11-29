@@ -407,5 +407,64 @@ Nouvelle interface à côté de l'actuelle (/qaflow, même session, même API) ;
 - [x] Plusieurs dépôts par application, un par technologie (fiche : depots [{technologies, dossier, gitlab_url, gitlab_projet,
       branche}]) : projet.pour_technologie / racine_code(technologie) ; commit et merge request vers le GitLab du dépôt
 - [ ] Essai sur Mac : compilation (build-for-testing) et run XCUITest réels, merge request vers le dépôt iOS
-- [ ] Q5. Menu latéral refait dans QAFlow
-- [ ] Q6. Bascule (décision de l'utilisateur)
+- [x] Q5. Menus refaits dans QAFlow (2026-11-26) : Tests (automatisés : vérifier, valider, maintenance, écarter ; manuels :
+      patrimoine Xray), Plans de test (lots TNR, plan Xray, lancement TNR et contrôle), Résultats et anomalies, Rapports
+      (couverture, exécutions), lancement d'une exécution depuis le centre ; scénario BDD + JDD en fenêtre partout ; aucun
+      lien vers /plateforme (test_qaflow_autonome_sans_renvoi_vers_l_ancienne_interface)
+- [x] Une seule action proposée, celle qui fait avancer l'objet : parcours (session → écrans → BDD → automatiser → échecs),
+      test non automatisé (Automatiser), test en échec (Rejouer / Maintenir), nœud du graphe (couvrir → BDD → automatiser)
+- [x] Écrans Parcours : validation des écrans un par un ou en lot, aperçu de chaque écran, nombre de tests et d'automatisés,
+      clés Xray ouvertes dans Jira, jeux de données Robot du dépôt (&{JEU}) proposés sans valeur sensible
+- [x] Centre d'activité IA : arrêter une demande ou un travail (processus de l'agent coupé), demandes interrompues par un
+      arrêt de l'atelier dites interrompues au redémarrage ; état de l'agent (Claude Code / Cursor) dans l'en-tête
+- [x] Liaison agent prête au lancement : entrée MCP (Claude Code .mcp.json du projet, Cursor ~/.cursor/mcp.json) et règles
+      posées sans clic au démarrage et au changement de projet (agents_ia.preparer_au_lancement) ; approbation du serveur
+      MCP dans Claude Code : à faire une fois par l'utilisateur
+- [x] Performances : fiche parcours 44 s → 1,6 s, accueil sans graphe, graphe préchauffé au lancement, index des relations
+      incrémental, couverture 6,6 s → 2,2 s
+- [x] Module Chatbot, MVP (2026-11-27, docs/CHATBOT.md, atelier/chatbot/) : référentiel d'inputs conversationnels (une
+      table), campagne (cas, suite Robot générée), run Appium par la file d'exécution, qualification PASS / FAIL / BLOCKED /
+      NEEDS_REVIEW (Python pour le déterministe, Promptfoo pour le conversationnel), export CSV ; écran QAFlow › Chatbot.
+      Isolé : ni Xray ni Jira. À faire : essai avec un Promptfoo réel (variantes, critères en langage naturel), multi-tours.
+- [x] Discovery prête pour l'automatisation (2026-11-26, docs/PARCOURS_UTILISATEUR.md) : compagnon de session (boutons
+      jamais touchés, vérifications d'un clic, écrans restants, questions de l'agent) ; fin de Discovery à l'arrêt
+      (graphe → MBT → BDD → Automatiser dans la technologie de l'application) ; IA en parallèle sur un 2e appareil
+      (une session par appareil, serveur Appium parallèle, miroir par session). Essai réel sur deux téléphones à faire.
+- [x] Lancement d'une release et de la campagne TNR confirmé (2026-11-26, lancement.preparer_campagne,
+      builds.preparation_campagne) : avant « Lancer », la liste exacte des tests par catégorie, manuels laissés à Xray,
+      cible Xray, plateformes, environnement, jeux de données et mise à jour du graphe (même fenêtre qu'Exécuter).
+- [x] Voie « Exécuter » (2026-11-26, atelier/execution/lancement.py) : lancer une sélection de tests, un Test Plan Xray ou un
+      parcours ; confirmation avant le run avec les jeux de données (&{NOM} du dépôt) utilisés par les tests et leurs
+      keywords ; valeurs en clair modifiables pour ce run seulement (listener jdd_surcharge_listener) ou gardées dans le
+      code ; champs sensibles et références jamais affichés ni modifiables ; résultats dans le Test Plan sur choix explicite
+- [x] Paramètres : un seul dépôt par technologie (le réglage Xcode vit dans la ligne du dépôt XCUITest), URL Jira en usage
+      affichée, « + Nouvelle application » (aussi depuis le sélecteur d'application) ; clés TAM reliées à Xray même quand
+      l'écran s'affiche avant l'accueil
+- [x] Ajouter un parcours (2026-11-26) : point de départ choisi parmi les écrans connus (chemin de la carte rejoué par
+      goto_screen, et étapes déjà automatisées du dépôt qui y mènent, reprises en « Étant donné ») ; résultat attendu =
+      condition d'arrêt (vérifiée par discovery_verifier, obligatoire quand l'IA navigue) ; trois pilotes qui fixent le mode
+      de la session : Je navigue (guidée), L'IA navigue et je confirme (assistée : chaque tap / saisie de l'agent attend la
+      décision dans QAFlow, fichier partagé avec le processus MCP), L'IA navigue seule (autonome) ; le déroulé est confié à
+      l'agent choisi (QAFlow ne prend pas le téléphone, le miroir suit l'appareil)
+- [x] Travail de l'agent en direct (2026-11-26, écran #agent/<demande>, atelier/integrations/questions_agent.py) : l'agent
+      ne s'arrête plus faute d'information ; il pose sa question (outils MCP atelier_question / atelier_reponse : jeu de
+      données, question métier, choix, validation), la demande reste en cours et passe « À décider » dans Activité IA ;
+      l'automaticien répond dans QAFlow (proposition acceptée en un clic, jeu du dépôt, « fais sans ») ; jamais de secret
+      dans une réponse ; le délai de l'agent en ligne de commande ne court pas pendant une question ; expiration à 30 min
+- [x] Onglet MBT du parcours : carte visuelle du modèle (mbt.carte, route /api/mbt/carte) — états et transitions colorés
+      par couverture (sans test, BDD, automatisée, validée), manques mis en évidence (transition sans test, hypothèse à
+      confirmer, impasse, état jamais atteint, branche de condition absente), filtre « seulement les manques », vue
+      d'ensemble, détail au clic
+- [x] Technologie par défaut de l'application dans Paramètres ; projet Kotlin dans le dépôt déclaré pour uiautomator
+      (perimetre.dossier_kotlin) ; reprise d'une automatisation échouée depuis son écran de suivi (reprise, précisions)
+- [x] Runs lancés avant un redémarrage et encore vivants : détectés (lecture UTF-8 des processus), rouverts puis clos avec
+      leur résultat réel (historique.suivre_orphelins) ; output.xml en cours d'écriture ignoré (graphe en cache pendant un run)
+- [x] Audit des écrans des parcours (2026-11-26) : un parcours recevait tout écran dont un locator était touché par ses
+      tests (préambule de connexion, gardes « si affichée », widgets et boutons génériques d'autres fonctionnalités : le
+      parcours vol avait 12 écrans dont immo, nuitée, recharge). Désormais : corps des tests seulement (Quand / Alors,
+      connaissance.etapes_du_test), sans keywords de garde ni socle ; rapprochement dépôt ↔ carte par l'écran importé du
+      même fichier, sinon un écran observé (jamais l'écran importé d'un autre fichier, sauf même clé) ; identité d'un
+      locator précisée par son texte ; composants communs comptés avant filtre ; déductions périmées retirées (jamais un
+      lien validé) ; modèle MBT : écran déduit = hypothèse, état initial = point de départ du parcours, jamais l'ordre
+      alphabétique
+- [ ] Q6. Bascule (décision de l'utilisateur) : / et /plateforme vers /qaflow, retrait de l'ancienne interface

@@ -13,7 +13,7 @@ from pathlib import Path
 from atelier.domain import projet
 
 EXTENSIONS = {".robot", ".resource", ".py", ".yaml", ".yml", ".feature", ".json", ".md", ".txt", ".xml", ".cfg", ".toml"}
-EXCLUS = {"results", ".mcp_snapshots", ".git", ".venv", "node_modules", "__pycache__", "vignettes"}
+EXCLUS = {"results", ".mcp_snapshots", ".git", ".venv", "node_modules", "__pycache__", "vignettes", "corbeille"}
 TAILLE_MAX = 1_000_000
 
 

@@ -204,6 +204,29 @@ def _ordre_navigation(g, etapes: list[dict]) -> list[dict]:
 
 
 def carte(g=None) -> dict:
+    """Voir _carte : calculée dans une portée (carte et déclarations lues une fois pour tous les parcours)."""
+    from atelier.domain import memo
+
+    with memo.portee():
+        return _carte(g)
+
+
+def _a_rebours(g, ids: list[str]) -> bool:
+    """Pour un ordre d'écrans sans déroulé pour faire foi : va-t-il à contresens de la navigation du graphe ? Compte les
+    liens « navigue vers » entre ces écrans ; à rebours tant que ceux vers l'avant ne l'emportent pas."""
+    pos = {i: k for k, i in enumerate(ids)}
+    avant = arriere = 0
+    for i in ids:
+        for r in g.sortants(i):
+            if r.type == "navigue_vers" and r.vers in pos and r.vers != i:
+                if pos[i] < pos[r.vers]:
+                    avant += 1
+                else:
+                    arriere += 1
+    return len(ids) > 1 and arriere >= avant
+
+
+def _carte(g=None) -> dict:
     """Carte de couverture par les tests (écran « Couverture des tests ») : parcours en chaînes d'écrans, écrans par
     module, et matrice tests × écrans. État d'un écran : couvert (un test y va), echec (son dernier run a échoué),
     partiel (association déduite seulement), non_couvert. Un écran au nom technique (e_…) est nommé par son titre."""
@@ -214,12 +237,21 @@ def carte(g=None) -> dict:
     N = g.noeuds
     c = calculer(g)
     ordre_deroule: dict = {}  # nœud parcours -> identifiants de carte des écrans, dans l'ordre du déroulé
+    pu_du_noeud: dict = {}    # nœud parcours -> identifiant du parcours utilisateur (pour ouvrir son espace : écrans, MBT, scénarios)
+    sans_deroule: set = set()  # nœuds des parcours jamais déroulés en session (repris d'un dépôt existant)
+    depart_du_noeud: dict = {}  # nœud parcours -> écran de départ choisi (identifiant de carte) : toujours la première étape
     try:
         from atelier.discovery import parcours_utilisateur
 
         for pu in parcours_utilisateur.lister():
             if pu.get("noeud"):
-                ordre_deroule[pu["noeud"]] = [e["id"] for e in parcours_utilisateur.obtenir(pu["id"]).get("ecrans", [])]
+                pu_du_noeud[pu["noeud"]] = pu["id"]
+                detail = parcours_utilisateur.obtenir(pu["id"])
+                ordre_deroule[pu["noeud"]] = [e["id"] for e in detail.get("ecrans", [])]
+                if not detail.get("sessions"):
+                    sans_deroule.add(pu["noeud"])
+                if detail.get("point_depart_ecran"):
+                    depart_du_noeud[pu["noeud"]] = detail["point_depart_ecran"]
     except Exception:  # noqa: BLE001 — sans cadrage, l'ordre de navigation du graphe suffit
         pass
     robots = {n.libelle: (i, n) for i, n in N.items() if n.type == "test_robot"}
@@ -243,7 +275,8 @@ def carte(g=None) -> dict:
             tests.setdefault(tid, {"id": tid, "nom": nom, "cle_xray": cle, "statut": p.get("dernier_statut") or "", "fichier": p.get("fichier", "")})
             ts.append(tid)
         module = (e["module"] or "").strip()
-        ecrans.append({"id": e["id"], "nom": lisible(e["id"], e["nom"]), "module": module[:1].upper() + module[1:] if module else "",
+        ecrans.append({"id": e["id"], "id_carte": N[e["id"]].proprietes.get("id_carte", "") if e["id"] in N else "",
+                       "nom": lisible(e["id"], e["nom"]), "module": module[:1].upper() + module[1:] if module else "",
                        "etat": etat(e["id"]), "niveau": e["niveau"], "tests": ts,
                        "tests_xray": sorted({tests[t]["cle_xray"] for t in ts if tests[t]["cle_xray"]})})
     par_id = {e["id"]: e for e in ecrans}
@@ -263,8 +296,17 @@ def carte(g=None) -> dict:
                             and x.vers in N and N[x.vers].proprietes.get("id_carte") in rang]
                 return min(suivants) - 0.5 if suivants else -1  # souvent l'écran de départ (ajouté à part)
             etapes.sort(key=cle)
-        parcours.append({"id": p["id"], "libelle": p["libelle"], "etat": etat(p["id"]),
-                         "etapes": [{k: x[k] for k in ("id", "nom", "etat", "tests_xray")} for x in etapes]})
+            # l'ordre d'un déroulé en session fait foi, il n'est jamais retourné. Un parcours repris du dépôt (jamais déroulé)
+            # garde ses écrans du dernier au premier : remis à l'endroit, sauf si la navigation du graphe dit qu'il l'est déjà
+            if p["id"] in sans_deroule and _a_rebours(g, [e["id"] for e in etapes]):
+                etapes.reverse()
+        dep = depart_du_noeud.get(p["id"])
+        if dep:  # l'écran de départ décidé par la QA ouvre le parcours
+            etapes.sort(key=lambda e: N[e["id"]].proprietes.get("id_carte") != dep)
+        parcours.append({"id": p["id"], "libelle": p["libelle"], "etat": etat(p["id"]), "parcours_utilisateur": pu_du_noeud.get(p["id"], ""),
+                         "depart": dep or "",
+                         "tests": list(dict.fromkeys(t for x in etapes for t in x["tests"])),  # les tests qui passent par un de ses écrans
+                         "etapes": [{k: x[k] for k in ("id", "id_carte", "nom", "etat", "tests_xray")} for x in etapes]})
     nb = {k: sum(e["etat"] == k for e in ecrans) for k in ("couvert", "echec", "partiel", "non_couvert")}
     return {"date": c["date"], "parcours": parcours, "ecrans": ecrans, "tests": sorted(tests.values(), key=lambda t: (t["cle_xray"] or "~", t["nom"])),
             "indicateurs": {"parcours": len(parcours), "parcours_couverts": sum(p["etat"] == "couvert" for p in parcours),

@@ -55,8 +55,20 @@ def _valide_le(revue: dict) -> float:
     return max((_date(h.get("date", "")) for h in revue.get("historique") or [] if h.get("vers") in ("Approved", "Published")), default=0.0)
 
 
-def _modifie_le(fichiers: set[str]) -> float:
-    return max((projet.safe_path(f).stat().st_mtime for f in fichiers if projet.safe_path(f).exists()), default=0.0)
+def _mtime(f: str) -> float:
+    try:
+        return projet.safe_path(f).stat().st_mtime
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _modifie_le(fichiers: set[str], dates: dict | None = None) -> float:
+    """Dernière modification d'un ensemble de fichiers ; « dates » garde celles déjà lues (un écran : des milliers)."""
+    dates = {} if dates is None else dates
+    for f in fichiers:
+        if f not in dates:
+            dates[f] = _mtime(f)
+    return max((dates[f] for f in fichiers), default=0.0)
 
 
 def vue() -> dict:
@@ -68,54 +80,220 @@ def vue() -> dict:
     inv = lire_depot()
     revues = studio.revues_scripts()
     reels = robot.derniers_resultats("results", reels=True)
+    historique = robot.historique_resultats("results")
+    reprouver = a_reprouver()
     try:  # identifiant du test BDD porté en tag : il identifie le test, il ne le décrit pas (affiché à part)
         from atelier.generation import bdd
 
         cles_bdd = {b["cle"] for b in bdd.lister()}
     except Exception:  # noqa: BLE001 — sans scénarios BDD lisibles
         cles_bdd = set()
-    suites = []
+    suites, dates = [], {}
     for f in sorted({t["fichier"] for t in inv["tests"].values() if not t["fichier"].startswith(HORS_DEPOT)}):
         r = revues.get(f) or {}
         etat = ETATS.get(r.get("statut", ""), "À valider") if r.get("en_workflow") else "Existant"
         dependances = set().union(*[_fichiers_du_test(inv, k) for k, v in inv["tests"].items() if v["fichier"] == f])
-        pages_modifiees = etat == "Validé" and _modifie_le(dependances - {f}) > _valide_le(r) + 1
+        pages_modifiees = etat == "Validé" and _modifie_le(dependances - {f}, dates) > _valide_le(r) + 1
         if pages_modifiees:  # la revue ne suit que le fichier de la suite : une page ou un locator modifié depuis compte aussi
             etat = "À valider"
         tests = []
         for tid, t in sorted(((k, v) for k, v in inv["tests"].items() if v["fichier"] == f), key=lambda x: x[1].get("ligne", 0)):
             dernier = reels.get(tid)
-            modifie = _modifie_le(_fichiers_du_test(inv, tid))
+            modifie = _modifie_le(_fichiers_du_test(inv, tid), dates)
+            changes = reprouver.get(tid) or []
+            if changes:  # écran du test modifié par un build : comme une modification du test, la preuve est à refaire
+                modifie = max(modifie, max(_date(c["date"]) for c in changes))
             verifie = bool(dernier and dernier["statut"] == "PASS" and _date(dernier["fin"]) >= modifie - 1)
+            stables = reussites_stables(historique.get(tid) or [], modifie)
             tests.append({"id": tid, "nom": t["nom"], "tags": [x for x in t.get("tags", []) if x not in t.get("cles_xray", []) and x not in cles_bdd],
                           "cles": t.get("cles_xray", []), "consomme": CONSOMME in (t.get("tags") or []), "verifie": verifie,
                           "bdd": [x for x in t.get("tags", []) if x in cles_bdd],
                           "dernier": {k: dernier.get(k, "") for k in ("statut", "fin", "message", "output")} if dernier else None,
-                          "perime": bool(dernier) and _date(dernier["fin"]) < modifie - 1})
+                          "perime": bool(dernier) and _date(dernier["fin"]) < modifie - 1, "reussites_stables": stables,
+                          "a_reprouver": [c for c in changes if not dernier or _date(dernier["fin"]) < _date(c["date"]) - 1],
+                          "historique": [r["statut"] for r in historique.get(tid) or []][-6:]})
         suites.append({"fichier": f, "etat": etat, "statut": r.get("statut", ""), "en_workflow": bool(r.get("en_workflow")),
                        "modifie_depuis_validation": bool(r.get("modifie_depuis_validation")) or pages_modifiees, "tests": tests})
     compte = {e: sum(1 for s in suites for _ in s["tests"] if s["etat"] == e) for e in ("À valider", "Validé", "Écarté", "Existant")}
     return {"suites": suites, "compte": compte}
 
 
-def cycle_bdd(v: dict | None = None) -> dict:
+def cycle_bdd(v: dict | None = None, requis: int | None = None) -> dict:
     """Où en est chaque test BDD après sa conception : script écrit (un test du dépôt porte sa clé en tag), suite, état de la
     suite (À valider / Validé / Écarté), tests vérifiés par un run réel. Sert aux écrans à n'offrir que l'action suivante
     (créer le BDD, générer le script, vérifier, valider) au lieu de toutes, toujours."""
     v = v or vue()
+    requis = requis or runs_requis()
     out: dict = {}
     for s in v["suites"]:
         for t in s["tests"]:
             for cle in t.get("bdd") or []:
-                c = out.setdefault(cle, {"script": True, "suites": [], "etat": s["etat"], "tests": 0, "verifies": 0})
+                c = out.setdefault(cle, {"script": True, "suites": [], "etat": s["etat"], "tests": 0, "verifies": 0, "stables": 0, "detail": []})
                 if s["fichier"] not in c["suites"]:
                     c["suites"].append(s["fichier"])
                 c["tests"] += 1
+                d = t.get("dernier") or {}
+                c["detail"].append({"id": t.get("id", ""), "nom": t.get("nom") or str(t.get("id", "")).split("::")[-1],
+                                    "suite": s["fichier"], "etat_suite": s["etat"],
+                                    "statut": d.get("statut", ""), "fin": d.get("fin", ""), "message": d.get("message", ""),
+                                    "verifie": bool(t.get("verifie")), "perime": bool(t.get("perime")), "cles": t.get("cles", []),
+                                    "reussites_stables": t.get("reussites_stables", 0), "a_reprouver": t.get("a_reprouver") or [],
+                                    "historique": t.get("historique") or []})
+                for x in t.get("a_reprouver") or []:
+                    motif = f"écran « {x['ecran']} » modifié (build {x['build']})"
+                    if motif not in c.setdefault("a_reprouver", []):
+                        c["a_reprouver"].append(motif)
                 c["verifies"] += bool(t["verifie"])
+                c["stables"] += t.get("reussites_stables", 0) >= requis
                 if s["etat"] != "Validé":  # une suite encore à valider l'emporte sur une suite validée
                     c["etat"] = s["etat"] if c["etat"] == "Validé" else c["etat"]
     for c in out.values():
         c["verifie"] = c["tests"] > 0 and c["verifies"] == c["tests"]
+        c["stable"] = c["tests"] > 0 and c["stables"] == c["tests"]
+        c["runs_requis"] = requis
+    return out
+
+
+def runs_requis() -> int:
+    """Runs réels réussis d'affilée (depuis la dernière modification) pour dire un test « fiabilisé » : réglage du
+    projet (Gouvernance › seuils › runs_fiabilisation), 1 par défaut — un succès suffit tant que le test ne change pas.
+    L'invariant 5 (3 exécutions stables) reste celui des CORRECTIONS de test (maintenance, qualification du Studio)."""
+    try:
+        from atelier.intelligence import gouvernance
+
+        return max(1, min(10, int(gouvernance.parametres()["seuils"].get("runs_fiabilisation") or 1)))
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+def tests_impactes(tests: list[str], v: dict | None = None) -> dict:
+    """Autres tests du dépôt qui partagent un fichier (suite, page, locators, socle) avec ces tests, et ceux d'entre eux
+    à REJOUER : leur dernier run réel précède la dernière modification de ce qu'ils utilisent (ou ils n'ont jamais tourné
+    alors qu'ils avaient un résultat avant). {fichiers: {fichier: [tests]}, a_rejouer: [{id, nom, suite, statut}]}"""
+    from atelier.generation import maintenir
+
+    tests = [t for t in tests or [] if t]
+    if not tests:
+        return {"fichiers": {}, "a_rejouer": []}
+    p = maintenir.partages(tests)
+    autres = sorted({t for l in p["autres"].values() for t in l})
+    v = v or vue()
+    etat = {t["id"]: (s["fichier"], t) for s in v["suites"] for t in s["tests"]}
+    a_rejouer = []
+    for tid in autres:
+        f, t = etat.get(tid, ("", {}))
+        if t and t.get("dernier") and not t.get("verifie"):
+            a_rejouer.append({"id": tid, "nom": t.get("nom", tid), "suite": f, "statut": (t.get("dernier") or {}).get("statut", "")})
+    return {"fichiers": {f: l for f, l in p["autres"].items() if l}, "a_rejouer": a_rejouer}
+
+
+def prouves(v: dict | None = None) -> dict:
+    """Ce que les tests FIABILISÉS ont prouvé côté technique : les keywords (transitifs) et locators qu'ils utilisent.
+    Test fiabilisé ici : suite validée par un humain et runs_requis() réussites réelles d'affilée depuis la dernière
+    modification. Sert à faire réutiliser en priorité ce qui marche (hiérarchie technique : prouvé > observé > déclaré)."""
+    from atelier.execution.depot_robot import dependances_test, lire_depot
+
+    v = v or vue()
+    requis = runs_requis()
+    inv = lire_depot()
+    kws, locs, tests = set(), set(), []
+    for s in v["suites"]:
+        if s["etat"] != "Validé":
+            continue
+        for t in s["tests"]:
+            if t.get("reussites_stables", 0) >= requis and t["id"] in inv["tests"]:
+                d = dependances_test(inv, t["id"])
+                kws |= set(d["keywords"])
+                locs |= {tuple(x) for x in d["locators"]}
+                tests.append(t["id"])
+    return {"keywords": kws, "locators": locs, "tests": tests}
+
+
+def a_reprouver() -> dict:
+    """Tests dont un écran a changé dans un build (changement de structure ou d'identifiants relevé par la carte) :
+    test du dépôt -> [{ecran, build, date}]. Seuls les tests IMPACTÉS (analyse d'impact du Knowledge Graph, liens
+    fiables) sont concernés : une nouvelle version n'invalide pas tout. Un run réussi après la date du changement
+    reprouve le test. Rien à calculer (ni graphe à construire) tant qu'aucun écran n'a changé de build."""
+    try:
+        from atelier.discovery import carte, connaissance
+
+        changes = []
+        for e in carte.ecrans():
+            for c in e.get("changements") or []:
+                if c.get("type") in ("build", "identifiants") and c.get("build") and c.get("date"):
+                    changes.append((e, c))
+        if not changes:
+            return {}
+        g = connaissance.construire()
+        out: dict = {}
+        for e, c in changes:
+            nid = connaissance._id_ecran(e)
+            if nid not in g.noeuds:
+                continue
+            for t in connaissance.analyser_impact(g, nid)["direct"]["tests_robot"]:
+                tid = t.split(":", 1)[1]
+                x = {"ecran": e.get("nom") or e.get("titre") or e["id"], "build": c["build"], "date": c["date"]}
+                if x not in out.setdefault(tid, []):
+                    out[tid].append(x)
+        return out
+    except Exception:  # noqa: BLE001 — carte ou graphe illisible : aucun test n'est déclaré à reprouver
+        return {}
+
+
+def reussites_stables(resultats: list[dict], modifie: float) -> int:
+    """Réussites réelles consécutives les plus récentes, toutes postérieures à la dernière modification du test et de
+    ses pages : un échec ou une modification remet le compte à zéro."""
+    n = 0
+    for r in reversed(resultats):
+        if r.get("statut") != "PASS" or _date(r.get("fin", "")) < modifie - 1:
+            break
+        n += 1
+    return n
+
+
+def niveau(b: dict, c: dict | None) -> str:
+    """Niveau d'un test BDD (cahier APPLICATION_KNOWLEDGE_EVIDENCE § 2) : « conçu » (scénario seulement), « généré »
+    (script écrit), « exécuté » (run réel réussi après la dernière modification), « fiabilisé » (runs réels réussis
+    d'affilée depuis la dernière modification — runs_requis(), 1 par défaut —, suite validée par un humain, scénario
+    validé : plus rien de seulement déduit)."""
+    if not c:
+        return "conçu"
+    if c.get("a_reprouver") and not c.get("verifie"):
+        return "à reprouver"
+    if not c.get("verifie"):
+        return "généré"
+    if c.get("stable") and c.get("etat") == "Validé" and (b.get("statut") or "") == "validé":
+        return "fiabilisé"
+    return "exécuté"
+
+
+def besoins_pour_fiabiliser(b: dict, c: dict | None) -> dict:
+    """Ce qui reste à FAIRE pour fiabiliser un test, sous forme d'actions : runs réels à lancer (sans échec ni
+    modification entre eux), validation de la suite, validation du scénario, et les tests du dépôt concernés."""
+    c = c or {}
+    detail = c.get("detail") or []
+    requis = c.get("runs_requis") or runs_requis()
+    n = min((d.get("reussites_stables", 0) for d in detail), default=0)
+    return {"runs": 0 if c.get("stable") else requis - min(n, requis), "reussites": requis if c.get("stable") else min(n, requis),
+            "runs_requis": requis,
+            "valider_suite": c.get("etat") != "Validé",
+            "valider_bdd": (b.get("statut") or "") != "validé", "tests": [d["id"] for d in detail if d.get("id")],
+            "a_reprouver": list(c.get("a_reprouver") or [])}
+
+
+def manque_pour_fiabiliser(b: dict, c: dict | None) -> list[str]:
+    """Ce qui manque à un test pour être fiabilisé, en clair (une ligne par manque)."""
+    if not c:
+        return ["script à générer"]
+    out = [f"à reprouver : {m}" for m in c.get("a_reprouver") or []]
+    if (b.get("statut") or "") != "validé":
+        out.append("scénario BDD à valider")
+    requis = c.get("runs_requis") or runs_requis()
+    n = min((d.get("reussites_stables", 0) for d in c.get("detail") or []), default=0) if c.get("detail") else 0
+    if not c.get("stable"):
+        out.append(f"{requis - min(n, requis)} run(s) réel(s) réussi(s) de plus depuis la dernière modification")
+    if c.get("etat") != "Validé":
+        out.append("suite à valider par un humain")
     return out
 
 
@@ -171,6 +349,7 @@ def valider(ids: list[str], commentaire: str = "", derogation: str = "") -> list
     v = vue()
     out = []
     for f in _suites(ids):
+        manquants: list = []
         try:
             manquants = a_verifier(f, v)
             if manquants and len(derogation.strip()) < 10:
@@ -190,8 +369,9 @@ def valider(ids: list[str], commentaire: str = "", derogation: str = "") -> list
             studio.transition_script(f, "approuver", commentaire, derogation=preuve)
             studio.transition_script(f, "publier", commentaire)
             out.append({"fichier": f, "ok": True, "etat": "Validé", "message": "Validé." + (" Dérogation : " + derogation.strip() if manquants else "")})
-        except (ValueError, PermissionError, KeyError) as e:
-            out.append({"fichier": f, "ok": False, "etat": "À valider", "message": str(e)})
+        except (ValueError, PermissionError, KeyError) as e:  # les tests à rejouer d'abord, pour proposer de les lancer
+            out.append({"fichier": f, "ok": False, "etat": "À valider", "message": str(e),
+                        "a_verifier": [f"{f}::{n}" for n in manquants]})
     return out
 
 

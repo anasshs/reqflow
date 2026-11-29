@@ -304,3 +304,20 @@ def test_sans_xray_l_identifiant_bdd_suffit_aux_conventions(banque, monkeypatch)
                         if "tag" in x["message"]]  # noqa: E731
     assert lint("parcours_releve    e2e") == []
     assert lint("smoke") == ["Test « Un test » sans tag de clé Xray."]
+
+
+def test_suite_du_parcours_retrouvee_par_le_tag_bdd_sans_xray(monkeypatch):
+    """Projet sans Xray : les tests portent l'identifiant de leur scénario BDD en tag (pas de clé Xray). La suite du
+    parcours se retrouve par ce tag, et par le nœud du parcours que portent les scénarios du MBT."""
+    from atelier.discovery import parcours_utilisateur
+    from atelier.generation import bdd, conception
+    from atelier.generation import suites_parcours as sp
+
+    monkeypatch.setattr(bdd, "lister", lambda: [{"cle": "mbt_panier_1"}, {"cle": "mbt_panier_2"}])
+    monkeypatch.setattr(bdd, "charger", lambda cle: {"cle": cle, "parcours": "parcours:panier"})
+    monkeypatch.setattr(conception, "cle_xray_du_scenario", lambda cle: "")
+    monkeypatch.setattr(parcours_utilisateur, "_lire", lambda pid: {"id": pid, "noeud": "parcours:panier"})
+    inv = {"tests": {"p.robot::A": {"fichier": "tests/panier/p.robot", "cles_xray": [], "tags": ["mbt_panier_1", "mbt"]},
+                     "x.robot::B": {"fichier": "tests/autre/x.robot", "cles_xray": [], "tags": ["autre"]}}}
+    p = {"id": "PU-panier", "nom": "Panier", "exigences": []}                                     # résumé sans « noeud »
+    assert sp.suite_du_parcours(p, inv, sauf_cle="mbt_panier_2") == "tests/panier/p.robot"

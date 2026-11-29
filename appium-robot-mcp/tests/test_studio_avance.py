@@ -272,6 +272,10 @@ def test_image_du_navigateur_de_l_agent_et_activite(projet, monkeypatch, tmp_pat
     assert c.post("/api/mcp/image", json={"png": png, "outil": "open_url"}, headers=h).status_code == 200
     a = c.get("/api/mcp/activite").json()
     assert a["actif"] and a["evenements"][-1]["nom"] == "open_url" and a["image_agent"]["outil"] == "open_url"
+    assert a["surlignage"] is None                                                     # rien à encadrer
+    c.post("/api/events", json={"source": "mcp", "type": "surlignage", "label": "Checkout", "x": .1, "y": .2, "w": .3, "h": .05}, headers=h)
+    s = c.get("/api/mcp/activite").json()["surlignage"]                                # QAFlow encadre l'élément visé
+    assert s["label"] == "Checkout" and (s["x"], s["y"], s["w"], s["h"]) == (.1, .2, .3, .05)
     assert c.get("/api/frame.png").content == b"\x89PNG-image-de-test"  # navigateur piloté dans le processus MCP
 
 
@@ -411,3 +415,19 @@ def test_apercu_run_web(projet):
     r = c.get("/api/frame.png")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content == jpeg
     web.state.pop("image_run", None)
+
+
+def test_correction_d_un_locator_scalaire(demo):
+    """Locator « scalaire » (${NOM}    css=…, pages générées par l'atelier) : la correction remplace sa seule valeur,
+    comme pour un dictionnaire &{LOC_…} (auparavant : « 0 occurrence », correction refusée)."""
+    from atelier.generation import studio, studio_avance
+
+    f = demo / "resources/locators/boutique.resource"
+    f.write_text('*** Variables ***\n${BOUTIQUE_LIEN_PRODUIT}    css=.grid-product__title >> text="1 month consulting"\n'
+                 '${BOUTIQUE_BOUTON_PANIER}    css=button.panier\n', "utf-8")
+    l = next(x for x in studio.locators() if x.get("variable") == "BOUTIQUE_LIEN_PRODUIT")
+    r = studio_avance.appliquer_correction(l["id"], 'css=.grid-product__title >> text="1 month consulting" >> nth=0')
+    assert r["apres"].endswith("nth=0")
+    txt = f.read_text("utf-8")
+    assert '${BOUTIQUE_LIEN_PRODUIT}    css=.grid-product__title >> text="1 month consulting" >> nth=0' in txt
+    assert "${BOUTIQUE_BOUTON_PANIER}    css=button.panier" in txt                    # l'autre locator ne bouge pas

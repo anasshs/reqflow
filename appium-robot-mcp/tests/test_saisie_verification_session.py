@@ -190,3 +190,46 @@ def test_routes_web(env, monkeypatch, tmp_path):
     r = c.post(f"/api/discovery/consignes/{sid}", json={"liste": "assertions", "index": 0, "retirer": True})
     assert r.status_code == 200 and r.json()["assertions"] == []
     assert c.post(f"/api/discovery/consignes/{sid}", json={"liste": "autre", "index": 0}).status_code == 400
+
+
+DONNEES_ROBOT = """*** Settings ***
+Documentation    Jeux du parcours de connexion (fictifs).
+
+*** Variables ***
+${IDENTIFIANT_VALIDE}    %{IDENTIFIANT_VALIDE=}
+&{COMPTE_VALIDE}
+...    code=VALIDE
+...    description=Compte nominal
+...    identifiant=${IDENTIFIANT_VALIDE}
+...    mot_de_passe=s3cret-fictif
+&{COMPTE_INCONNU}    code=INCONNU    identifiant=00000000    montant=150
+
+*** Keywords ***
+Pas Un Jeu
+    &{X}=    Create Dictionary    a=1
+"""
+
+
+def test_jeux_robot_du_depot_proposes_sans_valeur_sensible(env, projet):
+    """Les jeux écrits en Robot (&{JEU} des resources/variables) sont proposés dans QAFlow ; un champ sensible ou qui renvoie
+    à une autre variable n'est jamais renvoyé en clair, et rejoint le parcours sous forme de référence {{env:…}}."""
+    from atelier.discovery import donnees
+    from atelier.execution import jdd
+
+    (projet / "resources" / "variables").mkdir(parents=True, exist_ok=True)
+    (projet / "resources" / "variables" / "login_data.robot").write_text(DONNEES_ROBOT, "utf-8")
+    jeux = {j["jeu"]: {c["champ"]: c for c in j["champs"]} for j in jdd.jeux_robot()}
+    assert set(jeux) == {"COMPTE_VALIDE", "COMPTE_INCONNU"}                      # le dictionnaire d'un keyword n'est pas un jeu
+    assert jeux["COMPTE_VALIDE"]["mot_de_passe"]["valeur"] is None and jeux["COMPTE_VALIDE"]["mot_de_passe"]["secret"]
+    assert jeux["COMPTE_VALIDE"]["identifiant"]["valeur"] is None and jeux["COMPTE_INCONNU"]["montant"]["valeur"] == "150"
+    vus = donnees.donnees_pour_saisie(env["p"]["id"], "compte")
+    assert "s3cret-fictif" not in str(vus) and {j["jeu"] for j in vus["jeux"]} >= {"COMPTE_VALIDE", "COMPTE_INCONNU"}
+
+    r = donnees.ajouter_depuis_jeu(env["p"]["id"], "COMPTE_INCONNU", "montant")      # valeur ordinaire : reprise telle quelle
+    assert r["cle"] == "MONTANT" and r["valeur"] == "150"
+    r = donnees.ajouter_depuis_jeu(env["p"]["id"], "COMPTE_VALIDE", "identifiant", "IDENTIFIANT_CLIENT")
+    j = donnees.jdd_du_parcours(env["p"]["id"])
+    assert jdd.lire(j["env"], j["jeu"])["donnees"]["identifiant_client"].startswith("{{env:")
+    donnees.ajouter_depuis_jeu(env["p"]["id"], "COMPTE_VALIDE", "mot_de_passe", "MDP_CLIENT")
+    assert jdd.lire(j["env"], j["jeu"])["donnees"]["mdp_client"].startswith("{{env:")
+    assert "s3cret-fictif" not in (projet / "data" / "jdd" / "recette.yaml").read_text("utf-8")

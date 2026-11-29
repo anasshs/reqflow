@@ -75,6 +75,20 @@ def test_integrations_suivent_la_configuration(projet, monkeypatch):
     assert i["xray"] and i["xray_configure"] and not i["jira"]
 
 
+
+def test_identifiants_xray_du_poste_sans_lien_du_projet(projet, monkeypatch):
+    """Des identifiants Xray présents sur le poste (pour un autre projet) ne rendent pas Xray « utilisé » si le projet
+    actif n'y est pas lié : la clé Xray absente ne bloque alors pas la validation d'un script."""
+    from atelier.domain import projets
+    from atelier.intelligence import chemin
+
+    monkeypatch.setenv("XRAY_CLIENT_ID", "id-factice")
+    monkeypatch.setattr(projets, "actif", lambda: {"id": "boutique", "xray_projet": "", "xray_url": ""})
+    assert not chemin.integrations()["xray"]
+    monkeypatch.setattr(projets, "actif", lambda: {"id": "banque", "xray_projet": "BANK"})
+    assert chemin.integrations()["xray"]
+
+
 def test_cadrage_dans_le_brouillon_et_alerte_production(projet, sans_integrations):
     """Objectif, point de départ et résultat attendu saisis au cadrage passent dans le test BDD ; la production est signalée."""
     from atelier.discovery import carte, graphe_texte, parcours_utilisateur as pu
@@ -83,7 +97,7 @@ def test_cadrage_dans_le_brouillon_et_alerte_production(projet, sans_integration
     carte.creer_app("Boutique", ["web"], web={"url": "https://recette.exemple.fr"}, type_="web")
     p = pu.enregistrer("", {"nom": "Authentification", "objectif": "Ouvrir la connexion", "point_depart": "Accueil",
                             "resultat_attendu": "Formulaire de connexion affiché", "environnement": "Prod", "pilote": "cursor"})
-    assert any("production" in a and "Cursor navigue seul" in a for a in p["controles"]["avertissements"])
+    assert any("production" in a and "L'IA navigue seule" in a for a in p["controles"]["avertissements"])
     assert not any("production" in a for a in pu.enregistrer(p["id"], {"environnement": "recette"})["controles"]["avertissements"])
 
     u = "https://recette.exemple.fr"

@@ -40,6 +40,15 @@ TAGS_PROVENANCE = ("discovery",)  # d'où vient le brouillon, pas ce que fait le
 # Données littérales : nombres et texte entre guillemets doubles ou « ». Les apostrophes du français
 # (« d'erreur », « s'affiche ») ne sont pas des délimiteurs.
 LITTERAL = re.compile(r"\d[\d\s.,]*\d|\b\d+\b|\"[^\"]+\"|«[^»]+»")
+# libellé d'interface entre guillemets (bouton, lien, écran, message) : un nom de l'application, pas une donnée de test
+LIBELLE_UI = re.compile(r"(?:touche|clique sur|écran|ecran|bouton|lien|onglet|menu|message|champ|rubrique)\s+«[^»]+»"
+                        r"|«[^»]+»\s+(?:s'affiche|est\s+affiché)", re.I)
+
+
+def litteral(texte: str) -> bool:
+    """Le texte d'une étape contient-il une donnée littérale (à passer par le jeu de données) ? Les libellés
+    d'interface entre guillemets (« je touche « Checkout » », « l'écran « Panier » s'affiche ») n'en sont pas."""
+    return bool(LITTERAL.search(LIBELLE_UI.sub(" ", texte or "")))
 _RE_ETAPE = re.compile(r"^\s*(" + "|".join(sorted((re.escape(m) for m in MOTS), key=len, reverse=True))
                        + r")\s+(.*)$", re.IGNORECASE)
 
@@ -175,7 +184,7 @@ def _fusionner_liens(nouveau: dict, ancien: dict) -> dict:
         if a:
             for k in ("id", "ecran", "locator", "jdd", "api", "valide", "resultat_attendu", "assertion"):
                 e[k] = a.get(k, e[k])
-            for k in ("keyword_nouveau", "keyword_lie", "jugement_keyword", "variable"):
+            for k in ("keyword_nouveau", "keyword_lie", "jugement_keyword", "variable", "a_confirmer", "predefinie", "cle_locator"):
                 if a.get(k):
                     e[k] = a[k]
     # tout ce que le texte Gherkin ne porte pas est gardé (clé, titre, jeu de données, module, parcours, session, statut…) :
@@ -193,14 +202,43 @@ def _fichiers(cle: str) -> tuple[Path, Path]:
     return d / f"{s}.feature", d / f"{s}.yaml"
 
 
+def origine(m: dict) -> str:
+    """D'où vient le scénario : « mbt » (chemin du modèle comportemental), « discovery » (déroulé d'une session ou chemin
+    de la carte), « xray » (test Xray repris), « manuel » (écrit dans l'atelier)."""
+    src = str(m.get("source") or "").lower()
+    if m.get("mbt") or src == "mbt":
+        return "mbt"
+    if src.startswith("discovery") or m.get("session"):
+        return "discovery"
+    if src.startswith("xray") or m.get("cle_xray") or re.fullmatch(r"[A-Z][A-Z0-9_]+-\d+", str(m.get("cle") or "")):
+        return "xray"
+    return "manuel"
+
+
 def lister() -> list[dict]:
+    """Scénarios BDD du projet ; lus une seule fois pendant le calcul d'un écran (domain/memo.py)."""
+    from atelier.domain import memo
+
+    return memo.memoiser(("bdd.lister", str(_dossier())), _lister)
+
+
+_RESUMES: dict[str, tuple[str, dict]] = {}  # fichier -> (texte, résumé) : réanalysé seulement si son texte change
+
+
+def _lister() -> list[dict]:
     d = _dossier()
     out = []
     for f in sorted(d.glob("*.yaml")) if d.exists() else []:
-        m = charger_yaml(f.read_text("utf-8")) or {}
-        out.append({"cle": m.get("cle", f.stem), "titre": m.get("titre", ""), "statut": m.get("statut", "brouillon"),
-                    "scenarios": len(m.get("scenarios", [])), "maj": m.get("maj", ""), "parcours": m.get("parcours", ""),
-                    "session": m.get("session", "")})
+        texte = f.read_text("utf-8")
+        r = _RESUMES.get(str(f))
+        if not r or r[0] != texte:
+            m = charger_yaml(texte) or {}
+            r = (texte, {"cle": m.get("cle", f.stem), "titre": m.get("titre", ""), "statut": m.get("statut", "brouillon"),
+                         "scenarios": len(m.get("scenarios", [])), "maj": m.get("maj", ""), "parcours": m.get("parcours", ""),
+                         "session": m.get("session", ""), "origine": origine(m)})
+            _RESUMES.clear() if len(_RESUMES) > 5000 else None
+            _RESUMES[str(f)] = r
+        out.append(dict(r[1]))
     return out
 
 
@@ -422,7 +460,7 @@ def reutilisation(m: dict, inventaire: dict | None = None) -> dict:
     juges = {e["texte"]: e["jugement_keyword"] for e in etapes if e.get("jugement_keyword")}
     r, out = Rapprocheur(inventaire), {}
     for e in etapes:
-        x = r.etape(e["texte"])
+        x = r.etape(e["texte"], e.get("type_effectif") or e.get("type") or "")
         j = juges.get(e["texte"])
         if j and x["statut"] != "existant":
             x["jugement"] = j
@@ -484,7 +522,7 @@ def controles(m: dict) -> list[dict]:
         if not any(e.get("assertion") for e in s["etapes"]):
             c("haute", "assertion_manquante", f"Scénario « {s['nom']} » : aucun résultat vérifié (étape Alors / assertion).")
         for e in s["etapes"]:
-            if LITTERAL.search(e["texte"]):
+            if litteral(e["texte"]):
                 c("moyenne", "donnee_litterale", f"Donnée littérale dans « {e['texte']} » : la passer par le jeu de données.",
                   e["id"])
             if e.get("type_effectif", e["type"]) == "when" and not e.get("ecran"):

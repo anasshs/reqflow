@@ -88,7 +88,7 @@ def propositions(u: dict, ctx: dict, categories: list[str] | None = None) -> lis
     out: list[dict] = []
 
     def gh(cond, action, res):
-        return f"Given {cond or 'le contexte de l’US est en place'}\nWhen {action}\nThen {res or 'le résultat attendu (à préciser)'}"
+        return f"Given {cond or 'le contexte de départ (à préciser)'}\nWhen {action}\nThen {res or 'le résultat attendu (à préciser)'}"
 
     for n, c in enumerate(crit, 1):
         s = structurer(c)
@@ -107,7 +107,7 @@ def propositions(u: dict, ctx: dict, categories: list[str] | None = None) -> lis
                     _e(f"Tester juste en dessous de {valeur} {unite}", "accepté (à confirmer)"),
                     _e(f"Tester exactement {valeur} {unite}", "comportement à la borne (à confirmer)"),
                     _e(f"Tester juste au-dessus de {valeur} {unite}", "refusé (à confirmer)")],
-                    gh("le contexte de l’US est en place", f"la valeur vaut {v} {unite} (puis juste en dessous / au-dessus)", "le comportement à la borne est respecté"),
+                    gh("le contexte de départ (à préciser)", f"la valeur vaut {v} {unite} (puis juste en dessous / au-dessus)", "le comportement à la borne est respecté"),
                     f"critère d'acceptation {n}", f"Valeur limite lue dans le critère : « {valeur} {unite} »", 0.7, "observé",
                     ["sens de la borne (incluse ou exclue)"]))
     if "nominal" in cats and not any(x["categorie"] == "nominal" for x in out):

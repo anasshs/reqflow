@@ -78,11 +78,63 @@ def _statique(run_id: str) -> dict:
                 par_keyword[normaliser(n.libelle)] = cibles
     transitions = {(r.de, r.vers) for r in g.relations.values() if r.type == "navigue_vers" and r.de in ecrans and r.vers in ecrans}
     s = {"ecrans": ecrans, "prevus": prevus, "cles": cles, "par_variable": par_variable, "par_keyword": par_keyword,
-         "transitions": transitions}
+         "transitions": transitions, "etapes_bdd": _etapes_bdd(ecrans)}
     with _VERROU:
         _CACHE.clear()
         _CACHE[run_id] = s
     return s
+
+
+GHERKIN = re.compile(r"^\s*(given|when|then|and|but|étant donné|quand|alors|et|mais)\s+", re.I)
+
+
+def _etapes_bdd(ecrans: dict) -> dict:
+    """Test du dépôt -> {forme de l'étape : écran} d'après son scénario BDD (le test porte la clé du BDD en tag) : chaque
+    étape d'un BDD généré (MBT, Discovery) connaît son écran — l'action sur l'écran quitté, la vérification sur l'écran
+    atteint. Le run suit ainsi le chemin du modèle, même quand les locators du script diffèrent de ceux de la carte."""
+    try:
+        from atelier.discovery import carte
+        from atelier.execution.depot_robot import lire_depot
+        from atelier.generation import bdd
+        from atelier.generation.reutilisation import forme
+
+        cles = {b["cle"] for b in bdd.lister()}
+        out: dict = {}
+        for t in lire_depot()["tests"].values():
+            cle = next((x for x in t.get("tags") or [] if x in cles), "")
+            m = bdd.charger(cle) if cle else None
+            if not m:
+                continue
+            idx = out.setdefault(t["nom"], {})
+            for sc in m.get("scenarios") or []:
+                for e in sc.get("etapes") or []:
+                    if not e.get("ecran"):
+                        continue
+                    try:
+                        x = carte.ecran(e["ecran"])
+                        nid = f"ecran:{x.get('nom') or x['id']}"
+                    except (KeyError, ValueError, RuntimeError):
+                        nid = f"ecran:{e['ecran']}"
+                    if nid in ecrans:
+                        idx.setdefault(forme(e["texte"]), nid)
+        return out
+    except Exception:  # noqa: BLE001 — dépôt ou BDD illisibles : la projection par les locators reste
+        return {}
+
+
+def _ecran_bdd(s: dict, p: dict) -> str:
+    """Écran de l'étape BDD en cours du test, lu dans son scénario BDD (vide si le test n'en a pas). L'étape est le
+    keyword de premier niveau du test ; selon la suite (initialisation, setup), elle arrive comme étape ou comme keyword."""
+    from atelier.generation.reutilisation import forme
+
+    idx = (s.get("etapes_bdd") or {}).get(p.get("test") or "", {})
+    for texte in (p.get("etape") or "", p.get("nom") or ""):
+        if "." in texte.split(" ", 1)[0] and not texte.startswith("$"):  # « fiche_produit.When je touche … » : sans le fichier
+            texte = texte.split(".", 1)[1]
+        e = idx.get(forme(GHERKIN.sub("", texte))) if texte else ""
+        if e:
+            return e
+    return ""
 
 
 def _ecran_du_pas(s: dict, p: dict) -> str:
@@ -130,12 +182,13 @@ def vue(depuis: int = 0) -> dict:
         a_etape = action(p["etape"])[0] if p["etape"] else ""
         if a_etape in ("ouverture", "fermeture"):  # dans l'initialisation ou la fin du test : l'étape porte l'action
             a, lib = a_etape, action(p["etape"])[1]
-        e = _ecran_du_pas(s, p)
+        e_bdd = _ecran_bdd(s, p)
+        e = e_bdd or _ecran_du_pas(s, p)
         # sonde : une vérification qui échoue alors que le test continue (« suis-je déjà connecté ? ») ne visite pas l'écran
         sonde = p["statut"] == "FAIL" and statut_test.get(p["test"]) != "échec" and a in ("verification", "assertion")
         if sonde:
             a, lib, e = "sonde", "Sonde (absent, le test continue)", ""
-        if a in ("ouverture", "fermeture"):
+        if a in ("ouverture", "fermeture") and not e_bdd:  # « que je suis sur l'écran X » ouvre ET situe le test
             e = ""
         elif not e:  # locator propre au test (${BOUTON_VALIDER}) ou keyword du socle : sur l'écran où en est le test
             e = precedent.get(p["test"], "")

@@ -21,6 +21,16 @@ CONTIENT_ECRAN = ("fonctionnalite", "parcours")
 AGENTS = ("cursor", "claude_code", "claude", "ia", "automaticien")
 
 
+
+def _autorisees(s: dict | None) -> list[str]:
+    """Actions autorisées par le cadrage du parcours de la session (vide sans parcours)."""
+    try:
+        from atelier.discovery import parcours_utilisateur
+
+        return parcours_utilisateur.actions_autorisees_session(s)
+    except Exception:  # noqa: BLE001 — parcours illisible : aucune autorisation en plus
+        return []
+
 def _slug(t: str) -> str:
     from atelier.discovery import carte
 
@@ -169,12 +179,14 @@ def ecran_courant(ia_suggestions: bool = False) -> dict:
     els = session.current_elements(150)
     obs = observer(els)
     r = classement.regles()
+    aut = _autorisees(s)  # lu une fois pour tout l'écran
     elements = []
     for el in els:
         # ce que l'agent peut faire ici : classe et autorisation pour l'environnement de la session et pour l'agent
         # (sinon il lirait « interdit » / « confirmation requise » là où son action serait acceptée)
-        c = classement.classer(el, r=r, environnement=env)
-        a = classement.autorise(el, "guidee", env, False, None, agent=True) if s else {"autorise": True, "motif": "hors session Discovery"}
+        c = classement.classer(el, r=r, environnement=env, autorisees=aut)
+        a = classement.autorise(el, "guidee", env, False, None, agent=True, autorisees=aut) if s else \
+            {"autorise": True, "motif": "hors session Discovery"}
         elements.append({"cle": el["key"], "type": el.get("type"), "libelle": el.get("libelle", ""), "locator": (el.get("locators") or [""])[0],
                          "classe": c["classe"], "autorise": bool(a.get("autorise")), "motif": a.get("motif", "")})
     sug = assistance.suggerer(els, obs, session.etat["platform"], ia=ia_suggestions)
@@ -190,7 +202,7 @@ def ecran_courant(ia_suggestions: bool = False) -> dict:
             "pistes": sug["pistes"]}
 
 
-def action_mcp(nom: str, locator: str, fn):
+def action_mcp(nom: str, locator: str, fn, affiche: str = ""):
     """Action de l'agent (tap, type_text), toujours classée côté serveur (V2, phase 0 bis) :
     - hors session Discovery : liste rouge et actions sensibles refusées ; navigation et saisie (contrôlée) permises ;
     - pendant une session : autorisée selon l'environnement de la session, puis comportements observés."""
@@ -206,7 +218,13 @@ def action_mcp(nom: str, locator: str, fn):
         el = next((e for e in ecran_ if locator in (e.get("locators") or [])), None) or {"key": re.sub(r"\W+", "_", locator)[:60], "libelle": "", "type": "element"}
         if nom == "type_text":
             el = {**el, "type": "champ"}
-        v = classement.autorise(el, "guidee", "", False, None, agent=True)
+        try:  # hors session : les actions autorisées par les parcours de l'application (automatisation de leurs tests)
+            from atelier.discovery import parcours_utilisateur
+
+            aut = parcours_utilisateur.actions_autorisees_application()
+        except Exception:  # noqa: BLE001
+            aut = []
+        v = classement.autorise(el, "guidee", "", False, None, agent=True, autorisees=aut)
         if not v["autorise"]:
             raise PermissionError(f"Action refusée (hors session Discovery) : {v.get('motif') or 'non autorisée'} "
                                   "Pour une action sensible, démarrer une session Discovery sur un environnement autorisé.")
@@ -217,11 +235,14 @@ def action_mcp(nom: str, locator: str, fn):
         el = {**el, "type": "champ"}
     interdite = sessions_discovery._interdite_session(s, el)
     v = {"autorise": False, "classe": "forbidden", "motif": f"action interdite pour la session (« {interdite} »)"} if interdite else \
-        classement.autorise(el, "guidee", s["config"].get("environnement", ""), False, s["config"]["app"], agent=True)
+        classement.autorise(el, "guidee", s["config"].get("environnement", ""), False, s["config"]["app"], agent=True,
+                            autorisees=_autorisees(s))
     if not v["autorise"]:
         motif = v.get("motif") or "action refusée"
         sessions_discovery._evenement(s["id"], {"type": "refus", "detail": f"agent · {el.get('libelle') or el.get('key')} : {motif}"[:300]})
         raise PermissionError(f"Discovery {s['id']} : {motif}")
+    if s["config"].get("mode") == "assistee":  # « L'IA navigue, je confirme » : l'action attend l'accord de l'automaticien
+        sessions_discovery.demander_confirmation(s, nom, el, locator, affiche)
     ecran_avant = (observer([e for e in avant if e.get("key")]) or {}).get("id")
     if v.get("par_agent"):  # trace de chaque action sensible faite par l'agent
         a = v.get("autorisation") or {}

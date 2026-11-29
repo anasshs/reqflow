@@ -9,6 +9,7 @@ projet Kotlin), et « à concevoir » s'il n'a ni scénario BDD ni Gherkin.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 ENTREES = {"parcours": "Parcours", "us": "User Story", "plan": "Test Plan Xray", "test": "Test existant", "libre": "Expression libre",
            "tests": "Sélection de tests"}  # tests : clés séparées par des virgules (chemins MBT retenus, sélection d'écran)
@@ -35,7 +36,9 @@ CONSIGNE = ("Automatise avec le MCP de l'atelier, technologie « {techno} », le
             "existant se lie sans réécrire Xray (décision de l'automaticien : la proposer, ne pas la prendre) ; "
             "3) studio_generer_depuis_bdd(cle, ecrire=True, technologie=\"{techno}\") ; complète ce qui reste « à implémenter » "
             "dans les pages / Page Objects existants, sans wrapper 1:1 ; 4) contrôle (dry-run Robot, ou compilation Kotlin) ; "
-            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; 6) ne publie rien "
+            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; si tu as modifié un "
+            "fichier partagé (suite, page, locators), rejoue aussi les autres tests qui en dépendent (« tests_impactes » de studio_generer_depuis_bdd) : tu ne "
+            "casses jamais un autre test ; 6) ne publie rien "
             "dans Xray (publication par l'automaticien). Termine par atelier_demande_terminee : pour chaque test, automatisé et "
             "vérifié / à concevoir / bloqué (raison).")
 
@@ -64,14 +67,17 @@ def _implementations() -> dict[str, dict]:
                 out.setdefault(k, {}).setdefault("robot", []).append(f"{t['fichier']}::{t['nom']}")
     except Exception:  # noqa: BLE001  (dépôt illisible : pas d'implémentation Robot connue)
         pass
-    racine = projet.PROJECT_DIR / dossier_kotlin()
+    try:
+        racine = projet.safe_path(dossier_kotlin())
+    except ValueError:  # dépôt Kotlin hors des racines autorisées : aucune implémentation Kotlin lue
+        racine = projet.PROJECT_DIR / "uiautomator"
     if racine.exists():
         for f in racine.rglob("*.kt"):
             try:
                 texte = f.read_text("utf-8", errors="replace")
             except OSError:
                 continue
-            rel = f.relative_to(projet.PROJECT_DIR).as_posix()
+            rel = relatif_projet(f)
             cles = set(re.findall(r'@Xray\("([A-Z][A-Z0-9_]+-\d+)"\)', texte))
             cles |= {f"{p.upper()}-{n}" for p, n in re.findall(r"\bfun\s+([a-z][a-z0-9]*)_(\d+)_\w*\(", texte)}
             for k in cles:
@@ -80,15 +86,54 @@ def _implementations() -> dict[str, dict]:
     return out
 
 
+def consigne_reprise(did: str) -> str:
+    """Ce que l'agent doit savoir pour reprendre une automatisation : où la précédente s'est arrêtée (compte rendu) et
+    les réponses déjà données à ses questions. Rien de ce qui est fait (BDD, script, run) n'est à refaire."""
+    from atelier.integrations import boite_cursor, questions_agent
+
+    d = next((x for x in boite_cursor._lire() if x["id"] == did), None)
+    if not d:
+        raise KeyError(f"Demande à reprendre inconnue : {did}")
+    cr = " ".join(str(d.get("erreur") or d.get("resultat") or "").split())[:1500]
+    reponses = [f"« {q['question']} » → " + " ".join(x for x in (q.get("choix"), q.get("reponse")) if x)
+                for q in questions_agent.lister(did, limite=20) if q["statut"] == "répondue"]
+    return (f" REPRISE de la demande {did} ({d.get('statut', '')}). "
+            + (f"Où elle s'est arrêtée : {cr} " if cr else "")
+            + ("Réponses déjà données : " + " ; ".join(reponses) + ". " if reponses else "")
+            + "Ne refais pas ce qui existe déjà (scénario BDD, script, keywords, run) : vérifie l'état réel dans l'atelier "
+              "et reprends à la première étape non faite.")
+
+
 def dossier_kotlin() -> str:
-    """Projet Kotlin du dépôt de tests (fiche de l'application : automatisation.projet_kotlin ; défaut « uiautomator »)."""
+    """Projet Kotlin (UI Automator), sous une forme que projet.safe_path accepte :
+    - l'application déclare un dépôt pour uiautomator (Paramètres › Dépôts) : son dossier, chemin absolu (le projet Kotlin
+      est à sa racine, ou dans automatisation.projet_kotlin à l'intérieur) ;
+    - sinon : automatisation.projet_kotlin du dépôt de tests (défaut « uiautomator »), relatif au projet."""
     from atelier.discovery import carte
+    from atelier.domain import projet
 
     try:
         cfg = carte.config_app() if carte.app_courante() else {}
     except Exception:  # noqa: BLE001
         cfg = {}
-    return ((cfg or {}).get("automatisation") or {}).get("projet_kotlin") or "uiautomator"
+    sous = str(((cfg or {}).get("automatisation") or {}).get("projet_kotlin") or "").strip().strip("/\\")
+    d = next((x for x in projet.depots_application() if "uiautomator" in x["technologies"] and x.get("dossier")), None)
+    if d:
+        base = Path(d["dossier"]).expanduser()
+        base = base if base.is_absolute() else projet.PROJECT_DIR / base
+        return (base / sous if sous else base).resolve().as_posix()
+    return sous or "uiautomator"
+
+
+def relatif_projet(p: Path) -> str:
+    """Chemin affiché : relatif au projet de tests s'il y est, sinon absolu (dépôt dédié d'une technologie)."""
+    from atelier.domain import projet
+
+    p = Path(p).resolve()
+    try:
+        return p.relative_to(projet.PROJECT_DIR.resolve()).as_posix()
+    except ValueError:
+        return p.as_posix()
 
 
 def _cles_parcours(reference: str) -> list[str]:
@@ -215,7 +260,8 @@ def resoudre(entree: str, reference: str, xray=None) -> dict:
 
 
 def automatiser(entree: str, reference: str, technologie: str = "", tests: list[str] | None = None, xray=None,
-                mode: str = "", rechercher_existant: bool = True, executer: bool = True, ecran: str = "") -> dict:
+                mode: str = "", rechercher_existant: bool = True, executer: bool = True, ecran: str = "",
+                reprise: str = "", precisions: str = "") -> dict:
     """Dépose la demande d'automatisation dans la boîte de l'atelier : le MCP la prend (atelier_demande_suivante).
     tests : sélection parmi le périmètre (vide = tous ; en expression libre, vide = concevoir depuis la demande).
     mode : boite / cli (vide = réglage du projet). rechercher_existant / executer : options de l'expression libre
@@ -243,6 +289,12 @@ def automatiser(entree: str, reference: str, technologie: str = "", tests: list[
             texte = texte.replace("5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; ", "")
         titre = f"Automatiser ({techno}) : {p['libelle']} {reference if entree != 'libre' else ''} — {len(choisis)} test(s)".replace("  ", " ")
     cles = [t["cle"] for t in choisis]
+    if reprise:  # reprise d'une automatisation échouée ou interrompue, depuis son écran de suivi
+        texte += consigne_reprise(reprise)
+        titre = f"Reprise · {titre}"
+    precisions = " ".join(str(precisions or "").split())[:2000]
+    if precisions:
+        texte += f" Précisions de l'automaticien (elles priment) : {precisions}"
     if not mode and boite_cursor.envoi() == "lien":
         # envoi jamais réglé (« lien » par défaut) : l'automatisation passe par le MCP, la demande attend donc dans la boîte
         # (atelier_demande_suivante) au lieu d'être refusée

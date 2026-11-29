@@ -51,7 +51,11 @@ non-régression → Test Executions → résultats de qualification. Moteur : `a
    critiques par criticité ou étiquette). Le QA accepte, écarte (justifié) ou ajoute, puis **valide** : le périmètre est
    figé pour ce build.
 5. **Exécution** : « Envoyer à Execution Center » crée une campagne avec les tests automatisés retenus (rien n'est
-   lancé) ; les tests manuels s'exécutent dans Xray. Un test compte comme exécuté pour le build si son dernier résultat
+   lancé) ; les tests manuels s'exécutent dans Xray. « Lancer » ouvre d'abord une confirmation (2026-11-26,
+   builds.preparation_campagne) : les tests Robot qui partent rangés par catégorie du périmètre figé, les tests manuels
+   laissés à Xray, les clés sans automatisation, les exclusions, l'exécution Xray visée, plateformes et environnement,
+   les jeux de données (modifiables pour ce run ou gardés dans le code) et la mise à jour du graphe ; refusé si le
+   périmètre a été rouvert. Le lancement de la campagne TNR (Plans de test) passe par la même confirmation. Un test compte comme exécuté pour le build si son dernier résultat
    Xray est postérieur à la réception du build. « Actualiser depuis Xray », dans la vue du build, relit les Test Executions créées
    depuis la réception du build (statuts posés dans Xray) et recalcule les résultats ; la date de la dernière lecture
    est affichée.

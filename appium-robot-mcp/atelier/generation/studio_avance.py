@@ -222,6 +222,12 @@ def appliquer_correction(locator_id: str, nouvelle_valeur: str, version_lue: str
     entete = f"&{{LOC_{l['ecran'].upper()}_{l['plateforme'].upper()}}}"
     lignes, dans, remplace = avant.splitlines(), False, 0
     for i, ligne in enumerate(lignes):
+        if l.get("scalaire"):  # « ${NOM}    css=… » (pages générées par l'atelier) : la valeur suit le nom de la variable
+            nouvelle = re.sub(rf"^(\$\{{{re.escape(l['variable'])}\}}\s{{2,}}){re.escape(l['valeur'])}(?=\s{{2,}}|$)",
+                              lambda mo: mo.group(1) + nouvelle_valeur, ligne)
+            if nouvelle != ligne:
+                lignes[i], remplace = nouvelle, remplace + 1
+            continue
         if ligne.startswith("&{"):
             dans = ligne.split()[0] == entete
         elif not ligne.startswith("..."):

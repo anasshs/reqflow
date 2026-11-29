@@ -22,16 +22,13 @@ def _vide(v) -> bool:
 
 
 def alleger(obj):
-    """Copie sans valeurs vides ni doublons consécutifs dans les listes ; le reste est inchangé."""
+    """Copie sans valeurs vides dans les dictionnaires ; les listes gardent tous leurs éléments, dans l'ordre (deux
+    résultats identiques qui se suivent sont deux résultats : en retirer un fausserait les comptes de l'agent)."""
     if isinstance(obj, dict):
         out = {k: alleger(v) for k, v in obj.items()}
         return {k: v for k, v in out.items() if not _vide(v)}
     if isinstance(obj, list):
-        out = []
-        for v in (alleger(x) for x in obj):
-            if not out or v != out[-1]:
-                out.append(v)
-        return out
+        return [alleger(x) for x in obj]
     return obj
 
 

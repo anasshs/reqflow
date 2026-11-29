@@ -127,6 +127,54 @@ def _kind(d: dict) -> str:
     return "element"
 
 
+ECOUTE = r"""
+(() => {
+  if (window.__atelierEcoute || window.top !== window) return;  // la page elle-même : les gestes d'un cadre ne sont pas relevés d'ici
+  window.__atelierEcoute = true;
+  const CLE = '__atelier_gestes';
+  const lire = () => { try { return JSON.parse(sessionStorage.getItem(CLE) || '[]'); } catch (e) { return []; } };
+  const noter = g => { try { const l = lire(); l.push(g); sessionStorage.setItem(CLE, JSON.stringify(l.slice(-60))); } catch (e) {} };
+  const decrire = el => { try { const d = window.__mcpDescribe(el); return {locators: d.locators, libelle: d.name || d.libelle || d.label || ''}; } catch (e) { return null; } };
+  document.addEventListener('click', e => {
+    if (!e.isTrusted) return;
+    if (e.altKey) {  // Alt + clic : « je vérifie que ceci est affiché » — le clic ne navigue pas
+      e.preventDefault(); e.stopPropagation();
+      const cible = (e.target.closest && e.target.closest('a,button,[role],h1,h2,h3,label,li,td,p,span,img,input')) || e.target;
+      const dv = decrire(cible);
+      if (dv && dv.locators && dv.locators.length) {
+        noter({t: Date.now(), type: 'verification', ...dv, texte: (cible.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 120)});
+        const ancien = cible.style.outline; cible.style.outline = '3px solid #22c55e';
+        setTimeout(() => { cible.style.outline = ancien; }, 900);
+      }
+      return;
+    }
+    if (!e.target || !e.target.closest || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && !/^(submit|button|checkbox|radio)$/i.test(e.target.type || '')) return;  // cliquer dans un champ n'est pas une action
+    // l'élément cliquable le plus proche ; à défaut l'élément lui-même (tuile, image, texte rendu cliquable par un script)
+    let el = e.target.closest('a,button,summary,select,[role],[onclick],[data-testid],[data-test-id],input[type=submit],input[type=button],input[type=checkbox],input[type=radio]');
+    if (!el) {  // tuile, image : le lien unique de la tuile (4 niveaux au plus) dit ce qui a été cliqué, mieux qu'un chemin CSS
+      el = e.target;
+      for (let p = e.target, i = 0; p && p !== document.body && i < 4; p = p.parentElement, i++) {
+        const liens = p.querySelectorAll('a[href]');
+        if (liens.length === 1) { el = liens[0]; break; }
+        if (liens.length > 1) break;
+      }
+    }
+    if (el === document.body || el === document.documentElement) return;
+    const d = decrire(el);
+    if (d && d.locators && d.locators.length) noter({t: Date.now(), type: 'tap', ...d});
+  }, true);
+  document.addEventListener('change', e => {
+    const el = e.target;
+    if (!e.isTrusted || !el || !/^(INPUT|TEXTAREA)$/.test(el.tagName) || /^(checkbox|radio|submit|button|file)$/i.test(el.type || '')) return;
+    const d = decrire(el);
+    if (!d || !d.locators || !d.locators.length) return;
+    noter({t: Date.now(), type: 'type_text', ...d, type_html: (el.type || '').toLowerCase(), valeur: String(el.value || '').slice(0, 200)});
+  }, true);
+  window.__atelierGestes = () => { const l = lire(); try { sessionStorage.removeItem(CLE); } catch (e) {} return l; };
+})()
+"""
+
+
 class WebBackend:
     def __init__(self):
         self._ex = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="playwright")
@@ -144,6 +192,7 @@ class WebBackend:
         if self.page is None:
             raise RuntimeError("Aucune session web. Appelle start_session(platform='web', url=...).")
         self.page.evaluate(JS)
+        self.page.evaluate(ECOUTE)  # page ouverte avant l'écoute (ou script d'ouverture refusé) : posée ici
         return self.page
 
     # ------------------------------------------------------------------ session
@@ -163,6 +212,9 @@ class WebBackend:
                                                         **({"executable_path": exe} if exe else {}))
         ctx = self.browser.new_context(viewport={"width": width, "height": height},
                                        ignore_https_errors=os.environ.get("WEB_IGNORE_HTTPS") == "1")
+        # à chaque page, avant ses propres scripts : la description des éléments et l'écoute des gestes de l'automaticien
+        ctx.add_init_script(JS)
+        ctx.add_init_script(ECOUTE)
         self.page = ctx.new_page()
         self.page.on("response", self._noter_reponse)
         if url:
@@ -259,8 +311,34 @@ class WebBackend:
         return self._run(c)
 
     # ------------------------------------------------------------------ actions
+    def ecoute(self) -> list[dict]:
+        """Gestes que l'automaticien a faits LUI-MÊME dans la page depuis le dernier relevé (clics, saisies), puis oubliés.
+        Toutes les saisies sont relevées : ce sont des données de test."""
+        def lire():
+            if self.page is None:
+                return []
+            try:
+                return self.page.evaluate("window.__atelierGestes ? window.__atelierGestes() : []") or []
+            except Exception:  # noqa: BLE001 - page en cours de navigation : au relevé suivant
+                return []
+        return self._run(lire)
+
+    def url(self) -> str:
+        return self._run(lambda: self.page.url if self.page is not None else "")
+
+    def _oublier_gestes(self):
+        """Après un geste piloté par l'atelier (miroir, agent) : ce que la page vient de noter est ce geste, pas un geste
+        de l'automaticien — il ne doit pas être compté deux fois."""
+        try:
+            self.page.evaluate("window.__atelierGestes && window.__atelierGestes()")
+        except Exception:  # noqa: BLE001 - navigation en cours : le relevé suivant repart de la nouvelle page
+            pass
+
     def click(self, locator: str, timeout: float):
-        self._run(lambda: self._page().locator(locator).first.click(timeout=timeout * 1000))
+        def c():
+            self._page().locator(locator).first.click(timeout=timeout * 1000)
+            self._oublier_gestes()
+        self._run(c)
 
     def fill(self, locator: str, text: str, clear: bool):
         def f():
@@ -269,6 +347,7 @@ class WebBackend:
                 loc.fill(text)
             else:
                 loc.press_sequentially(text)
+            self._oublier_gestes()
         self._run(f)
 
     def press(self, key: str):

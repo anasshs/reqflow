@@ -64,6 +64,15 @@ def _env_serveur(port: int) -> dict:
     return env
 
 
+def python_atelier() -> str:
+    """Python qui lance le serveur MCP : celui de l'environnement de l'atelier (.venv, dépendances garanties par
+    l'assistant), sinon celui qui fait tourner l'interface."""
+    for v in (projet.RACINE_OUTIL / ".venv" / "Scripts" / "python.exe", projet.RACINE_OUTIL / ".venv" / "bin" / "python"):
+        if v.exists():
+            return str(v)
+    return sys.executable
+
+
 def entree(port: int, agent: str = "cursor") -> dict:
     """Entrée « appium-robot » : Python de l'atelier (son environnement virtuel), server.py, interface locale ;
     en mode HTTP (Cursor seulement), l'URL du serveur MCP que l'atelier a démarré."""
@@ -71,8 +80,8 @@ def entree(port: int, agent: str = "cursor") -> dict:
         return {"url": url_http()}
     if agent == "claude_code":  # format de Claude Code : type explicite
         return ({"type": "http", "url": url_http()} if port_http()
-                else {"type": "stdio", "command": sys.executable, "args": [str(projet.RACINE_OUTIL / "server.py")], "env": _env_serveur(port)})
-    return {"command": sys.executable, "args": [str(projet.RACINE_OUTIL / "server.py")], "env": _env_serveur(port)}
+                else {"type": "stdio", "command": python_atelier(), "args": [str(projet.RACINE_OUTIL / "server.py")], "env": _env_serveur(port)})
+    return {"command": python_atelier(), "args": [str(projet.RACINE_OUTIL / "server.py")], "env": _env_serveur(port)}
 
 
 def config(port: int) -> dict:
@@ -235,6 +244,37 @@ def installer(agent: str, port: int) -> dict:
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
     os.replace(tmp, f)
     return {"agent": agent, "fichier": str(f), "sauvegarde": sauvegarde}
+
+
+def preparer_au_lancement(port: int) -> dict:
+    """Liaison avec l'agent prête dès le lancement (et à chaque changement de projet), sans clic : l'entrée MCP
+    « appium-robot » de Claude Code (.mcp.json du projet de tests) et de Cursor (~/.cursor/mcp.json) est installée ou
+    remise à jour si besoin (autres serveurs conservés, sauvegarde .bak) ; les règles du projet manquantes sont copiées
+    (un fichier modifié localement n'est jamais écrasé). Rend ce qui a été fait, pour le dire à l'utilisateur."""
+    fait, erreurs = [], []
+    try:
+        e = etat(port)
+    except Exception as ex:  # noqa: BLE001 — projet illisible : rien n'est touché
+        return {"fait": [], "erreurs": [str(ex)]}
+    for a in ("claude_code", "cursor"):
+        x = e["agents"][a]
+        if x["erreur"] or x["a_jour"] or (a == "cursor" and not x["dossier_agent"]):
+            continue  # fichier illisible : pas d'écriture à l'aveugle ; Cursor absent du poste : rien à configurer
+        if a == "cursor" and os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("ATELIER_TEST_CURSOR_HOME"):
+            continue  # pendant les tests, jamais la configuration Cursor réelle du poste (~/.cursor/mcp.json)
+        try:
+            installer(a, port)
+            fait.append(f"MCP {'Claude Code' if a == 'claude_code' else 'Cursor'} {'mis à jour' if x['installe'] else 'installé'}")
+        except Exception as ex:  # noqa: BLE001
+            erreurs.append(f"{a} : {ex}")
+    for nom, f in (("règles Claude Code", installer_regles_claude_code), ("règles Cursor", installer_regles)):
+        try:
+            r = f(False)
+            if r.get("copiees"):
+                fait.append(f"{nom} : {len(r['copiees'])} fichier(s) copié(s)")
+        except Exception as ex:  # noqa: BLE001
+            erreurs.append(f"{nom} : {ex}")
+    return {"fait": fait, "erreurs": erreurs}
 
 
 def installer_regles_claude_code(ecraser: bool = False) -> dict:

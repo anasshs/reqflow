@@ -50,6 +50,17 @@ class JiraClient:
             raise RuntimeError("JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN non configurés.")
         http("PUT", f"{self.base}/rest/api/3/issue/{key}", json.dumps({"fields": champs}).encode(), self._h())
 
+    def maj_etiquettes(self, key: str, ajouter: list[str] | None = None, retirer: list[str] | None = None):
+        """Ajoute / retire des étiquettes d'un ticket sans toucher aux autres (PUT …/issue/{key}, verbes « add » et
+        « remove » du champ labels). Une étiquette Jira ne contient pas d'espace."""
+        if not self.enabled:
+            raise RuntimeError("JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN non configurés.")
+        ops = [{"remove": e} for e in retirer or []] + [{"add": e} for e in ajouter or []]
+        if any(" " in str(e) for e in ajouter or []):
+            raise ValueError("Une étiquette Jira ne peut pas contenir d'espace.")
+        if ops:
+            http("PUT", f"{self.base}/rest/api/3/issue/{key}", json.dumps({"update": {"labels": ops}}).encode(), self._h())
+
     def champs_type(self, projet: str, type_ticket: str) -> list[dict]:
         """Champs de création d'un type de ticket du projet (createmeta) : id, nom, type, valeurs autorisées.
         Lecture seule ; sert à proposer les valeurs réelles de Jira (ex. « Type de campagne » d'un Test Plan)."""

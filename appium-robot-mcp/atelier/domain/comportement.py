@@ -318,6 +318,13 @@ def _decider(mid: str, collection: str, eid: str, decision: str, motif: str, aut
     el["validation"] = decision
     if decision == "validé":
         el["valide_par"] = auteur
+        if collection == "transitions":  # la QA confirme « depuis A, cette action mène à B » : tout l'énoncé est établi
+            el["postconditions_a_confirmer"] = False
+            for coll, k in (("actions", el.get("action")), ("etats", el.get("de")), ("etats", el.get("vers"))):
+                x = m[coll].get(k) if k else None
+                if x is not None and x.get("validation") not in ("validé", "rejeté") and x.get("provenance") == "déduit":
+                    x.update(validation="validé", valide_par=auteur, maj=_maintenant())
+                    x["confiance"], x["niveau"] = confiance(x), niveau(x)
     if motif:
         el["motif_rejet"] = motif
     el["maj"] = _maintenant()
@@ -364,7 +371,8 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> di
         if not lib or ("conditions", lib.casefold()) in rejetes or any(c.get("libelle", "").casefold() == lib.casefold() for c in m["conditions"].values()):
             continue
         cid = _id_libre(m, "conditions", "C", lib)
-        m["conditions"][cid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", libelle=lib)
+        m["conditions"][cid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", libelle=lib,
+                                       regle_profil=str(p.get("regle_profil") or "")[:500])
         ajoutes.append(f"conditions/{cid}")
     for p in propositions.get("etats") or []:
         nom = str(p.get("nom") or "").strip()
@@ -373,7 +381,8 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> di
         eid = _id_libre(m, "etats", "E", nom)
         m["etats"][eid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", nom=nom,
                                   type=p.get("type") if p.get("type") in TYPES_ETAT else "metier", ecran=str(p.get("ecran") or ""),
-                                  description=str(p.get("description") or ""), initial=False, final=bool(p.get("final")))
+                                  description=str(p.get("description") or ""), initial=False, final=bool(p.get("final")),
+                                  regle_profil=str(p.get("regle_profil") or "")[:500])
         ajoutes.append(f"etats/{eid}")
     noms = {e.get("nom", "").casefold(): k for k, e in m["etats"].items()}
     conds = {c.get("libelle", "").casefold(): k for k, c in m["conditions"].items()}
@@ -384,15 +393,27 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> di
             ignores.append(f"transition {p.get('de')} → {p.get('vers')} : état inconnu")
             continue
         garde = p.get("garde") if p.get("garde") in m["conditions"] else conds.get(str(p.get("garde") or "").casefold(), "")
+        lib_action = str(p.get("action") or "").strip()
+        issue = ("fausse" if p.get("issue") == "fausse" else "vraie") if garde else ""
+        meme = next((k for k, x in m["transitions"].items() if x.get("de") == de and x.get("vers") == vers and (x.get("garde") or "") == garde
+                     and (x.get("issue") or "") == issue
+                     and (m["actions"].get(x.get("action") or "", {}).get("libelle", "").casefold() == lib_action.casefold())), None)
+        if meme:  # déjà au modèle (ou déjà rejetée par la QA) : jamais recréée en « -2 »
+            ignores.append(f"transition {p.get('de')} → {p.get('vers')} : " + ("déjà rejetée par la QA" if m["transitions"][meme].get("validation") == "rejeté" else "déjà au modèle"))
+            continue
         tid = _id_libre(m, "transitions", "T", f"{de}-{vers}-{p.get('action', '')}")
         aid = ""
-        if str(p.get("action") or "").strip():
-            aid = _id_libre(m, "actions", "A", p["action"])
-            m["actions"][aid] = element("déduit", source, auteur="ia", libelle=str(p["action"]).strip(), ecran=m["etats"][de].get("ecran", ""))
+        if lib_action:
+            ecran_de = m["etats"][de].get("ecran", "")
+            aid = next((k for k, x in m["actions"].items() if x.get("libelle", "").casefold() == lib_action.casefold() and x.get("ecran", "") == ecran_de
+                        and x.get("validation") != "rejeté"), "")
+            if not aid:
+                aid = _id_libre(m, "actions", "A", p["action"])
+                m["actions"][aid] = element("déduit", source, auteur="ia", libelle=lib_action, ecran=ecran_de)
         m["transitions"][tid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", de=de, vers=vers,
-                                        action=aid, evenement="", garde=garde, issue=("fausse" if p.get("issue") == "fausse" else "vraie") if garde else "",
+                                        action=aid, evenement="", garde=garde, issue=issue,
                                         preconditions="", postconditions=str(p.get("postconditions") or ""), priorite="normale",
-                                        postconditions_a_confirmer=True)
+                                        postconditions_a_confirmer=True, regle_profil=str(p.get("regle_profil") or "")[:500])
         ajoutes.append(f"transitions/{tid}")
     m.setdefault("revisions_proposees", [])
     for r in propositions.get("revisions") or []:  # révisions de scénarios : proposées, jamais appliquées

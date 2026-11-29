@@ -58,3 +58,13 @@ def test_execution_et_routes(projet, monkeypatch, tmp_path):
     assert c.get("/api/qaflow/execution").status_code == 200
     r = c.get("/api/qaflow/activite")
     assert r.status_code == 200 and set(r.json()) == {"taches", "compteurs"}
+
+
+def test_libelle_des_runs():
+    from atelier.execution.historique import libelle
+
+    assert libelle({"target": "tests"}) == "Tous les tests"
+    assert libelle({"target": "tests/virement/virement_simple.robot"}) == "Virement simple"
+    assert libelle({"target": "tests/a.robot tests/b.robot tests/c.robot"}) == "A, B + 1 autre(s)"
+    assert libelle({"target": "tests", "tests": ["tests/c.robot::Connexion valide", "Connexion refusée"]}) == "Connexion valide + 1 autre(s)"
+    assert libelle({"campagne_nom": "TNR 4.4"}) == "TNR 4.4"

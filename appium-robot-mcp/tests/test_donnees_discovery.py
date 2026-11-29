@@ -197,7 +197,7 @@ def test_outils_mcp_et_saisie_par_reference(ref, monkeypatch):
     r = facade.discovery_donnees_pour_champs([{"libelle": "Référence du dossier"}])
     assert r["champs"][0]["valeur"] == "D-0042"
     saisies, publies = [], []
-    monkeypatch.setattr(apprentissage, "action_mcp", lambda nom, locator, fn: fn())
+    monkeypatch.setattr(apprentissage, "action_mcp", lambda nom, locator, fn, affiche="": fn())
     monkeypatch.setattr(actions.session, "montrer_cible", lambda *a: None)
     monkeypatch.setattr(actions.session, "is_web", lambda: True)
     monkeypatch.setattr(actions.session, "webb", lambda: type("W", (), {"fill": lambda self, l, t, c: saisies.append(t)})())

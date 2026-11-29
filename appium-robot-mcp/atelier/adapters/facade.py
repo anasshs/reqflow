@@ -147,7 +147,14 @@ def type_text(locator: str, text: str, clear: bool = True, hide_keyboard: bool =
         reel = donnees.resoudre_saisie(text, locator)  # la valeur réelle ne revient ni à l'agent ni dans les événements
         return actions.type_text(locator, reel, clear, hide_keyboard, affiche=text)
 
-    return apprentissage.action_mcp("type_text", locator, saisir)
+    r = apprentissage.action_mcp("type_text", locator, saisir, affiche=text)
+    try:  # saisie d'une donnée du référentiel : consignée dans la session (le BDD généré la reprendra)
+        from atelier.discovery import sessions_discovery
+
+        sessions_discovery.noter_saisie_agent(locator, text)
+    except Exception:  # noqa: BLE001 — la consignation ne fait jamais échouer la saisie
+        pass
+    return r
 
 
 @outil
@@ -540,13 +547,24 @@ def mbt_deposer_propositions(modele: str, propositions: dict) -> dict:
     """Dépose des propositions d'enrichissement du modèle (Cursor ou autre IA) : {"etats": [{nom, type, justification}],
     "transitions": [{de, vers, action, garde, issue, justification}], "conditions": [{libelle, justification}],
     "incoherences": [texte], "revisions": [{scenario, proposition}]} (révisions de scénarios : proposées, jamais appliquées). Toujours « déduit » et « à valider » : rien n'est confirmé sans le QA. Ne jamais inventer un
-    message d'erreur ni une règle absente des textes fournis par mbt_modele."""
-    from atelier.domain import comportement
+    message d'erreur ni une règle absente des textes fournis par mbt_modele.
+    Un état, une transition ou une condition qui découle DIRECTEMENT d'une règle déclarée du profil de l'application porte
+    "regle_profil": "<la règle, texte exact fourni>" : cette règle (déclarée par l'automaticien) le valide, aucune question.
+    Pour un élément DÉJÀ au modèle : "citations": [{"element": "transitions/<id>", "regle_profil": "<texte exact>",
+    "sens": "confirme" | "contredit"}] — la règle le valide, ou le rejette (comportement contraire à la règle).
+    Rapprochement : "verifications": [{"regle": "<identifiant R-… ou regle:…>", "texte", "statut": "observé" | "supposé",
+    "preuve" (obligatoire pour observé), "scenarios": [clés BDD existantes], "donnees": [données de référence], "ecart"}] —
+    rangées sous leur règle ; une vérification = une chose constatable (action, effet, message, absence, état, calcul,
+    donnée obligatoire). La liste déposée pour une règle remplace la découpe précédente de l'agent.
+    CONSTAT d'une session sur une vérification existante : {"regle": "R-…", "id": "V-…", "statut": "observé", "preuve",
+    "ecart"} — met à jour cette seule vérification (statut, preuve), sans toucher à la découpe."""
     from atelier.intelligence import mbt
 
-    r = comportement.deposer_propositions(modele, propositions or {}, source="Cursor (MCP)")
+    r = mbt.deposer_propositions(modele, propositions or {}, source="Cursor (MCP)")
     mbt.vider_cache()
-    return {"ajoutes": r["ajoutes"], "ignores": r["ignores"], "modele": mbt.resume(r["modele"])}
+    return {"ajoutes": r["ajoutes"], "ignores": r["ignores"], "valides_par_le_profil": r.get("valides_par_le_profil", []),
+            "verifications": r.get("verifications", {}), "equivalences_retenues": r.get("equivalences", 0),
+            "modele": mbt.resume(r["modele"])}
 
 
 @outil
@@ -808,6 +826,17 @@ def plan_de_test(module: str) -> dict:
 
 
 @outil
+def discovery_verifier(locator: str, mode: str = "texte", attendu: str = "", nom: str = "") -> dict:
+    """Vérification du déroulé, pendant une session Discovery : l'élément « locator » est affiché (mode « visible ») ou il
+    affiche un texte (mode « texte » : le texte constaté, ou « attendu » s'il est donné). Sert à prouver le résultat attendu
+    du parcours (sa condition d'arrêt) : la valeur devient une donnée ATTENDU_… du jeu de données, et le scénario BDD
+    généré porte l'assertion à cet endroit. N'agit pas sur l'écran."""
+    from atelier.discovery import sessions_discovery
+
+    return sessions_discovery.verifier(locator, mode, None, attendu or None, "", nom)
+
+
+@outil
 def discovery_terminer() -> dict:
     """Termine la session Discovery en cours : résultats (nouveaux écrans, transitions, comportements, endpoints,
     actions refusées) et propositions en attente de validation."""
@@ -832,10 +861,20 @@ def studio_socle(module: str = "", env: str = "") -> dict:
     module : filtre sur l'écran ou la catégorie."""
     from atelier.generation import structure_depot, studio
 
+    from atelier.generation import maintenance
+
     f = (module or "").lower()
-    kws = [{k: x[k] for k in ("nom", "documentation", "fichier", "categorie", "utilisations", "doublon", "wrapper_1_1", "plateformes")}
+    try:
+        pr = maintenance.prouves()
+    except Exception:  # noqa: BLE001 — sans preuve lisible : rien n'est marqué prouvé
+        pr = {"keywords": set(), "locators": set()}
+    kws = [{**{k: x[k] for k in ("nom", "documentation", "fichier", "categorie", "utilisations", "doublon", "wrapper_1_1", "plateformes")},
+            "prouve": x["id"] in pr["keywords"]}
            for x in studio.keywords() if not f or f in x["categorie"].lower() or f in x["nom"].lower()]
-    locs = [{k: x[k] for k in ("ecran", "cle", "plateforme", "valeur", "etat", "fichier")} for x in studio.locators() if not f or f in x["ecran"]]
+    locs = [{**{k: x[k] for k in ("ecran", "cle", "plateforme", "valeur", "etat", "fichier")}, "prouve": (x["ecran"], x["cle"]) in pr["locators"]}
+            for x in studio.locators() if not f or f in x["ecran"]]
+    kws.sort(key=lambda x: not x["prouve"])  # prouvés d'abord : ce qui marche déjà en run réel
+    locs.sort(key=lambda x: not x["prouve"])
     envs = jdd.environnements()
     e = env or (envs[0] if envs else "")
     return {"keywords": kws, "locators": locs, "environnement": e, "jeux": jdd.lister(e) if e else [],
@@ -844,6 +883,8 @@ def studio_socle(module: str = "", env: str = "") -> dict:
                             "Gherkin français + Page Object Model : locators / keywords / scénarios séparés",
                             "INITIALISATION : Initialiser Le Test    &{JDD_<NOM>} ; aucune donnée littérale dans le scénario",
                             "réutiliser les keywords du socle ; jamais de wrapper 1:1 par élément",
+                            "réutiliser EN PRIORITÉ ce qui est « prouve » : keywords et locators utilisés par des tests fiabilisés "
+                            "(réussis en run réel, validés) ; en créer un autre seulement si aucun prouvé ne convient",
                             "une suite par parcours métier : studio_generer_depuis_bdd choisit la suite du parcours et y ajoute le test (« ajout ») ; ne pas imposer un autre chemin",
                             "tags : clé Xray + tags fonctionnels (smoke, e2e, negatif, consomme_donnee)",
                             "tout script écrit entre en revue technique : l'automaticien l'approuve dans l'atelier"]}
@@ -974,6 +1015,8 @@ def studio_generer_depuis_bdd(cle: str, ecrire: bool = False, chemin: str = "", 
     from atelier.generation import bdd, structure_depot, studio, technologies
 
     m = bdd._exiger(cle)
+    if not technologie and technologies.par_defaut() not in ("robot-appium", "robot-web", "robot-selenium", "robot-api"):
+        technologie = technologies.par_defaut()  # application réglée sur une technologie native : jamais une suite Robot par défaut
     if technologie:
         t = technologies.obtenir(technologie)
         g = t.generer(m)
@@ -990,6 +1033,13 @@ def studio_generer_depuis_bdd(cle: str, ecrire: bool = False, chemin: str = "", 
     g["structure"] = structure_depot.controler(g["chemin"], g["contenu"])  # rangé comme le reste du dépôt ?
     if ecrire:  # suite (création, ajout au parcours, ou remplacement explicite si elle ne porte que ce test) + pages
         g = bdd.ecrire_generation(m, g, remplacer, "cursor")
+        try:  # les autres tests qui partagent la suite ou les pages écrites : à rejouer, jamais cassés
+            from atelier.generation import maintenance
+
+            ids = [f"{g['chemin']}::{sc.get('nom')}" for sc in m.get("scenarios") or [] if sc.get("nom")]
+            g["tests_impactes"] = maintenance.tests_impactes(ids)["a_rejouer"]
+        except Exception:  # noqa: BLE001 — dépôt illisible : la génération reste valable
+            g["tests_impactes"] = []
     return g
 
 
@@ -1446,6 +1496,43 @@ def atelier_demande_terminee(id: str, resume: str = "", echec: bool = False) -> 
     from atelier.integrations import boite_cursor
 
     return boite_cursor.terminer(id, resume, echec)
+
+
+@outil
+def atelier_question(question: str, nature: str = "metier", options: list[str] | None = None, contexte: str = "",
+                     proposition: str = "", demande: str = "", attente_s: int = 50) -> dict:
+    """Pose une question à l'automaticien SANS arrêter la demande : il répond dans QAFlow (Travail de l'agent en direct).
+    À utiliser quand il te manque une information pour avancer, au lieu de terminer en échec. nature : jdd (jeu de
+    données), metier (règle ou attendu métier), choix (options : au moins deux réponses possibles), validation (une
+    hypothèse à confirmer), autre. question : UNE phrase courte (20 mots au plus), fermée, en termes métier, sans chemin
+    de fichier ni paramètre technique (ex. « Je remplace le keyword vide « Panier avec e-mail s'affiche » par son
+    implémentation ? ») ; proposition : ce que tu feras si on te dit oui, en une phrase ; contexte : les détails
+    techniques (fichiers, keywords, erreurs), affichés repliés.
+    demande : identifiant DC-… de la demande. Attend jusqu'à attente_s secondes (55 au plus) : si la réponse est encore
+    « ouverte », appelle atelier_reponse(id). Ne demande jamais de secret (mot de passe, code) : seulement sa référence."""
+    from atelier.integrations import questions_agent
+
+    q = questions_agent.poser(question, nature, options, contexte, proposition, demande)
+    return _reponse_agent(questions_agent.attendre(q["id"], attente_s))
+
+
+@outil
+def atelier_reponse(id: str, attente_s: int = 50) -> dict:
+    """Attend la réponse de l'automaticien à une question posée par atelier_question (55 s au plus par appel). Tant que
+    « statut » vaut « ouverte », rappelle cet outil ; « répondue » : continue avec « reponse » / « choix » ; « annulée » ou
+    « expirée » : n'attends plus, termine en laissant la question dans ton compte rendu."""
+    from atelier.integrations import questions_agent
+
+    return _reponse_agent(questions_agent.attendre(id, attente_s))
+
+
+def _reponse_agent(q: dict) -> dict:
+    suite = {"ouverte": "Pas encore de réponse : rappelle atelier_reponse(id) (ne termine pas la demande).",
+             "répondue": "Continue la demande avec cette réponse.",
+             "annulée": "L'automaticien ne répond pas à cette question : fais sans si c'est sûr, sinon termine en la citant.",
+             "expirée": "Sans réponse depuis 30 minutes : termine la demande en citant la question dans ton compte rendu."}
+    return {"id": q["id"], "statut": q["statut"], "reponse": q.get("reponse", ""), "choix": q.get("choix", ""),
+            "consigne": suite.get(q["statut"], "")}
 
 
 # =========================================================================== règles Cursor (V2, phase 2)

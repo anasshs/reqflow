@@ -49,10 +49,21 @@ seulement.
 - En navigation à la main, rien n'est interdit : la fenêtre signale seulement « hors périmètre ».
 
 ## Le déroulé
-- « Je navigue » : la fenêtre Discovery s'ouvre sur la plateforme du cadrage ; la session créée porte le parcours.
-- « Cursor navigue » : la demande cite l'identifiant du parcours. Cursor lit `discovery_parcours_cadre("PU-…")` puis
-  appelle `discovery_demarrer(parcours="PU-…")`. Le cadrage complète la configuration de la session (périmètre, point
-  de départ, profil de données, environnement) quand ces valeurs ne sont pas précisées.
+Qui navigue fixe le mode de la session (imposé par le parcours, l'agent ne le choisit pas) :
+- « Je navigue » (session guidée) : l'automaticien navigue sur le miroir de QAFlow ; la session créée porte le parcours.
+- « L'IA navigue, je confirme » (session assistée) : l'agent navigue ; chaque `tap` et chaque `type_text` attend la
+  décision de l'automaticien dans QAFlow (Confirmer / Refuser avec un motif que l'agent lit ; sans réponse en 3 minutes,
+  l'action n'est pas faite). L'agent (processus MCP) et QAFlow se parlent par le fichier `discovery/sessions/<id>.attente`.
+- « L'IA navigue seule » (session autonome) : l'agent va du point de départ au résultat attendu ; les actions sensibles
+  restent classées par l'atelier. L'ancien « Cursor navigue » vaut ce mode.
+
+Quand l'IA navigue, « Confier le déroulé » envoie la demande à l'agent choisi (Paramètres › IA de l'atelier). QAFlow ne
+prend pas le téléphone (un seul pilote) : l'agent ouvre la session, le miroir suit l'appareil. La demande dit :
+1. rejoindre le point de départ : écran connu de la carte (`goto_screen`, chemin le plus fiable depuis l'écran
+   d'ouverture) et, si la carte n'a pas de chemin complet (connexion à saisir), les étapes déjà automatisées du dépôt qui
+   y mènent (préambule « Given / And » des tests Robot qui arrivent sur cet écran), reprises en « Étant donné » ;
+2. avancer vers le résultat attendu, qui est la condition d'arrêt : dès qu'il est à l'écran, `discovery_verifier` le
+   prouve (assertion du scénario), puis `discovery_terminer`. Sans résultat attendu, l'IA ne peut pas naviguer.
 - À la fin de la session, les écrans traversés sont proposés au parcours, dans l'ordre et sans répétition.
 
 ## Ce qui entre dans le Knowledge Graph
@@ -78,6 +89,32 @@ Règles :
 
 L'agent ne crée ni ne modifie un cadrage.
 
+## Pendant la session : le compagnon (2026-11-26)
+À droite du miroir, « Pour compléter le parcours » relit chaque nouvel écran (atelier/discovery/compagnon.py, sans IA) :
+vérifications proposées d'un clic (titre de l'écran, libellés fixes ; une valeur qui change est vérifiée comme donnée du
+jeu, jamais en littéral), boutons jamais touchés depuis cet écran (branches que le graphe et le MBT ignorent encore),
+actions sensibles signalées sans être proposées, écrans du parcours pas encore visités et résultat attendu. Une ligne de
+données (opération, bénéficiaire : parsing.donnee_probable) n'est jamais proposée. Les questions de l'agent qui
+travaille en parallèle remontent ici (réponse dans son fil, la session continue).
+
+## Arrêter : fin de Discovery (2026-11-26)
+« Terminer et capturer » enchaîne sans autre clic (atelier/discovery/fin_discovery.py, bilan studio/fin_discovery/) :
+graphe (écrans et transitions de la session, écrans traversés rattachés au parcours) → modèle MBT du parcours reconstruit
+et analysé (chemins non couverts proposés à qualifier) → scénario BDD brouillon tiré du déroulé réel (actions, données,
+vérifications), rattaché au parcours ; un déroulé déjà couvert cite le test existant → « Automatiser » prêt dans la
+technologie par défaut de l'application (autre technologie au choix) : le lancement reste un clic. Une étape en erreur
+n'empêche ni les suivantes ni l'arrêt.
+
+## IA en parallèle sur un 2e appareil (2026-11-26)
+Une session par appareil (sessions_discovery.actives) : pendant que l'automaticien teste un parcours sur son téléphone,
+l'encadré « IA en parallèle » (visible quand un autre appareil Android est branché et libre) confie un autre parcours à
+l'agent, pour ce déroulé seulement (la fiche garde son pilote). Le 2e appareil passe par son propre serveur Appium
+(APPIUM_URL_PARALLELE, port 4725 par défaut, démarré au besoin, sans « session override » qui fermerait toutes les
+sessions) et son propre port UiAutomator2 (8250). Chaque processus retrouve sa session par l'appareil qu'il pilote ;
+le miroir d'une session suit son appareil ; celui de l'appareil de l'IA est en lecture seule. Prérequis : résultat
+attendu et écran de départ écrits dans la fiche du parcours. Limite : un run Robot lancé sur le serveur Appium habituel
+avec « session override » ferme la session Discovery ouverte sur ce même serveur.
+
 ## Limites connues
 - Le parcours utilisateur (ce document) et le « parcours de fonctionnalité » du menu Parcours (cycle de vie en dix
   étapes) sont deux objets distincts ; ils ne sont pas encore reliés l'un à l'autre.
@@ -85,3 +122,22 @@ L'agent ne crée ni ne modifie un cadrage.
 - Rôles : enregistrer, valider et archiver demandent le droit « construire » quand les rôles sont activés.
 - Vérifié sur une application fictive et sur un projet de simulation, avec un déroulé simulé (aucun device réel, aucune
   demande réelle à Cursor).
+
+## Même rendu quel que soit qui navigue, et actions autorisées par le parcours (2026-11-28)
+
+Leçons du déroulé IA Factorify (accueil → fiche produit → panier → paiement par carte) :
+
+- **Actions autorisées pendant le Discovery** (champ `actions_autorisees` du cadrage, fiche du parcours dans QAFlow) :
+  motif de la liste rouge (« checkout ») ou libellé d'action (« Ajouter au panier »). Pendant les sessions du parcours,
+  automaticien (miroir) ou agent (MCP) : ni liste rouge ni confirmation pour elles ; l'environnement doit toujours
+  permettre leur classe (invariant 6) ; jamais en exploration autonome. Décision humaine, journalisée.
+- **Contrôles avant de confier le parcours à l'IA** : les motifs de la liste rouge que l'objectif nomme (hors phrases
+  négatives) sont signalés, et repris dans `discovery_parcours_cadre` (`liste_rouge_sur_le_chemin`) pour que l'agent
+  pose sa question avant de naviguer.
+- **Page qui change après sa relecture** (paiement chargé dans la même page, écran mobile lent) : le geste est gardé
+  (20 s, même application, aucun autre geste entre-temps) et la prochaine observation enregistre la transition avec lui ;
+  en fin de session, le fil rattrape une transition manquante (geste puis écran) et la clé d'un locator « … >> nth=0 ».
+- **Écran d'arrivée** : un écran atteint après la dernière transition reste dans le chemin du parcours.
+- **Saisie de l'agent** (`type_text` avec `{{var:CLE}}`) consignée dans la session comme celles du miroir et du
+  navigateur : le BDD dit « je renseigne … avec la donnée … ».
+- **Remise à zéro** : la validation, les déroulés et l'écran d'arrivée partent aussi.

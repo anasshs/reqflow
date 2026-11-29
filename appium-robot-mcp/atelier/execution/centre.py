@@ -26,6 +26,7 @@ import platform
 import secrets
 import shutil
 import subprocess
+import time
 import sys
 import threading
 from datetime import datetime
@@ -124,6 +125,7 @@ class FileExecution:
 
     def _boucle(self):
         while True:
+            self._attendre_orphelins()
             with self._verrou:
                 if not self._tas:
                     self.en_cours = None
@@ -136,6 +138,28 @@ class FileExecution:
                     self.executer(job)
             except Exception:
                 pass  # l'adapter enregistre lui-même l'erreur dans l'historique
+
+
+    def _attendre_orphelins(self, pause_s: int = 10):
+        """Un run lancé avant un redémarrage de l'atelier tourne encore : le suivant attend sa fin (jamais deux runs à la
+        fois sur le téléphone). L'attente est dite sur le job en tête de file."""
+        from atelier.execution import historique, robot
+
+        try:  # rien à chercher si aucun run de l'historique n'est resté « en cours » (cas courant : réponse immédiate)
+            if not any(r["statut"] == "en cours" for r in historique.lister(20)):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        while True:
+            orphelins = robot.runs_orphelins()
+            if not orphelins:
+                return
+            with self._verrou:
+                for _, _, j in self._tas:
+                    j["etat"] = "Queued"
+                    j["attente"] = (f"Attend la fin du run {', '.join(o['run'] or str(o['pid']) for o in orphelins)}, lancé avant le "
+                                    "redémarrage de l'atelier (l'arrêter depuis le centre d'exécution pour passer).")
+            time.sleep(pause_s)
 
 
 FILE = FileExecution()
@@ -470,6 +494,8 @@ def params_campagne(c: dict, plateforme: str, dry_run: bool = False) -> dict:
     for k in ("jira_transition_start", "jira_transition_end", "jira_champs_execution"):
         if c.get(k):
             p[k] = c[k]
+    # délai proportionné : une heure ne suffit pas à une campagne de plus de ~25 tests mobiles (run tué, résultats perdus)
+    p["timeout_s"] = min(max(3600, 180 * len(c.get("tests") or [])), 6 * 3600)
     return {k: v for k, v in p.items() if v not in (None, "", [], {})}
 
 
@@ -585,7 +611,7 @@ def preuves(run_id: str) -> dict:
         raise KeyError(f"Run inconnu : {run_id}")
     fichiers = []
     for f in sorted(d.rglob("*")):
-        if f.is_file() and not f.name.endswith((".tmp", ".verrou")):
+        if f.is_file() and not f.name.endswith((".tmp", ".verrou")) and f.name != ".jdd_resolu.yaml":  # données résolues : jamais servies
             ext = f.suffix.lower()
             fichiers.append({"chemin": f.relative_to(projet.PROJECT_DIR).as_posix(), "nom": f.name, "taille": f.stat().st_size,
                              "type": "capture" if ext in (".png", ".jpg") else "rapport" if ext in (".html", ".xml") else "journal" if ext in (".jsonl", ".log", ".txt") else "donnée"})
@@ -626,19 +652,23 @@ def comparer(a: str, b: str) -> dict:
     return {"a": a, "b": b, "tests": lignes, "changements": sum(x["change"] for x in lignes)}
 
 
-def vue_ensemble() -> dict:
+def vue_ensemble(avec_instables: bool = True) -> dict:
+    """avec_instables=False : sans le taux de tests instables, qui demande tout le Knowledge Graph (plusieurs secondes,
+    jusqu'à 20 s à froid) ; les écrans qui ne l'affichent pas (QAFlow) s'en passent."""
     from atelier.execution import historique
 
     runs = historique.lister(200)
     reels = [r for r in runs if r.get("passes") is not None and not r.get("dry_run")]
     p, e = sum(r["passes"] for r in reels), sum(r["echecs"] for r in reels)
     durees = [(datetime.fromisoformat(r["fin"]) - datetime.fromisoformat(r["debut"])).total_seconds() for r in reels if r.get("debut") and r.get("fin")]
-    try:
-        from atelier.intelligence.strategie import mesures
+    instables = {"valeur": None, "detail": ""}
+    if avec_instables:
+        try:
+            from atelier.intelligence.strategie import mesures
 
-        instables = mesures()["taux_instables"]
-    except Exception:
-        instables = {"valeur": None, "detail": ""}
+            instables = mesures()["taux_instables"]
+        except Exception:
+            pass
     par = lambda k: {v: sum(1 for r in runs if (r.get(k) or "—") == v) for v in {r.get(k) or "—" for r in runs}}  # noqa: E731
     return {"kpi": {"executions": len(runs), "en_cours": sum(r["statut"] == "en cours" for r in runs) if not FILE.en_cours else 1,
                     "en_file": len(FILE.attente()), "passes": p, "echecs": e, "taux_reussite": round(100 * p / (p + e), 1) if p + e else None,
@@ -808,6 +838,132 @@ def vue_plans() -> dict:
                     "tests": tot["tests"], "reussi": tot["reussi"], "echec": tot["echec"], "non_execute": tot["non_execute"],
                     "taux_reussite": round(100 * tot["reussi"] / executes, 1) if executes else None,
                     "avancement": round(100 * executes / tot["tests"], 1) if tot["tests"] else None}}
+
+
+def _temps_statuts(type_: str, cle: str) -> dict | None:
+    """Temps passé dans chaque statut (historique des statuts) ; None si le ticket n'a pas encore été historisé."""
+    try:
+        from atelier.intelligence import performance_campagnes
+
+        return performance_campagnes.temps(type_, cle)
+    except Exception:  # noqa: BLE001 — l'historique ne bloque jamais le suivi du plan
+        return None
+
+
+def _cles_plans(e: dict) -> set:
+    """Clés des Test Plans d'une exécution de la copie locale (rangés en {cle, resume}, ou en clés seules)."""
+    return {x.get("cle") if isinstance(x, dict) else x for x in e.get("plans") or []}
+
+
+def plans_suivis() -> list[dict]:
+    """Les Test Plans dont l'application peut suivre les résultats : son plan TNR, celui du chatbot, ceux lus dans Xray,
+    et ceux que nomment les Test Executions de la copie locale. Lecture seule, sans appel à Xray."""
+    from atelier.discovery import carte
+    from atelier.intelligence import patrimoine_xray
+
+    pat = patrimoine_xray.charger() or {}
+    slug = carte.app_courante() if carte.app_courante() else ""
+    out: dict = {}
+
+    def poser(cle, **champs):
+        if cle:
+            out.setdefault(cle, {"cle": cle, "resume": "", "statut": "", "roles": [], "executions": 0})
+            roles = out[cle]["roles"] + [x for x in champs.pop("roles", []) if x not in out[cle]["roles"]]
+            out[cle].update({k: v for k, v in champs.items() if v}, roles=roles)
+
+    try:
+        from atelier.generation import tnr
+
+        poser(tnr.conventions().get("plan"), roles=["TNR"])
+    except Exception:  # noqa: BLE001 — conventions TNR illisibles : les autres plans restent
+        pass
+    try:
+        from atelier.chatbot import xray as cb_xray
+
+        poser(cb_xray.reglages()["plan"], roles=["Chatbot"])
+    except Exception:  # noqa: BLE001
+        pass
+    px = pat.get("plans_xray") or {}
+    for p in (px.get("plans") or []) if px.get("application") == slug else []:
+        poser(p["cle"], resume=p.get("resume", ""), statut=p.get("statut", ""))
+    for cle, p in (pat.get("plans_suivis") or {}).items():
+        if not slug or p.get("application") in ("", slug):
+            poser(cle, resume=p.get("resume", ""), statut=p.get("statut", ""), lu=p.get("date", ""))
+    for e in pat.get("executions") or []:
+        for x in e.get("plans") or []:
+            cle, resume = (x.get("cle"), x.get("resume", "")) if isinstance(x, dict) else (x, "")
+            if cle and (cle in out or (slug and slug in (e.get("applications") or []))):
+                poser(cle, resume=resume)
+                out[cle]["executions"] += 1
+    return sorted(out.values(), key=lambda p: (not p["roles"], -p["executions"], p["cle"]))
+
+
+def suivi_plan(cle: str) -> dict:
+    """Résultats d'UN Test Plan, d'après la copie locale de Xray : dernier statut de chaque test du plan, et évolution
+    dans le temps — après chaque Test Execution du plan (de la plus ancienne à la plus récente), combien de tests sont
+    réussis / en échec / autres / jamais exécutés. Rien n'est estimé : un test sans run compte « non exécuté »."""
+    from atelier.intelligence import patrimoine_xray
+
+    cle = str(cle or "").strip().upper()
+    pat = patrimoine_xray.charger() or {}
+    p = (pat.get("plans_suivis") or {}).get(cle) or next((q for q in (pat.get("plans_xray") or {}).get("plans") or [] if q.get("cle") == cle), None)
+    du_plan = set((p or {}).get("executions") or [])
+    es = sorted((e for e in pat.get("executions") or [] if e["cle"] in du_plan or cle in _cles_plans(e)), key=lambda e: e.get("cree") or "")
+    tests = list(dict.fromkeys((p or {}).get("tests") or [])) or sorted({t for e in es for t in (e.get("runs") or {})})
+    resumes = {**((p or {}).get("titres") or {}), **{t["cle"]: t.get("resume", "") for t in pat.get("tests") or [] if t.get("resume")}}
+    etat: dict = {t: "non_execute" for t in tests}      # classe courante de chaque test, mise à jour exécution après exécution
+    dernier: dict = {}
+    historique: dict = {t: [] for t in tests}
+    serie = []
+    for e in es:
+        runs = e.get("runs") or {}
+        ici = {"reussi": 0, "echec": 0, "autre": 0, "non_execute": 0}
+        for t in tests:
+            r = runs.get(t)
+            c = _classe_xray(r.get("statut")) if r else ""
+            historique[t].append(c)
+            if r:
+                ici[c] += 1
+                if c != "non_execute":
+                    etat[t] = c
+                    dernier[t] = {"statut": r.get("statut") or "", "date": (r.get("fin") or e.get("cree") or "")[:10], "execution": e["cle"]}
+        cumul = {k: sum(1 for v in etat.values() if v == k) for k in ("reussi", "echec", "autre", "non_execute")}
+        serie.append({"cle": e["cle"], "date": (e.get("cree") or "")[:10], "resume": e.get("resume", ""), "statut": e.get("statut", ""),
+                      "runs": sum(ici.values()), "dans_execution": ici, **cumul, "temps": _temps_statuts("TEST_EXECUTION", e["cle"])})
+    n = {k: sum(1 for v in etat.values() if v == k) for k in ("reussi", "echec", "autre", "non_execute")}
+    executes = n["reussi"] + n["echec"]
+    lignes = [{"cle": t, "resume": resumes.get(t, ""), "classe": etat[t], **(dernier.get(t) or {"statut": "", "date": "", "execution": ""}),
+               "historique": historique[t][-12:]} for t in tests]
+    lignes.sort(key=lambda l: ({"echec": 0, "autre": 1, "non_execute": 2, "reussi": 3}[l["classe"]], l["cle"]))
+    # anomalies du plan : celles relues dans Jira (lire_bugs_plan) ; à défaut, les défauts déjà connus des exécutions en copie
+    if (p or {}).get("bugs_lus"):
+        bugs = list(p.get("bugs") or [])
+    else:
+        connus: dict = {}
+        for e in es:
+            par_id = {b.get("id"): b for b in e.get("bugs") or []}
+            for t, r in (e.get("runs") or {}).items():
+                for d in r.get("defauts") or []:
+                    b = par_id.get(str(d))
+                    if b:
+                        x = connus.setdefault(b["cle"], {**b, "tests": [], "executions": [], "origines": ["résultat de test"]})
+                        x["tests"] += [t] if t not in x["tests"] else []
+                        x["executions"] += [e["cle"]] if e["cle"] not in x["executions"] else []
+        bugs = sorted(connus.values(), key=lambda b: (b.get("ferme"), b.get("cree") or ""))
+    ouverts_par_test: dict = {}
+    for b in bugs:
+        if not b.get("ferme"):
+            for t in b.get("tests") or []:
+                ouverts_par_test.setdefault(t, []).append(b["cle"])
+    for l in lignes:
+        l["anomalies"] = ouverts_par_test.get(l["cle"], [])
+    return {"temps": _temps_statuts("TEST_PLAN", cle), "bugs": bugs, "bugs_lus": (p or {}).get("bugs_lus", ""),
+            "plan": {"cle": cle, "resume": (p or {}).get("resume", ""), "statut": (p or {}).get("statut", ""), "lu": (p or {}).get("date", ""),
+                     "connu": bool(p), "tests_total": (p or {}).get("tests_total") or len(tests)},
+            "kpi": {"tests": len(tests), **n, "executions": len(es), "derniere": serie[-1]["date"] if serie else "",
+                    "taux_reussite": round(100 * n["reussi"] / executes, 1) if executes else None,
+                    "avancement": round(100 * (len(tests) - n["non_execute"]) / len(tests), 1) if tests else None},
+            "serie": serie, "tests": lignes}
 
 
 def runs_par_execution(limite: int = 500) -> dict:

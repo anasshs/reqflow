@@ -152,7 +152,7 @@ def suites_web(cible: str = "") -> bool:
     motif = re.compile(r"^\s*Library\s+Browser\b", re.M)
     base = pj.PROJECT_DIR
     for f in list(base.rglob("*.robot")) + list(base.rglob("*.resource")):
-        if any(p.startswith(".") or p in ("results", "node_modules") for p in f.relative_to(base).parts):
+        if any(p.startswith(".") or p in ("results", "node_modules", "corbeille") for p in f.relative_to(base).parts):
             continue
         try:
             if motif.search(f.read_text("utf-8", errors="ignore")):
