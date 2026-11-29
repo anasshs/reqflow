@@ -198,7 +198,7 @@
     let t;
     try { t = await api("/api/kanban/ticket/" + encodeURIComponent(id)); } catch (e) { p.innerHTML = `<div class="kb-t-corps">${vide("Indisponible", esc(e.message))}</div>`; return; }
     if (ouvert !== id) return;
-    const col = (D.colonnes.find(c => c.id === t.colonne) || {}).titre || (t.etat === "couvert" ? "Couvert" : t.colonne);
+    const col = ((D && D.colonnes) || []).find(c => c.id === t.colonne)?.titre || (t.etat === "couvert" ? "Couvert" : t.colonne);
     const [icone, lib] = TYPE[t.type];
     const ETAPE = {fait: "ok", echec: "ko", en_cours: "info", attente_ressource: "warn", attente_decision: "warn"};
     const historique = `<h3 class="lib">HISTORIQUE</h3>${t.historique.length ? t.historique.map(h => `<div class="kb-h"><b>${esc(h.titre)}</b> <span class="lib">${esc((h.cree || "").slice(0, 16).replace("T", " "))}</span>
@@ -248,13 +248,15 @@
           <ul class="liste">${t.a_automatiser.map(c => `<li><a href="#" data-ouvrir="${esc(c)}">${esc((t.tests_du_sujet.find(x => x.id === c) || {}).titre || c)}</a></li>`).join("")}</ul>
           <div class="btns"><button class="btn primaire" data-rattraper-t="${esc(t.id)}">${ico("play")}Automatiser ce qui manque</button></div></div>` : ""}
         <h3 class="lib">TESTS (${t.tests_du_sujet.length})</h3>${t.tests_du_sujet.length ? `<ul class="liste">${t.tests_du_sujet.map(x => `<li><a href="#" data-ouvrir="${esc(x.id)}">${esc(x.titre)}</a>
-          <span class="pill">${esc((D.colonnes.find(c => c.id === x.colonne) || {}).titre || x.colonne)}</span>${x.xray ? ` <span class="lib">${esc(x.xray)}</span>` : ""}</li>`).join("")}</ul>`
+          <span class="pill">${esc((((D && D.colonnes) || []).find(c => c.id === x.colonne) || {}).titre || x.colonne)}</span>${x.xray ? ` <span class="lib">${esc(x.xray)}</span>` : ""}</li>`).join("")}</ul>`
           : `<p class="lib">Pas encore de test : « Couvrir et automatiser ».</p>`}`;
     }
     p.innerHTML = `<div class="kb-t-tete kb-${t.type}"><div><div class="kb-type">${ico(icone)}<span>${lib}</span><span class="mono lib">${esc(t.cle)}</span>
         ${t.xray ? `<span class="kb-xray">${esc(t.xray)}</span>` : ""}</div>
         <h2>${esc(t.titre)}</h2><span class="pill info">${esc(col)}</span>${t.indicateur ? ` <span class="lib">${esc(t.indicateur.texte)}</span>` : ""}</div>
-        <button class="icone" id="kb-fermer" aria-label="Fermer le ticket">${ico("x")}</button></div>
+        <div class="btns"><a class="btn petit" href="/plateforme#bdd/${encodeURIComponent(t.cle)}" target="_blank" rel="noopener"
+          title="Ouvrir le scénario complet dans un nouvel onglet">Voir plus ↗</a>
+        <button class="icone" id="kb-fermer" aria-label="Fermer le ticket">${ico("x")}</button></div></div>
       <div class="kb-t-corps">${corps}${historique}</div>`;
     $("#kb-fermer", p).onclick = fermerTicket;
     $$("[data-ecran-i]", p).forEach(b => b.onclick = () => ouvrirEcran(t.ecrans[+b.dataset.ecranI]));
@@ -367,6 +369,8 @@
     });
   }
   const fermerTicket = () => { ouvert = ""; document.getElementById("kb-ticket")?.remove(); };
+  Atelier.ouvrirTicket = id => ouvrirTicket(id);  // fiche ticket d'un test, en panneau, depuis n'importe quel écran
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && document.getElementById("kb-ticket")) fermerTicket(); });
 
   /* Écrans du test, dans l'ordre du scénario, avec la capture faite pendant la Discovery ; ceux qu'ajoute la couverture
      du test Robot sont sur une ligne à part. Un clic ouvre la capture en grand. */

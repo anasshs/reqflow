@@ -290,7 +290,9 @@ class GrapheVue {
         el("rect", {x: -86, y: -22, width: 172, height: 44, rx: 9, class: "gv-boite" +
           (n.statut === "à valider" ? " gv-a-valider" : "") + (anomalie ? " gv-anomalie" : "") + (n.nouveau ? " gv-nouveau" : n.modifie ? " gv-modifie" : ""), style: `--c:${coul}`}, g);
         el("rect", {x: -78, y: -13, width: 26, height: 26, rx: 6, class: "gv-ico-fond", style: `--c:${coul}`}, g);
-        const ic = (typeof ICONES !== "undefined" && ICONES[ICONE_TYPE[n.type] || "graphe"]) || "";
+        // une application web porte un globe, pas un téléphone
+        const cleIco = n.type === "application" && (n.plateformes || []).includes("web") && !(n.plateformes || []).some(x => x === "android" || x === "ios") ? "globe" : ICONE_TYPE[n.type] || "graphe";
+        const ic = (typeof ICONES !== "undefined" && ICONES[cleIco]) || "";
         const gi = el("g", {transform: "translate(-74,-9) scale(0.75)"}, g);
         el("path", {d: ic, class: "gv-ico", style: `--c:${coul}`}, gi);
         el("text", {x: -44, y: n.plateformes?.length || n.type ? -1 : 4, class: "gv-libelle"}, g).textContent = court(n.libelle, 18);

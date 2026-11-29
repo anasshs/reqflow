@@ -235,7 +235,7 @@
     brancherPrecedent(c);
     const champs = () => ({plateforme: $("input[name=cad-plat]:checked", c)?.value || "", pilote: $("input[name=cad-pil]:checked", c)?.value || "moi"});
     const libelle = () => {
-      const cursor = champs().pilote === "cursor";
+      const cursor = champs().pilote !== "moi";
       const nom = window.NomAgentIA || "Cursor";
       $("#cad-go-l").textContent = P.session_active ? "Reprendre le déroulé" : cursor ? `Demander à ${nom} de dérouler${P.sessions.length ? " à nouveau" : ""}` : P.sessions.length ? "Dérouler à nouveau" : "Dérouler le parcours";
       $("#cad-go-aide").textContent = cursor ? `${nom} reçoit ce cadrage (parcours, exigences et critères, données prêtes) au lieu d'une demande générique ; vous suivez et gardez les actions sensibles.`
@@ -251,7 +251,7 @@
         const autre = (await api("/api/discovery/sessions").catch(() => [])).find(s => ["En cours", "En pause"].includes(s.statut));
         if (autre) return toast(`La session ${autre.id} est en cours : la terminer avant de dérouler ce parcours.`, "ko");
       }
-      if (P.pilote === "cursor" && !P.session_active) return DemanderCursor(`Dérouler le parcours « ${P.nom} »`, P.demande_cursor, undefined, ["discovery_proposer"], {chat: true});
+      if (P.pilote && P.pilote !== "moi" && !P.session_active) return DemanderCursor(`Dérouler le parcours « ${P.nom} »`, P.demande_cursor, undefined, ["discovery_proposer"], {chat: true});
       DiscoveryFlottant.ouvrir({id: P.id, nom: P.nom, plateforme: P.plateforme, environnement: P.environnement, profil_donnees: P.profil_donnees, exigences: P.exigences.map(x => x.cle)});
     };
   }

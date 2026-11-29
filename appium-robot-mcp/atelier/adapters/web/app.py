@@ -270,6 +270,9 @@ async def connexions_secret_effacer(req: Request):
 @app.post("/api/projets/activer")
 async def projets_activer(req: Request):
     r = _call(projets.activer, (await req.json()).get("id", ""), _occupation())
+    from atelier.integrations import agents_ia
+
+    _call_silencieux(agents_ia.preparer_au_lancement, PORT)  # nouveau projet : l'agent y trouve aussi le MCP et les règles
     state["sante_cache"].clear()  # état des connexions à revérifier pour le nouveau projet
     threading.Thread(target=_call_silencieux, args=(_verifier_connexions, True, 0), daemon=True).start()
     state["produits"] = []
@@ -297,7 +300,7 @@ async def events(req: Request):
     if ev.get("source") == "mcp" and ev.get("type") != "mcp_connexion":  # se connecter n'est pas agir
         state["dernier_mcp"] = time.time()
     if ev.get("type") == "mcp_outil":  # activité de l'agent, gardée pour la vue « Cursor en direct » et pour la revue
-        ev = {**ev, "heure": time.strftime("%H:%M:%S"), **_expliquer_appel(ev)}
+        ev = {**ev, "heure": time.strftime("%H:%M:%S"), "t": time.time(), **_expliquer_appel(ev)}
         if ev.get("client"):
             state.setdefault("agent", {})["client"] = ev["client"]
         state.setdefault("activite_mcp", collections.deque(maxlen=300)).append(ev)
@@ -305,13 +308,15 @@ async def events(req: Request):
         if ev.get("etat") == "fin" and ev.get("famille") == "ecran" and state["flux"].get("platform") in ("android", "ios"):
             asyncio.get_running_loop().run_in_executor(None, _tracer_ecran_mobile, ev.get("nom", ""))
     if ev.get("type") == "mcp_annonce":  # Cursor dit ce qu'il va faire (outil agent_annoncer) : console Cursor
-        ev = {**ev, "heure": time.strftime("%H:%M:%S")}
+        ev = {**ev, "heure": time.strftime("%H:%M:%S"), "t": time.time()}
         a = state.setdefault("agent", {})
         a.update({"intention": ev.get("intention", ""), "etape": ev.get("etape", ""), "heure": ev["heure"]})
         if ev.get("modele"):
             a["modele"] = ev["modele"]
         state.setdefault("activite_mcp", collections.deque(maxlen=300)).append(ev)
-    if ev.get("type") == "session" and ev.get("etat") == "ouverte":
+    if ev.get("type") == "surlignage":  # élément que l'agent s'apprête à toucher : relu par QAFlow (sans flux d'événements)
+        state["surlignage"] = {k: ev.get(k) for k in ("x", "y", "w", "h", "label")} | {"t": time.time()}
+    if ev.get("type") == "session" and ev.get("etat") == "ouverte" and _flux_suit(ev.get("platform"), ev.get("udid")):
         state["flux"] = {"platform": ev.get("platform"), "udid": ev.get("udid") or None}
     if ev.get("type") == "mcp_connexion":  # quel agent est connecté au MCP (poignée de main, flux, fin de session)
         _noter_connexion(ev)
@@ -748,9 +753,21 @@ async def action(req: Request):
     return {"resultat": res}
 
 
-def _grab() -> bytes | None:
-    """Image courante : navigateur du MCP en web, adb / simctl en mobile (sans passer par Appium)."""
+def _flux_suit(platform: str | None, udid: str | None) -> bool:
+    """Le miroir commun suit-il ce nouvel appareil ? Non quand l'interface pilote déjà un AUTRE appareil (session de
+    l'automaticien) : l'IA qui ouvre son 2e appareil ne lui vole pas son miroir."""
+    mien = session.etat.get("udid") or ""
+    return not (session.etat.get("driver") is not None and mien and udid and udid != mien)
+
+
+def _grab(appareil: str = "") -> bytes | None:
+    """Image courante : navigateur du MCP en web, adb / simctl en mobile (sans passer par Appium). appareil : l'écran d'une
+    session précise (2 appareils en parallèle) ; sinon l'appareil suivi par le miroir commun."""
     p, udid = state["flux"].get("platform"), state["flux"].get("udid")
+    if appareil and appareil != "navigateur" and appareil != udid:
+        adb = session.chemin_adb()
+        if adb and appareil in {d["udid"] for d in session.diagnostic_devices().get("android_tous") or [] if d.get("etat") == "device"}:
+            return subprocess.run([adb, "-s", appareil, "exec-out", "screencap", "-p"], capture_output=True, timeout=8).stdout or None
     ir = state.get("image_run")  # run web en cours : la dernière image du navigateur du run
     if ir and time.time() - ir["t"] < 20:
         return ir["img"]
@@ -889,6 +906,8 @@ async def cursor_envoi(req: Request):
         _call(boite_cursor.regler_agent, b["agent"])  # Cursor ou Claude Code traite les demandes de l'atelier
     if "ia_cursor" in b and bool(b["ia_cursor"]) != boite_cursor.etat()["ia"]["boutons_cursor"]:
         _call(boite_cursor.regler_ia, bool(b["ia_cursor"]))  # Cursor est l'IA de l'atelier : affiche les boutons « Demander à Cursor »
+    if "modele" in b and str(b["modele"] or "") != boite_cursor.modele_agent():
+        _call(boite_cursor.regler_modele, str(b["modele"] or ""))  # modèle de Claude Code en ligne de commande
     if "cli_force" in b and bool(b["cli_force"]) != boite_cursor.cli()["force"]:
         _call(boite_cursor.regler_force, bool(b["cli_force"]))  # option --force de la ligne de commande : choix explicite
     return _call(boite_cursor.regler_envoi, b.get("envoi") or boite_cursor.envoi())
@@ -927,12 +946,13 @@ async def mcp_activite(depuis: int = 0):
     return {"actif": actif, "dernier": state.get("dernier_mcp"), "evenements": l[-max(1, min(300, depuis or 150)):],
             "agent": state.get("agent") or {}, "regles_toujours": r["toujours"], "regles_version": r["version"],
             "controle": state.get("controle_agent", "actif"), "attente": _attente_courante(),
-            "flux": state["flux"], "image_agent": {"t": im["t"], "outil": im["outil"]} if im else None, "connexions": _connexions()}
+            "flux": state["flux"], "image_agent": {"t": im["t"], "outil": im["outil"]} if im else None, "connexions": _connexions(),
+            "surlignage": state.get("surlignage") if time.time() - (state.get("surlignage") or {}).get("t", 0) < 4 else None}
 
 
 @app.get("/api/frame.png")
-async def frame():
-    png = await asyncio.to_thread(_grab)
+async def frame(appareil: str = ""):
+    png = await asyncio.to_thread(_grab, appareil)
     if not png:
         raise HTTPException(404, "Rien à afficher.")
     return Response(png, media_type="image/jpeg" if png[:3] == b"\xff\xd8\xff" else "image/png", headers={"Cache-Control": "no-store"})
@@ -1320,7 +1340,7 @@ async def apps_choisir(req: Request):
     return cfg
 
 
-AUTOMATISATION_CHAMPS = ("technologie_defaut", "projet_kotlin", "paquet_kotlin", "projet_espresso", "paquet_espresso",
+AUTOMATISATION_CHAMPS = ("technologie_defaut", "cartographie_runs", "projet_kotlin", "paquet_kotlin", "projet_espresso", "paquet_espresso",
                          "dossier_xcuitest", "xcode_projet", "xcode_schema", "xcode_cible", "xcode_destination")
 
 
@@ -1378,7 +1398,15 @@ def carte_vignette(nom: str):
 async def carte_renommer(req: Request):
     b = await req.json()
     e = _call(amap.renommer, b["id"], b["nom"], b.get("module"))
+
+    def suivre():  # les modèles MBT reprennent le nouveau nom (reconstruction, à part : elle peut prendre du temps)
+        from atelier.intelligence import mbt
+
+        mbt.actualiser_tous(forcer=True)
+
+    threading.Thread(target=_call_silencieux, args=(suivre,), daemon=True).start()
     emit({"type": "carte_change"})
+    emit({"type": "kanban"})
     return {"id": e["id"], "nom": e.get("nom")}
 
 
@@ -1527,8 +1555,33 @@ async def qaflow_accueil():
             cfg = {}
         out = {"application": {"slug": cfg.get("slug", ""), "nom": cfg.get("nom", ""), "version": cfg.get("build", ""),
                                "plateformes": cfg.get("plateformes") or [], "type": amap.type_app(cfg) if cfg else ""},
-               "applications": [{"slug": a["slug"], "nom": a.get("nom", a["slug"])} for a in amap.apps()]}
-        for cle, f in (("centre", lambda: centre.vue_ensemble()["kpi"]), ("executions", lambda: historique.lister()[:5]),
+               "applications": [{"slug": a["slug"], "nom": a.get("nom", a["slug"])} for a in amap.apps()],
+               "jira_url": (os.environ.get("JIRA_BASE_URL") or "").rstrip("/")}  # clé TAM-… → ouverte dans Jira / Xray
+        try:  # l'agent (Claude Code ou Cursor) prendra-t-il une demande maintenant ? Sinon, quoi faire : visible dès le lancement
+            from atelier.integrations import boite_cursor
+
+            out["agent"] = {**boite_cursor.pret(), "nom": boite_cursor.nom_agent()}
+        except Exception as e:  # noqa: BLE001
+            out["agent"] = {"pret": False, "nom": "Agent", "raison": str(e), "a_faire": ""}
+        def executions_recentes():  # les 12 dernières : la liste en montre 5, la tendance toutes ; un run chatbot mène à ses verdicts
+            l = []
+            for r in historique.lister()[:12]:
+                cb = historique.campagne_chatbot(r.get("suite"))
+                l.append({**{k: r.get(k) for k in ("id", "libelle", "suite", "debut", "statut", "passes", "echecs", "dry_run", "xray")},
+                          "lien": f"#chatbot/resultats/{cb['id']}" if cb else ""})
+            return l
+
+        def plans():  # les plans suivis de l'application (TNR, chatbot) : où en sont leurs tests, anomalies ouvertes
+            l = []
+            for p in centre.plans_suivis():
+                if p["roles"]:
+                    s = centre.suivi_plan(p["cle"])
+                    l.append({"cle": p["cle"], "roles": p["roles"], "resume": s["plan"]["resume"] or p.get("resume", ""), "lu": s["plan"]["lu"],
+                              **{k: s["kpi"][k] for k in ("tests", "reussi", "echec", "autre", "non_execute", "executions", "derniere", "taux_reussite")},
+                              "anomalies_ouvertes": sum(1 for b in s["bugs"] if not b.get("ferme"))})
+            return l
+
+        for cle, f in (("centre", lambda: centre.vue_ensemble(avec_instables=False)["kpi"]), ("executions", executions_recentes), ("plans", plans),
                        ("release", lambda: (releases.lister() or [None])[0]), ("activite", lambda: demandes.lister(20)["compteurs"])):
             try:
                 out[cle] = f()
@@ -1619,6 +1672,8 @@ async def qaflow_parcours_donnee(pid: str, req: Request):
 
     b = await req.json()
     cle = str(b.get("cle") or "").strip().upper()
+    if b.get("existante") and b.get("jeu"):  # champ d'un jeu des tests : valeur lue côté serveur ({{env:…}} si sensible)
+        return await asyncio.to_thread(_call, donnees.ajouter_depuis_jeu, pid, str(b["jeu"]), str(b.get("champ") or ""), cle)
     if b.get("existante") and b.get("valeur") in (None, ""):
         def ajouter():
             profil = donnees.ajouter_au_parcours(pid, cle)
@@ -1634,6 +1689,347 @@ async def qaflow_parcours_donnee_retirer(pid: str, req: Request):
 
     b = await req.json()
     return await asyncio.to_thread(_call, donnees.retirer_du_parcours, pid, str(b.get("cle") or "").strip().upper())
+
+
+@app.post("/api/qaflow/parcours/{pid}/explorer")
+async def qaflow_explorer(pid: str):
+    """Explorer ce qui reste à vérifier : une session de Discovery sur ce parcours, objectif construit depuis ses
+    vérifications supposées (aucun nouveau parcours)."""
+    from atelier.intelligence import qaflow
+
+    r = await asyncio.to_thread(_call, qaflow.explorer_a_verifier, pid)
+    emit({"type": "activite_ia"})
+    return r
+
+
+@app.get("/api/qaflow/parcours/{pid}/rapprochement")
+async def qaflow_rapprochement(pid: str):
+    """Une ligne pour l'onglet MBT : écarts et vérifications à faire sur les règles du parcours."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.rapprochement_du_parcours, pid)
+
+
+@app.post("/api/qaflow/parcours/{pid}/mbt/ia")
+async def qaflow_mbt_ia(pid: str):
+    """Analyse comportementale du parcours confiée à l'agent (MCP) ; suivie dans le centre d'activité IA."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.analyse_mbt_ia, pid)
+
+
+@app.post("/api/qaflow/activite/{tid}/arreter")
+async def qaflow_arreter(tid: str, req: Request):
+    """Arrêter une tâche en cours ou en attente (travail de l'orchestrateur, demande à l'agent)."""
+    from atelier.intelligence import qaflow
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, qaflow.arreter, tid, str(b.get("source") or ""))
+
+
+@app.get("/api/connaissance")
+async def connaissance_application():
+    """Connaissance de l'application : profil déclaré, confrontation avec la carte, avancement des tests."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.connaissance_application)
+
+
+@app.post("/api/connaissance/profil")
+async def connaissance_profil(req: Request):
+    """Met à jour les sections fournies du profil (écrans, données de référence, règles, technique)."""
+    from atelier.discovery import profil
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, profil.enregistrer, {k: b[k] for k in profil.SECTIONS if k in b})
+
+
+@app.post("/api/connaissance/importer")
+async def connaissance_importer(req: Request):
+    """Profil importé d'un fichier YAML (ou JSON) : les sections reconnues remplacent celles du profil. Un tableau
+    (.csv, .xlsx, contenu en base64) ajoute ses règles au profil, au format à six colonnes."""
+    import base64
+
+    from atelier.discovery import profil
+
+    b = await req.json()
+    nom = str(b.get("nom") or "")
+    if nom.lower().endswith((".csv", ".xlsx")):
+        return await asyncio.to_thread(_call, profil.importer_tableau, nom, base64.b64decode(str(b.get("base64") or "")))
+    return await asyncio.to_thread(_call, profil.importer, str(b.get("texte") or ""))
+
+
+@app.get("/api/connaissance/regles")
+async def connaissance_regles():
+    """Le tableau de la connaissance : règles (profil et graphe), vérifications, statuts, écarts, preuves."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.regles_connaissance)
+
+
+@app.post("/api/connaissance/regle")
+async def connaissance_regle(req: Request):
+    """Ajouter, modifier ou retirer une règle du profil ; lier un scénario à une vérification."""
+    from atelier.discovery import profil
+
+    b = await req.json()
+    op = b.get("operation") or "enregistrer"
+    ops = {"enregistrer": lambda: profil.enregistrer_regle(b.get("regle") or {}),
+           "supprimer": lambda: profil.supprimer_regle(str(b.get("id") or "")),
+           "lier": lambda: profil.lier_scenario(str(b.get("regle_id") or ""), str(b.get("verification") or ""), str(b.get("cle") or ""),
+                                                bool(b.get("lier", True)))}
+    if op not in ops:
+        raise HTTPException(404, f"Opération inconnue : {op}")
+    return await asyncio.to_thread(_call, ops[op])
+
+
+@app.get("/api/qaflow/agent/{did}")
+async def qaflow_travail_agent(did: str):
+    """Travail de l'agent en direct : la demande, ses questions, et ce que l'agent annonce et appelle (MCP) depuis qu'il l'a prise."""
+    from atelier.intelligence import qaflow
+
+    r = await asyncio.to_thread(_call, qaflow.travail_agent, did)
+    from datetime import datetime
+
+    debut = r["demande"].get("pris") or r["demande"].get("cree") or ""
+    try:
+        t0 = datetime.fromisoformat(debut).timestamp() if debut else 0
+    except ValueError:
+        t0 = 0
+    evs = [e for e in list(state.get("activite_mcp") or []) if (e.get("t") or 0) >= t0][-60:] if r["demande"]["etat"] == "en_cours" or \
+        r["ouvertes"] else []
+    r["fil"] = [{"heure": e.get("heure", ""), "type": e.get("type", ""), "outil": e.get("nom") or "", "etat": e.get("etat", ""),
+                 "texte": e.get("intention") or e.get("phrase") or ""} for e in evs if e.get("etat") != "debut"]
+    r["actif"] = time.time() - (state.get("dernier_mcp") or 0) < 120
+    return r
+
+
+@app.get("/api/qaflow/jeux-robot")
+async def qaflow_jeux_robot():
+    """Noms des jeux de données du dépôt (réponse à une question « jeu de données » de l'agent) ; aucune valeur."""
+    from atelier.execution import jdd as jdd_mod
+
+    return await asyncio.to_thread(lambda: [{"jeu": j["jeu"], "fichier": j["fichier"]} for j in _call(jdd_mod.jeux_robot)])
+
+
+@app.get("/api/qaflow/questions")
+async def qaflow_questions(ouvertes: bool = True):
+    from atelier.integrations import questions_agent
+
+    return await asyncio.to_thread(_call, questions_agent.lister, "", ouvertes)
+
+
+@app.post("/api/qaflow/questions/{qid}/{action}")
+async def qaflow_question_action(qid: str, action: str, req: Request):
+    """repondre {reponse, choix} · annuler {motif} : l'agent reprend le travail sans que la demande soit relancée."""
+    from atelier.domain import utilisateurs
+    from atelier.integrations import questions_agent
+
+    b = await req.json()
+    if action == "repondre":
+        par = ""
+        try:
+            par = (utilisateurs.courant() or {}).get("nom", "")
+        except Exception:  # noqa: BLE001 — sans compte : « automaticien »
+            pass
+        r = _call(questions_agent.repondre, qid, str(b.get("reponse") or ""), str(b.get("choix") or ""), par)
+    elif action == "annuler":
+        r = _call(questions_agent.annuler, qid, str(b.get("motif") or ""))
+    else:
+        raise HTTPException(404, f"Action inconnue : {action}")
+    emit({"type": "activite_ia"})
+    return r
+
+
+@app.get("/api/qaflow/scenario/{cle}")
+async def qaflow_scenario(cle: str, parcours: str = ""):
+    """Scénario BDD (Gherkin) et jeu de données qu'il utilise, valeurs sensibles masquées (lecture seule)."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.scenario, cle, parcours)
+
+
+@app.get("/api/qaflow/acces-depart")
+async def qaflow_acces_depart(ecran: str = "", plateforme: str = ""):
+    """Chemin connu de la carte de l'écran d'ouverture jusqu'à l'écran de départ choisi (aperçu au cadrage)."""
+    from atelier.discovery import parcours_utilisateur
+
+    return await asyncio.to_thread(_call, parcours_utilisateur.acces_depart, {"point_depart_ecran": ecran, "plateforme": plateforme})
+
+
+@app.post("/api/qaflow/parcours/{pid}/deroule/ia")
+async def qaflow_deroule_ia(pid: str, req: Request):
+    """L'IA navigue : le déroulé est confié à l'agent choisi ; le miroir suit l'appareil (capture adb, sans Appium)."""
+    from atelier.discovery import parcours_utilisateur
+
+    b = await req.json()
+    r = await asyncio.to_thread(_call, parcours_utilisateur.confier_deroule, pid, str(b.get("appareil") or ""), str(b.get("pilote") or ""))
+    if b.get("plateforme") and b.get("appareil") and _flux_suit(b["plateforme"], b["appareil"]):
+        state["flux"] = {"platform": b["plateforme"], "udid": b["appareil"]}
+    emit({"type": "activite_ia"})
+    return r
+
+
+@app.post("/api/discovery/sessions/{sid}/confirmation")
+async def discovery_confirmation(sid: str, req: Request):
+    """« L'IA navigue, je confirme » : l'automaticien accepte ou refuse l'action que l'agent attend de faire."""
+    from atelier.discovery import sessions_discovery
+
+    b = await req.json()
+    return _call(sessions_discovery.decider, sid, str(b.get("id") or ""), bool(b.get("accepter")), str(b.get("motif") or ""))
+
+
+@app.get("/api/qaflow/executer/choix")
+async def qaflow_executer_choix():
+    """Exécuter : tests Robot du dépôt et parcours qui ont des tests automatisés."""
+    from atelier.execution import lancement
+
+    return await asyncio.to_thread(_call, lancement.choix)
+
+
+@app.post("/api/qaflow/executer/preparer")
+async def qaflow_executer_preparer(req: Request):
+    """Périmètre à lancer (selection / plan / parcours) et jeux de données qu'il utilise (valeurs sensibles jamais rendues)."""
+    from atelier.execution import lancement
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, lancement.perimetre, b.get("mode", ""), b.get("reference", ""), b.get("tests") or [])
+
+
+@app.post("/api/qaflow/executer/lancer")
+async def qaflow_executer_lancer(req: Request):
+    """Lance le périmètre confirmé : jeux changés pour ce run seulement, ou gardés dans le code ; run réel à la file.
+    xray_plan : clé du Test Plan, seulement si l'utilisateur a choisi d'y remonter les résultats (Test Execution créée)."""
+    from atelier.execution import lancement
+
+    b = await req.json()
+    p = _call(lancement.preparer, b.get("tests") or [], b.get("surcharges") or {}, bool(b.get("garder")))
+    sel = _call(robot_moteur.selection_tests, p["tests"])
+    xray_plan = str(b.get("xray_plan") or "").strip().upper()
+    r = await asyncio.to_thread(_call, _mettre_en_file, {"target": sel["cible"], "tests": p["tests"],
+                                                         "xray_mode": "live" if xray_plan else "aucun", "xray_ticket": xray_plan,
+                                                         "jdd_surcharges": p["surcharges_run"],
+                                                         **({"cartographie": bool(b["cartographie"])} if "cartographie" in b else {})}, "High", "",
+                                str(b.get("libelle") or "")[:80])
+    return {**r, "tests": len(p["tests"]), "changements": p["changements"], "fichiers_modifies": p["fichiers_modifies"]}
+
+
+@app.post("/api/qaflow/parcours/{pid}/ecrans/valider")
+async def qaflow_parcours_valider_ecrans(pid: str, req: Request):
+    """Confirmer des écrans dans le parcours (un seul ou plusieurs cochés) ; les autres restent « à valider »."""
+    from atelier.discovery import parcours_utilisateur
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, parcours_utilisateur.valider_ecrans, pid, [str(e) for e in b.get("ecrans") or []])
+
+
+@app.post("/api/qaflow/parcours/{pid}/ecrans/depart")
+async def qaflow_parcours_depart(pid: str, req: Request):
+    """Le parcours commence à cet écran : ceux en amont en sortent ; le Knowledge Graph et la couverture suivent."""
+    from atelier.discovery import parcours_utilisateur
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, parcours_utilisateur.definir_depart, pid, str(b.get("ecran") or ""), [str(e) for e in b.get("en_amont") or []])
+
+
+@app.post("/api/qaflow/parcours/{pid}/ecrans/arrivee")
+async def qaflow_parcours_arrivee(pid: str, req: Request):
+    """Le parcours s'arrête à cet écran (vide : arrivée libre) : les tests proposés n'iront pas plus loin."""
+    from atelier.discovery import parcours_utilisateur
+    from atelier.intelligence import mbt
+
+    b = await req.json()
+    r = await asyncio.to_thread(_call, parcours_utilisateur.definir_arrivee, pid, str(b.get("ecran") or ""))
+    threading.Thread(target=_call_silencieux, args=(lambda: mbt.actualiser_tous(forcer=True),), daemon=True).start()
+    emit({"type": "carte_change"})
+    return r
+
+
+@app.post("/api/qaflow/parcours/{pid}/nettoyer")
+async def qaflow_parcours_nettoyer(pid: str, req: Request):
+    """Remettre au propre un parcours : « apercu » (ce qui serait touché), « zero » (cadrage gardé) ou « supprimer ».
+    Tout ce qui sort part à la corbeille du projet."""
+    from atelier.discovery import nettoyage
+
+    b = await req.json()
+    action, ecrans, publies = str(b.get("action") or "apercu"), bool(b.get("ecrans")), bool(b.get("tests_publies"))
+    if action == "apercu":
+        return await asyncio.to_thread(_call, nettoyage.apercu, pid)
+    if action == "carte":  # écrans et transitions que plus aucun parcours n'utilise
+        r = await asyncio.to_thread(_call, nettoyage.nettoyer_la_carte)
+        emit({"type": "carte_change"})
+        return r
+    if action not in ("zero", "supprimer"):
+        raise HTTPException(400, "Action : apercu, zero, supprimer ou carte.")
+    r = await asyncio.to_thread(_call, nettoyage.remettre_a_zero if action == "zero" else nettoyage.supprimer_parcours, pid, ecrans, publies)
+    emit({"type": "carte_change"})
+    emit({"type": "kanban"})
+    return r
+
+
+@app.post("/api/qaflow/scenario/{cle}/supprimer")
+async def qaflow_scenario_supprimer(cle: str, req: Request):
+    """Supprime un test proposé (scénario BDD) : il part à la corbeille. Un test lié à Xray demande « forcer »."""
+    from atelier.discovery import nettoyage
+
+    b = await req.json()
+    r = await asyncio.to_thread(_call, nettoyage.supprimer_test, cle, bool(b.get("forcer")))
+    emit({"type": "kanban"})
+    return r
+
+
+@app.post("/api/qaflow/parcours/{pid}/ecrans/retirer")
+async def qaflow_parcours_retirer_ecrans(pid: str, req: Request):
+    """Retirer du parcours des écrans qui n'en font pas partie : le Knowledge Graph et la couverture suivent."""
+    from atelier.discovery import parcours_utilisateur
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, parcours_utilisateur.retirer_ecrans, pid, [str(e) for e in b.get("ecrans") or []])
+
+
+@app.get("/api/qaflow/session/{sid}/parallele")
+async def qaflow_parallele(sid: str):
+    """IA en parallèle : appareils libres et parcours que l'IA peut dérouler seule pendant cette session."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.parallele, sid)
+
+
+@app.get("/api/qaflow/session/{sid}/compagnon")
+async def qaflow_compagnon(sid: str):
+    """Pendant la session : boutons jamais touchés, vérifications proposées, écrans du parcours restants, questions de l'agent."""
+    from atelier.discovery import compagnon
+
+    return await asyncio.to_thread(_call, compagnon.conseils, sid)
+
+
+@app.get("/api/qaflow/fin-discovery/{sid}")
+async def qaflow_fin_discovery(sid: str):
+    """Bilan de la fin de Discovery : graphe, MBT du parcours, BDD de la session, automatisation prête."""
+    from atelier.discovery import fin_discovery
+
+    b = await asyncio.to_thread(_call, fin_discovery.bilan, sid)
+    if b is None:
+        raise HTTPException(404, "Pas de fin de Discovery pour cette session (sans parcours, ou pas encore arrêtée).")
+    return b
+
+
+@app.post("/api/qaflow/fin-discovery/{sid}/relancer")
+async def qaflow_fin_discovery_relancer(sid: str):
+    """Rejoue graphe → MBT → BDD pour une session dont l'enchaînement a été interrompu ou a échoué."""
+    from atelier.discovery import fin_discovery
+
+    return await asyncio.to_thread(_call, fin_discovery.relancer, sid)
+
+
+@app.post("/api/qaflow/fin-discovery/{sid}/automatiser")
+async def qaflow_fin_discovery_automatiser(sid: str, req: Request):
+    """Clic « Automatiser » : le scénario de la session part à l'agent, dans la technologie choisie (défaut : l'application)."""
+    from atelier.discovery import fin_discovery
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, fin_discovery.lancer_automatisation, sid, str(b.get("technologie") or ""),
+                                   [str(x) for x in b.get("tests") or []] or None)
 
 
 @app.get("/api/qaflow/session/{sid}")
@@ -1919,6 +2315,45 @@ async def graphe_couverture(module: str = "", afficher: str = "tous", recherche:
     return await asyncio.to_thread(_call, espaces.vue_couverture, module, afficher, recherche, test)
 
 
+@app.get("/api/recalibrage")
+async def recalibrage_dernier():
+    """Dernier rapport de recalibrage du Knowledge Graph (vide si aucun n'a encore tourné)."""
+    from atelier.discovery import recalibrage
+
+    return await asyncio.to_thread(_call, recalibrage.dernier)
+
+
+@app.post("/api/recalibrage/lancer")
+async def recalibrage_lancer(req: Request):
+    """Run de recalibrage à la demande : analyse, consolidation de ce qui est sûr, rapport gardé."""
+    from atelier.discovery import recalibrage
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, recalibrage.lancer, str(b.get("parcours") or ""))
+
+
+@app.post("/api/recalibrage/decision")
+async def recalibrage_decision(req: Request):
+    """Décision de l'automaticien sur un rapprochement d'écrans : fusionner, ou écrans distincts. Rend le rapport à jour."""
+    from atelier.discovery import recalibrage
+
+    b = await req.json()
+
+    def decider():
+        r = recalibrage.decider(str(b.get("decision") or ""), str(b.get("garder") or ""), [str(x) for x in b.get("autres") or []])
+        if b.get("rapport") is False:  # depuis le graphe (clic droit › Fusionner) : la décision seule, sans recalculer le rapport
+            return r
+        return recalibrage.lancer(consolidation=False)
+
+    return await asyncio.to_thread(_call, decider)
+
+
+@app.get("/api/graphes/couverture/indicateurs")
+async def graphe_couverture_indicateurs():
+    """Chiffres de couverture seuls (QAFlow › Rapports) : rapide, sans graphe ni actualisation des modèles MBT."""
+    return await asyncio.to_thread(_call, espaces.indicateurs_couverture)
+
+
 @app.get("/api/graphes/candidats")
 async def graphe_candidats(module: str = ""):
     return await asyncio.to_thread(_call, espaces.candidats, module)
@@ -1959,7 +2394,9 @@ async def mbt_modele(id: str):
 async def mbt_analyse(id: str, strategie: str = "transitions", mode: str = "exploratoire", profondeur: int = 0, chemins: int = 0,
                       transitions: int = 0, boucles: int = 0, inclure_couverts: bool = False):
     lim = {"profondeur": profondeur, "chemins": chemins, "transitions_par_scenario": transitions, "passages_boucle": boucles}
-    return await asyncio.to_thread(_call, lambda: _mbt().analyser(id, strategie, lim, mode, inclure_couverts))
+    from atelier.generation import mbt_bdd  # l'aperçu de chaque cas = le BDD qui sera créé (saisies, vérifications comprises)
+
+    return await asyncio.to_thread(_call, lambda: mbt_bdd.analyser_avec_bdd(id, strategie, lim, mode, inclure_couverts))
 
 
 @app.post("/api/mbt/hypothese")
@@ -2004,8 +2441,8 @@ async def mbt_element(req: Request):
                                                                b.get("issue") or "vraie", b.get("evenement", ""), b.get("postconditions", ""),
                                                                b.get("preconditions", ""), b.get("priorite") or "normale"),
            "modifier": lambda: cm.modifier(mid, b.get("collection", ""), b.get("element", ""), b.get("champs") or {}),
-           "valider": lambda: cm.valider(mid, b.get("collection", ""), b.get("element", "")),
-           "rejeter": lambda: cm.rejeter(mid, b.get("collection", ""), b.get("element", ""), b.get("motif", "")),
+           "valider": lambda: _mbt().valider_et_retenir(mid, b.get("collection", ""), b.get("element", "")),
+           "rejeter": lambda: _mbt().rejeter_et_retenir(mid, b.get("collection", ""), b.get("element", ""), b.get("motif", "")),
            "supprimer": lambda: cm.supprimer(mid, b.get("collection", ""), b.get("element", "")),
            "statut": lambda: cm.changer_statut(mid, b.get("statut", ""))}
     if op not in ops:
@@ -2034,9 +2471,36 @@ async def mbt_impact(id: str, de: str, vers: str = "courante"):
     return await asyncio.to_thread(_call, lambda: _mbt().impact(id, de, vers))
 
 
+@app.get("/api/mbt/carte")
+async def mbt_carte(id: str):
+    """États et transitions du modèle avec leur couverture et leurs manques (vue visuelle du parcours, onglet MBT)."""
+    return await asyncio.to_thread(_call, lambda: _mbt().carte(id))
+
+
 @app.get("/api/mbt/couverture")
 async def mbt_couverture(id: str = ""):
     return await asyncio.to_thread(_call, lambda: _mbt().couverture(id) if id else _mbt().couverture_globale())
+
+
+@app.get("/api/mbt/modele-du-parcours")
+async def mbt_modele_du_parcours(noeud: str):
+    """Le modèle d'un parcours (lecture directe, rapide) ; null s'il n'est pas encore construit."""
+    return await asyncio.to_thread(_call, lambda: _mbt().modele_du_parcours(noeud))
+
+
+@app.post("/api/mbt/chemin/ecarter")
+async def mbt_ecarter_chemin(req: Request):
+    """La QA écarte un cas proposé par le MBT : il n'est plus reproposé."""
+    b = await req.json()
+    return await asyncio.to_thread(_call, lambda: _mbt().ecarter_chemin(b.get("id", ""), b.get("chemin", ""), b.get("motif", "")))
+
+
+@app.get("/api/qaflow/parcours/{pid}/mbt/retour")
+async def qaflow_retour_mbt(pid: str):
+    """Dernier retour de l'agent sur l'analyse MBT du parcours (Fait / À trancher / Bloqué)."""
+    from atelier.intelligence import qaflow
+
+    return await asyncio.to_thread(_call, qaflow.retour_mbt, pid)
 
 
 @app.post("/api/mbt/generer")
@@ -2243,6 +2707,31 @@ def testabilite_file(espace: str = "", statut: str = "", sprint: str = ""):
     return _call(testabilite_us.file, espace, statut, sprint)
 
 
+@app.get("/api/testabilite/couverture")
+async def testabilite_couverture(espace: str = "", sprint: str = ""):
+    """Couverture des US d'un sprint par les tests (squads de l'application) : statut, tests liés, derniers résultats."""
+    from atelier.intelligence import testabilite_us
+
+    return await asyncio.to_thread(_call, testabilite_us.couverture_sprint, espace, sprint)
+
+
+@app.get("/api/testabilite/chercher")
+async def testabilite_chercher(q: str = ""):
+    """Une US par clé ou par titre : celles déjà suivies, puis Jira (lecture seule) dans les squads de l'application."""
+    from atelier.intelligence import testabilite_us
+
+    return await asyncio.to_thread(_call, testabilite_us.chercher, q)
+
+
+@app.post("/api/testabilite/suivre")
+async def testabilite_suivre(req: Request):
+    """Fait entrer une US de Jira dans la file de conception (lecture seule dans Jira)."""
+    from atelier.intelligence import testabilite_us
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, testabilite_us.suivre, b.get("cle", ""))
+
+
 @app.get("/api/testabilite/us/{cle}")
 def testabilite_detail(cle: str):
     from atelier.intelligence import testabilite_us
@@ -2273,7 +2762,7 @@ async def testabilite_action(cle: str, action: str, req: Request):
     from atelier.intelligence import testabilite_us as t
 
     b = await req.json() if (await req.body()) else {}
-    actions = {"analyser": lambda: t.analyser(cle), "analyser-ia": lambda: t.analyser_ia(cle),
+    actions = {"analyser": lambda: t.analyser(cle), "analyser-ia": lambda: t.analyser_ia(cle, bool(b.get("forcer"))), "relire": lambda: t.relire(cle),
                "questions": lambda: t.modifier_questions(cle, b.get("texte", "")), "envoyer": lambda: t.envoyer_questions(cle),
                "reponses": lambda: t.relever_reponses(cle), "proposer-cas": lambda: t.proposer_cas(cle),
                "cas": lambda: t.modifier_cas(cle, b.get("id", ""), b), "decision": lambda: t.decider_cas(cle, b.get("id", ""), b.get("decision", ""), b.get("motif", "")),
@@ -2887,8 +3376,13 @@ def _executer_job(job: dict):
         # tests précis, ou TNR lancé par l'automaticien avec transitions / champs Jira : le moteur directement (transitions
         # appliquées en direct) ; sinon l'outil MCP run_robot (transitions en demandes à valider)
         # profil de données choisi (jdd_variantes) : le moteur aussi, l'outil MCP historique garde sa signature
-        par_moteur = params.get("tests") or any(params.get(k) for k in ("jira_transition_start", "jira_transition_end", "jira_champs_execution",
-                                                                         "jdd_variantes", "fichiers_arguments"))
+        par_moteur = params.get("tests") or any(
+            params.get(k) for k in ("jira_transition_start", "jira_transition_end", "jira_champs_execution", "jdd_variantes",
+                                    "fichiers_arguments", "jdd_surcharges"))
+        if not par_moteur and "cartographie" not in params:
+            # l'outil MCP run_robot garde sa signature (cartographie=False) : le réglage de l'application est appliqué ici,
+            # pour qu'une campagne planifiée mette le graphe à jour comme un run lancé à la main
+            params["cartographie"] = bool(robot_moteur.cartographie_par_defaut()) and not params.get("dry_run")
         bilan = centre.executer_avec_retry(robot_moteur.run_robot if par_moteur else outils.run_robot, params, job.get("retry", False))
     except Exception as e:
         bilan = {"statut": "erreur", "erreur": str(e)}
@@ -3048,6 +3542,12 @@ async def bdd_creer(req: Request):
     return _vue_bdd(_call(bdd.creer, b["cle"], b.get("titre", ""), depuis, b.get("jdd", "")))
 
 
+def _parcours_bdd():
+    from atelier.generation import parcours_bdd
+
+    return parcours_bdd
+
+
 @app.post("/api/bdd/{cle}/operation")
 async def bdd_operation(cle: str, req: Request):
     """Opérations du graphe de scénario : ajouter / modifier / supprimer / déplacer une étape, branche, texte."""
@@ -3063,7 +3563,7 @@ async def bdd_operation(cle: str, req: Request):
            "jdd": lambda: bdd.associer_jdd(cle, b.get("jdd", "")),
            "module": lambda: bdd.associer_module(cle, b.get("module", "")),
            "rangement": lambda: _suites_parcours().rattacher(cle, b.get("parcours", ""), b.get("suite", "")),
-           "valider": lambda: bdd.valider(cle)}
+           "valider": lambda: _parcours_bdd().valider(cle)}  # jeu du parcours associé d'office s'il manque
     if op not in ops:
         raise HTTPException(400, f"Opération inconnue : {op}")
     return _vue_bdd(_call(ops[op]))
@@ -3904,6 +4404,122 @@ async def centre_vue_plans():
     return await asyncio.to_thread(_call, centre.vue_plans)
 
 
+@app.get("/api/centre/plans-suivis")
+async def centre_plans_suivis():
+    """Les Test Plans dont l'application suit les résultats (TNR, chatbot, lus dans Xray)."""
+    return await asyncio.to_thread(_call, centre.plans_suivis)
+
+
+@app.get("/api/centre/plan/{cle}")
+async def centre_suivi_plan(cle: str):
+    """Derniers statuts des tests d'un plan et leur évolution, exécution après exécution (copie locale de Xray)."""
+    return await asyncio.to_thread(_call, centre.suivi_plan, cle)
+
+
+@app.post("/api/centre/plan/{cle}/actualiser")
+async def centre_actualiser_plan(cle: str):
+    """Relit ce Test Plan et ses Test Executions dans Xray (lecture seule)."""
+    from atelier.intelligence import patrimoine_xray
+
+    return await asyncio.to_thread(_call, patrimoine_xray.importer_plan, cle)
+
+
+@app.post("/api/centre/plan/{cle}/anomalies")
+async def centre_anomalies_plan(cle: str):
+    """Relit dans Jira les anomalies du plan (statut, assignation) : lecture seule, aucune anomalie n'est créée d'ici."""
+    from atelier.intelligence import patrimoine_xray
+
+    return await asyncio.to_thread(_call, patrimoine_xray.lire_bugs_plan, cle)
+
+
+@app.get("/api/performance")
+async def performance_vue(depuis: str = "", jusqu: str = "", application: str = "", projet: str = "", version: str = "", type_campagne: str = "",
+                          mode: str = "", responsable: str = ""):
+    """Performance des campagnes : Test Plans et Test Executions, durées calculées sur l'historique des statuts."""
+    from atelier.intelligence import performance_campagnes
+
+    f = {"depuis": depuis, "jusqu": jusqu, "application": application, "projet": projet, "version": version, "type_campagne": type_campagne,
+         "mode": mode, "responsable": responsable}
+    return await asyncio.to_thread(_call, performance_campagnes.vue, f)
+
+
+@app.get("/api/performance/debit")
+async def performance_debit(depuis: str = "", jusqu: str = "", application: str = "", projet: str = "", version: str = "", type_campagne: str = "",
+                            mode: str = "", responsable: str = ""):
+    """Débit de la Testing Factory : exécutions créées, démarrées, terminées par semaine, et charge par responsable."""
+    from atelier.intelligence import performance_campagnes
+
+    f = {"depuis": depuis, "jusqu": jusqu, "application": application, "projet": projet, "version": version, "type_campagne": type_campagne,
+         "mode": mode, "responsable": responsable}
+    return await asyncio.to_thread(_call, performance_campagnes.debit, f)
+
+
+@app.get("/api/performance/chronologie")
+async def performance_chronologie(jours: int = 90):
+    """Les plans et leurs exécutions dans le temps, période de statut par période de statut (frise du pilotage)."""
+    from atelier.intelligence import performance_campagnes
+
+    return await asyncio.to_thread(_call, performance_campagnes.chronologie, jours)
+
+
+@app.get("/api/surveillance")
+async def surveillance_vue():
+    """Ce qu'il faut surveiller : tests instables, ce qui stagne, fraîcheur des données, US prêtes à tester sans test."""
+    from atelier.intelligence import surveillance
+
+    return await asyncio.to_thread(_call, surveillance.vue)
+
+
+@app.post("/api/performance/importer")
+async def performance_importer(req: Request):
+    """Lit dans Jira l'historique des statuts des plans et des exécutions de l'application (lecture seule)."""
+    from atelier.intelligence import performance_campagnes
+
+    b = await req.json() if (await req.body()) else {}
+    return await asyncio.to_thread(_call, performance_campagnes.importer, None, int(b.get("jours") or 120))
+
+
+@app.get("/api/performance/historique/{cle}")
+async def performance_historique(cle: str):
+    """Les transitions de statut d'un plan ou d'une exécution (table status_history)."""
+    from atelier.intelligence import performance_campagnes
+
+    return await asyncio.to_thread(_call, performance_campagnes.historique, cle)
+
+
+@app.get("/api/anomalies")
+async def anomalies_vue():
+    """Anomalies de l'application : liste, indicateurs au total, par squad et par qualification (lecture seule)."""
+    from atelier.intelligence import anomalies
+
+    return await asyncio.to_thread(_call, anomalies.vue)
+
+
+@app.post("/api/anomalies/actualiser")
+async def anomalies_actualiser():
+    """Relit dans Jira le statut, l'assignation et les étiquettes des anomalies connues (lecture seule)."""
+    from atelier.intelligence import anomalies
+
+    return await asyncio.to_thread(_call, anomalies.actualiser)
+
+
+@app.get("/api/anomalies/resoudre")
+async def anomalies_resoudre(texte: str = ""):
+    """La qualification que désigne une saisie libre (synonymes ramenés à la valeur existante) : rien n'est écrit."""
+    from atelier.intelligence import anomalies
+
+    return await asyncio.to_thread(_call, anomalies.resoudre, texte)
+
+
+@app.post("/api/anomalies/{cle}/qualifier")
+async def anomalies_qualifier(cle: str, req: Request):
+    """Pose la qualification d'une anomalie : son étiquette « qualif-… » dans Jira. Décision du QE, bug par bug."""
+    from atelier.intelligence import anomalies
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, anomalies.qualifier, cle, str(b.get("texte") or ""))
+
+
 @app.post("/api/centre/plans/actualiser")
 async def centre_actualiser_plans():
     """Relit dans Xray les Test Plans de l'application et les Test Executions de ces plans."""
@@ -3934,9 +4550,42 @@ async def centre_executer_campagne(cid: str, req: Request):
     c = _call(centre.campagne, cid)
     if c["statut"] != "Active":
         raise HTTPException(400, "Campagne archivée.")
-    jobs = [await asyncio.to_thread(_call, _mettre_en_file, centre.params_campagne(c, p, bool(b.get("dry_run"))), c["priorite"], cid, f"{c['nom']} · {p}")
+    extra, fichiers = _extra_confirmation(b)
+    jobs = [await asyncio.to_thread(_call, _mettre_en_file, {**centre.params_campagne(c, p, bool(b.get("dry_run"))), **extra},
+                                    c["priorite"], cid, f"{c['nom']} · {p}")
             for p in c["plateformes"]]
-    return {"ok": True, "jobs": jobs}
+    return {"ok": True, "jobs": jobs, "fichiers_modifies": fichiers}
+
+
+def _extra_confirmation(b: dict) -> tuple[dict, list[str]]:
+    """Choix faits dans la fenêtre de confirmation (données pour ce run ou gardées dans le code, mise à jour du graphe)."""
+    from atelier.execution import lancement
+
+    run, fichiers = _call(lancement.surcharges_lancement, b.get("surcharges") or {}, bool(b.get("garder")))
+    extra = {"jdd_surcharges": run} if run else {}
+    if "cartographie" in b:
+        extra["cartographie"] = bool(b["cartographie"])
+    return extra, fichiers
+
+
+@app.get("/api/releases/{rid}/builds/{bid}/campagnes/{cid}/preparer")
+async def release_preparer_campagne(rid: str, bid: str, cid: str):
+    """Ce que le lancement de cette campagne du build va exécuter, avant de lancer (rien n'est lancé)."""
+    from atelier.intelligence import builds
+
+    return await asyncio.to_thread(_call, builds.preparation_campagne, rid, bid, cid)
+
+
+@app.get("/api/tnr/preparer")
+async def tnr_preparer():
+    """Ce que le lancement de la campagne TNR va exécuter, avant de lancer (rien n'est lancé)."""
+    from atelier.execution import lancement
+    from atelier.generation import tnr
+
+    conv = tnr.conventions()
+    if not conv["campagne"]:
+        raise HTTPException(400, "Aucune campagne TNR : publier d'abord des scénarios au TNR.")
+    return {**await asyncio.to_thread(_call, lancement.preparer_campagne, conv["campagne"]), "plan_tnr": conv.get("plan") or ""}
 
 
 def _declencher_campagne(c: dict, origine: str, dry_run: bool = False) -> list[dict]:
@@ -3961,6 +4610,7 @@ def _demarrer_mcp_http():
     from atelier.integrations import agents_ia
 
     _call_silencieux(agents_ia.demarrer_serveur_http, PORT)  # MCP_HTTP_PORT défini : Cursor se connecte par URL
+    _call_silencieux(agents_ia.preparer_au_lancement, PORT)  # Claude Code / Cursor : entrée MCP et règles prêtes sans clic
 
     def _dire_mcp():  # l'état du MCP pour Cursor, dit dans la console dès qu'il est connu (jamais un silence)
         try:
@@ -3985,6 +4635,25 @@ def _arreter_mcp_http():
 
 
 @app.on_event("startup")
+def _prechauffer():
+    """Knowledge Graph et couverture construits en arrière-plan dès le lancement : la première ouverture du graphe ne
+    paie plus la construction à froid (≈ 15 s sur un vrai projet), elle trouve le cache prêt."""
+    def travail():
+        from atelier.discovery import connaissance
+        from atelier.intelligence import couverture_avancee, qaflow
+
+        for f in (connaissance.construire, couverture_avancee.carte, qaflow.parcours):
+            _call_silencieux(f)
+        from atelier.chatbot import promptfoo, referentiel
+
+        if (referentiel.dossier() / "config.yaml").exists():  # projet avec un chatbot : la version de Promptfoo (≈ 13 s) est lue ici, pas à l'écran
+            _call_silencieux(promptfoo.etat)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return  # pas de calcul de fond pendant les tests (projets temporaires qui changent d'un test à l'autre)
+    threading.Thread(target=travail, daemon=True, name="prechauffage").start()
+
+
+@app.on_event("startup")
 def _demarrer_orchestrateur():
     """Orchestrateur des travaux IA / MCP : ses runs passent par la file de l'atelier ; reprise après redémarrage."""
     from atelier.execution import orchestrateur
@@ -3993,6 +4662,10 @@ def _demarrer_orchestrateur():
     _call_silencieux(orchestrateur.reprendre_au_demarrage)
     from atelier.integrations import boite_cursor
 
+    _call_silencieux(boite_cursor.reprendre_au_demarrage)  # demandes coupées par un arrêt de l'atelier : dites interrompues
+    _call_silencieux(historique.cloturer_interrompus)  # runs coupés par un arrêt de l'atelier : clos « arrêté », plus « en cours »
+    if not os.environ.get("PYTEST_CURRENT_TEST"):  # runs lancés avant le redémarrage et encore vivants : rouverts puis suivis
+        _call_silencieux(historique.suivre_orphelins)
     _call_silencieux(boite_cursor.relancer_en_attente)  # demandes restées dans la boîte : à l'agent s'il est prêt
 
 
@@ -4244,6 +4917,262 @@ def centre_fichier(chemin: str):
     return FileResponse(f)
 
 
+# --------------------------------------------------------------------------- Chatbot (module isolé : ni Xray ni Jira)
+@app.get("/api/chatbot/etat")
+async def chatbot_etat():
+    """Référentiel (intentions, inputs), réglages manquants, état de Promptfoo sur ce poste, campagnes récentes."""
+    from atelier.chatbot import campagne, jugement, promptfoo, propositions, referentiel
+
+    def lire():
+        cfg = referentiel.configuration()
+        importees = propositions.importer()  # avant de lire le référentiel
+        pf = promptfoo.etat(cfg)
+        return {"intentions": referentiel.intentions(), "inputs": referentiel.lister(), "manques": referentiel.manques_configuration(cfg),
+                "widgets": cfg.get("widgets") or {}, "widgets_intentions": cfg.get("widgets_intentions") or {}, "widgets_connus": referentiel.widgets_connus(), "xray_plan": str((cfg.get("xray") or {}).get("plan") or ""),
+                "promptfoo": pf, "campagnes": campagne.lister(),
+                "importees": importees, "juge": cfg.get("juge") or "", "juge_effectif": jugement.juge_effectif(cfg, pf), "agent_pret": jugement.agent_pret(), "couverture": propositions.couverture(), "axes": propositions.AXES}
+    return await asyncio.to_thread(_call, lire)
+
+
+@app.post("/api/chatbot/inputs")
+async def chatbot_ajouter_input(req: Request):
+    from atelier.chatbot import referentiel
+
+    b = await req.json()
+    if b.get("id"):
+        return await asyncio.to_thread(_call, lambda: referentiel.modifier(int(b["id"]), **{k: b[k] for k in referentiel.CHAMPS if k in b and k != "source"}))
+    return await asyncio.to_thread(_call, referentiel.ajouter, b.get("intent", ""), b.get("user_input", ""), b.get("expected_widget", ""),
+                                   b.get("expected_result", ""), b.get("language") or "fr")
+
+
+@app.post("/api/chatbot/intentions")
+async def chatbot_modifier_intention(req: Request):
+    """Renomme une intention, ou donne un attendu à toutes ses formulations."""
+    from atelier.chatbot import referentiel
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, referentiel.modifier_intention, b.get("intent", ""), b.get("nom", ""),
+                                   b["expected_widget"] if "expected_widget" in b else None,  # absent : le widget de l'intention n'est pas touché
+                                   b.get("expected_result", ""), bool(b.get("remplacer")))
+
+
+@app.post("/api/chatbot/inputs/{action}")
+async def chatbot_inputs_action(action: str, req: Request):
+    """valider (décision du QA sur des formulations) ou supprimer."""
+    from atelier.chatbot import referentiel
+
+    b = await req.json()
+    if action not in ("valider", "supprimer"):
+        raise HTTPException(404, f"Action inconnue : {action}")
+    ids = [int(i) for i in b.get("ids") or []]
+    return {"n": await asyncio.to_thread(_call, getattr(referentiel, action), ids)}
+
+
+@app.post("/api/chatbot/variantes")
+async def chatbot_variantes(req: Request):
+    """Promptfoo propose des formulations à partir des inputs choisis ; elles entrent « à valider » (le QA décide)."""
+    from atelier.chatbot import promptfoo, referentiel
+
+    b = await req.json()
+
+    def proposer():
+        inputs = referentiel.selection(b.get("intents") or None, b.get("ids") or None, bool(b.get("tous")))
+        v = promptfoo.variantes(referentiel.dossier() / "variantes", inputs, referentiel.configuration(), int(b.get("par_input") or 3))
+        return [referentiel.ajouter(source="IA", **x) for x in v]
+    r = await asyncio.to_thread(_call, proposer)
+    return {"proposees": [x for x in r if not x.get("existant")]}
+
+
+@app.post("/api/chatbot/reglages")
+async def chatbot_reglages(req: Request):
+    """Réglages du module modifiables depuis l'écran : qui juge les critères en langage naturel."""
+    from atelier.chatbot import jugement, referentiel
+
+    b = await req.json()
+    if b.get("juge") not in jugement.JUGES:
+        raise HTTPException(400, "Juge : automatique, promptfoo ou agent.")
+    cfg = await asyncio.to_thread(_call, referentiel.enregistrer_configuration, {"juge": b["juge"]})
+    return {"juge": cfg["juge"], "juge_effectif": jugement.juge_effectif(cfg)}
+
+
+@app.post("/api/chatbot/propositions")
+async def chatbot_proposer(req: Request):
+    """Demande à l'agent de l'atelier (Claude Code ou Cursor) de nouvelles formulations pour les intentions choisies."""
+    from atelier.chatbot import propositions
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, propositions.demander, b.get("intents") or None, int(b.get("par_axe") or 1))
+
+
+@app.post("/api/chatbot/propositions/importer")
+async def chatbot_importer_propositions():
+    from atelier.chatbot import propositions
+
+    return await asyncio.to_thread(_call, propositions.importer)
+
+
+@app.get("/api/chatbot/campagnes/{cid}/attendus")
+async def chatbot_attendus(cid: str):
+    """Attendus proposés à partir des réponses observées par la campagne (rien n'est écrit)."""
+    from atelier.chatbot import propositions
+
+    return await asyncio.to_thread(_call, propositions.attendus_proposes, cid)
+
+
+@app.post("/api/chatbot/campagnes/{cid}/attendus")
+async def chatbot_adopter_attendus(cid: str, req: Request):
+    """Décision du QA : l'observé devient l'attendu des inputs cochés."""
+    from atelier.chatbot import propositions
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, propositions.adopter_attendus, cid, [int(i) for i in b.get("inputs") or []])
+
+
+@app.post("/api/chatbot/campagnes")
+async def chatbot_creer_campagne(req: Request):
+    from atelier.chatbot import campagne
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, campagne.creer, b.get("intents") or None, b.get("ids") or None, bool(b.get("tous")),
+                                   bool(b.get("avec_non_valides")), b.get("nouveaux") or None, str(b.get("nom") or ""))
+
+
+@app.get("/api/chatbot/campagnes/{cid}")
+async def chatbot_campagne(cid: str):
+    from atelier.chatbot import campagne, jugement
+
+    def lire():
+        e = campagne.etat(cid)
+        if e["phase"] == "exécutée" or (e["phase"] == "qualifiée" and jugement.nouveau(campagne.dossier(cid))):
+            e = campagne.qualifier(cid)  # le run vient de finir, ou l'agent vient de rendre ses jugements
+        return e
+    return await asyncio.to_thread(_call, lire)
+
+
+@app.get("/api/chatbot/campagnes/{cid}/suivi")
+async def chatbot_suivi(cid: str):
+    """Supervision du run : chaque cas qualifié dès sa réponse, par intention et au total."""
+    from atelier.chatbot import campagne
+
+    return await asyncio.to_thread(_call, campagne.suivi, cid)
+
+
+@app.post("/api/chatbot/campagnes/{cid}/lancer")
+async def chatbot_lancer(cid: str, req: Request):
+    """Met le run de la campagne dans la file d'exécution (un seul run à la fois sur le téléphone)."""
+    from atelier.chatbot import campagne
+
+    b = await req.json()
+    e = _call(campagne.etat, cid)
+    params = _call(campagne.params_run, cid, str(b.get("udid") or ""))
+    r = await asyncio.to_thread(_call, _mettre_en_file, params, "High", "", f"Chatbot · {e['nom']}"[:80])
+    _call(campagne.noter_run, cid, r["run_id"])
+    return {**r, "campagne": cid}
+
+
+@app.post("/api/chatbot/campagnes/{cid}/qualifier")
+async def chatbot_qualifier(cid: str):
+    from atelier.chatbot import campagne
+
+    return await asyncio.to_thread(_call, campagne.qualifier, cid)
+
+
+@app.get("/api/chatbot/ecran.png")
+def chatbot_ecran(udid: str = ""):
+    """Écran courant du téléphone (capture adb, sans Appium) : le miroir de la vue de supervision. Rien n'est gardé."""
+    if udid and not re.fullmatch(r"[\w.:-]{1,80}", udid):
+        raise HTTPException(400, "Appareil invalide.")
+    try:
+        png = _grab(udid)
+    except Exception:  # noqa: BLE001 — pas d'image : la vue garde la précédente
+        png = None
+    if not png:
+        raise HTTPException(404, "Écran indisponible.")
+    return Response(png, media_type="image/jpeg" if png[:3] == bytes((255, 216, 255)) else "image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/chatbot/campagnes/{cid}/rapport.html")
+def chatbot_rapport_html(cid: str):
+    from atelier.chatbot import rapport
+
+    return Response(_call(rapport.page, cid), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/chatbot/campagnes/{cid}/rapport.pdf")
+def chatbot_rapport_pdf(cid: str):
+    """Rapport du run en PDF (imprimé par le Chrome ou l'Edge du poste, sans fenêtre)."""
+    from atelier.chatbot import rapport
+
+    return Response(_call(rapport.pdf, cid), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="chatbot-{cid}.pdf"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/chatbot/campagnes/{cid}/xray")
+async def chatbot_xray_apercu(cid: str):
+    """Ce que la publication du run dans Xray ferait (aucun appel à Xray)."""
+    from atelier.chatbot import xray as cb_xray
+
+    return await asyncio.to_thread(_call, cb_xray.apercu, cid)
+
+
+@app.post("/api/chatbot/campagnes/{cid}/xray")
+async def chatbot_xray_publier(cid: str, req: Request):
+    """Publie le run dans Xray : une intention = un test, un run = une Test Execution. Décision du QA (bouton)."""
+    from atelier.chatbot import xray as cb_xray
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, cb_xray.publier, cid, bool(b.get("creer_tests")))
+
+
+@app.post("/api/chatbot/xray/plan")
+async def chatbot_xray_plan(req: Request):
+    """Règle le Test Plan des exécutions du chatbot : {cle} d'un plan existant, {creer: nom} pour en créer un, rien pour
+    l'enlever ; {campagne} rattache en plus la Test Execution déjà publiée de cette campagne."""
+    from atelier.chatbot import xray as cb_xray
+
+    b = await req.json()
+
+    def faire():
+        r = cb_xray.regler_plan(b.get("cle", ""), b.get("creer", ""))
+        if b.get("campagne") and r["plan"]:
+            try:
+                r = {**r, "rattachee": cb_xray.rattacher(str(b["campagne"]))}
+            except ValueError:  # campagne pas encore publiée : elle sera rattachée à sa publication
+                pass
+        return r
+    return await asyncio.to_thread(_call, faire)
+
+
+@app.post("/api/chatbot/xray/lier")
+async def chatbot_xray_lier(req: Request):
+    """Rattache une intention à un test Xray existant (clé vide : détache)."""
+    from atelier.chatbot import xray as cb_xray
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, cb_xray.lier, b.get("intent", ""), b.get("test", ""))
+
+
+@app.get("/api/chatbot/campagnes/{cid}/export.csv")
+def chatbot_export(cid: str):
+    from atelier.chatbot import campagne
+
+    return Response("﻿" + _call(campagne.exporter_csv, cid), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="chatbot-{cid}.csv"'})
+
+
+@app.get("/api/chatbot/campagnes/{cid}/capture/{cas}")
+def chatbot_capture(cid: str, cas: str):
+    """Capture d'écran d'un cas (lecture seule, dans le dossier de la campagne uniquement)."""
+    from atelier.chatbot import campagne
+
+    if not re.fullmatch(r"CB-\d{3,}", cas):
+        raise HTTPException(400, "Cas attendu (CB-001).")
+    f = _call(campagne.dossier, cid) / "captures" / f"{cas}.png"
+    if not f.is_file():
+        raise HTTPException(404, "Capture absente.")
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
 # --------------------------------------------------------------------------- Automation Studio
 @app.get("/api/studio/vue")
 async def studio_vue():
@@ -4319,7 +5248,7 @@ async def automatisation_lancer(req: Request):
     return await asyncio.to_thread(_call, perimetre.automatiser, b.get("entree", ""), b.get("reference", ""),
                                    b.get("technologie", ""), b.get("tests") or None, None, "",
                                    b.get("rechercher_existant", True) is not False, b.get("executer", True) is not False,
-                                   b.get("ecran", ""))
+                                   b.get("ecran", ""), str(b.get("reprise") or ""), str(b.get("precisions") or ""))
 
 
 @app.get("/api/automatisation/suivis")
@@ -4455,9 +5384,11 @@ async def tnr_lancer(req: Request):
     # jeux de données substitués pour ce run seulement ({jeu: autre jeu}) : le dépôt ne change pas
     variantes = {str(k): str(v) for k, v in (b.get("jdd_variantes") or {}).items() if k and v and k != v}
     extra = {"jdd_variantes": variantes} if variantes else {}
-    jobs = [await asyncio.to_thread(_call, _mettre_en_file, {**centre.params_campagne(c, p, bool(b.get("dry_run"))), **jira, **extra, "derogation_revue": derog},
+    confirme, fichiers = _extra_confirmation(b)
+    jobs = [await asyncio.to_thread(_call, _mettre_en_file, {**centre.params_campagne(c, p, bool(b.get("dry_run"))), **jira, **extra, **confirme,
+                                                             "derogation_revue": derog},
                                     c["priorite"], c["id"], f"{c['nom']} · {p} (Lots TNR)") for p in c["plateformes"]]
-    return {"ok": True, "campagne": c["id"], "plan": c.get("plan_xray"), "jobs": jobs}
+    return {"ok": True, "campagne": c["id"], "plan": c.get("plan_xray"), "jobs": jobs, "fichiers_modifies": fichiers}
 
 
 @app.get("/api/donnees/propositions")
@@ -4576,9 +5507,10 @@ async def tests_automatises_action(action: str, req: Request):
         raise HTTPException(400, "Choisir au moins un test ou une suite.")
     if action == "verifier":
         sel = _call(robot_moteur.selection_tests, ids)
-        return await asyncio.to_thread(_call, _mettre_en_file, {"target": sel["cible"], "tests": ids, "xray_mode": "aucun",
-                                                                 "derogation_revue": b.get("derogation", "")}, "High", "",
-                                                                 maintenance.NOM_JOB_VERIFICATION)
+        params = {"target": sel["cible"], "tests": ids, "xray_mode": "aucun", "derogation_revue": b.get("derogation", "")}
+        if isinstance(b.get("headless"), bool):  # web : navigateur sans écran ou visible (variable ${HEADLESS} des suites)
+            params["variables"] = {"HEADLESS": "True" if b["headless"] else "False"}
+        return await asyncio.to_thread(_call, _mettre_en_file, params, "High", "", maintenance.NOM_JOB_VERIFICATION)
     actions = {"valider": lambda: maintenance.valider(ids, b.get("commentaire", ""), b.get("derogation", "")),
                "ecarter": lambda: maintenance.ecarter(ids, b.get("motif", "")),
                "maintenance": lambda: maintenance.demande_maintenance(ids, b.get("consigne", ""))}

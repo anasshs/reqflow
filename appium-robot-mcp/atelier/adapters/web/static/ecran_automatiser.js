@@ -11,7 +11,7 @@
     const impl = Object.keys(t.implementations || {});
     return `<tr><td><input type="checkbox" data-t="${esc(t.cle)}" ${S.sel.has(t.cle) ? "checked" : ""}></td>
       <td class="mono">${esc(t.cle)}</td><td>${esc(t.titre || "")}</td>
-      <td>${t.bdd ? `<a class="pill ok" href="#bdd/${encodeURIComponent(t.bdd)}">BDD</a>` : t.a_concevoir ? '<span class="pill warn" title="Ni scénario BDD ni Gherkin : le MCP proposera les cas">à concevoir</span>' : '<span class="pill" title="Gherkin dans Xray : scénario créé au lancement">Gherkin Xray</span>'}</td>
+      <td>${t.bdd ? `<a class="pill ok" href="/plateforme#bdd/${encodeURIComponent(t.bdd)}" data-ticket="${esc(t.bdd)}" title="Lire le scénario BDD (fiche du test)">BDD</a>` : t.a_concevoir ? '<span class="pill warn" title="Ni scénario BDD ni Gherkin : le MCP proposera les cas">à concevoir</span>' : '<span class="pill" title="Gherkin dans Xray : scénario créé au lancement">Gherkin Xray</span>'}</td>
       <td>${impl.length ? impl.map(i => `<span class="pill info" title="${esc((t.implementations[i] || []).join("\n"))}">${esc(IMPL[i] || i)}</span>`).join(" ") : '<span class="lib">—</span>'}</td></tr>`;
   }
 
@@ -38,6 +38,12 @@
     $("#au-tout", l).onclick = () => { visibles().forEach(t => S.sel.add(t.cle)); rendreListe(zone); };
     $("#au-rien", l).onclick = () => { S.sel.clear(); rendreListe(zone); };
     $$("[data-t]", l).forEach(c => c.onchange = () => { c.checked ? S.sel.add(c.dataset.t) : S.sel.delete(c.dataset.t); resume(zone); });
+    // BDD : la fiche du test s'ouvre en panneau, sans quitter l'écran (Ctrl / clic milieu : nouvel onglet, comme un lien)
+    $$("[data-ticket]", l).forEach(a => a.onclick = e => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0 || !Atelier.ouvrirTicket) return;
+      e.preventDefault();
+      Atelier.ouvrirTicket(a.dataset.ticket);
+    });
     resume(zone);
   }
 
