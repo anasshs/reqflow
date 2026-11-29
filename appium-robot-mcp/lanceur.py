@@ -9,6 +9,7 @@
   2. l'environnement .venv de l'atelier (créé s'il n'existe pas) ;
   3. les dépendances de requirements.txt (installées si le fichier a changé depuis la dernière installation) ;
   4. le navigateur Chromium de Playwright (installé s'il manque ; sinon Chrome ou Edge du poste en secours) ;
+     et Promptfoo Community pour le module Chatbot (outil Node : « npm install -g », s'il manque et si npm est là) ;
   5. le projet de tests (demandé et enregistré s'il n'y en a pas : l'atelier n'écrit jamais dans son propre dossier) ;
   6. Cursor, s'il est sur le poste : l'atelier branché dans Cursor (MCP : stdio, ou par URL http://localhost:8000/mcp si
      Cursor est configuré par URL — jamais l'adresse de l'interface 8765) et ses règles copiées dans le projet, et un mode
@@ -168,6 +169,29 @@ def etape_navigateur(env: dict) -> bool:
         return True
     alerte("Aucun navigateur pour Discovery web : définir WEB_BROWSER_EXECUTABLE vers Chrome ou Edge. L'atelier démarre quand même.")
     return True  # non bloquant : le mobile et le reste de l'atelier fonctionnent
+
+
+PROMPTFOO = "promptfoo@0.126.0"  # Promptfoo Community (gratuit, npm) : version essayée avec le module Chatbot
+
+
+def etape_promptfoo() -> bool:
+    """Promptfoo Community, pour le module Chatbot : installé par npm s'il manque. Jamais bloquant — sans lui, les
+    contrôles déterministes fonctionnent et l'agent de l'atelier (Claude Code ou Cursor) juge le langage naturel."""
+    if os.environ.get("PROMPTFOO_CLI") or shutil.which("promptfoo"):
+        ok("Promptfoo (module Chatbot)")
+        return True
+    npm = shutil.which("npm")
+    if not npm:
+        alerte("Promptfoo non installé : Node.js (npm) est absent du poste. Le module Chatbot fonctionne sans lui ; "
+               "pour l'avoir : installer Node.js, puis relancer l'atelier.")
+        return True
+    action(f"Installation de Promptfoo Community (npm install -g {PROMPTFOO}), quelques minutes…")
+    if executer([npm, "install", "-g", PROMPTFOO]).returncode == 0:
+        ok("Promptfoo installé")
+    else:
+        alerte("Échec de npm pour Promptfoo (proxy ? droits ?) : le module Chatbot fonctionne sans lui. "
+               f"À la main : npm install -g {PROMPTFOO}, ou PROMPTFOO_CLI=<chemin>.")
+    return True
 
 
 def _documents() -> Path:
@@ -444,6 +468,7 @@ def main(argv=None) -> int:
         alerte("Poste non prêt : corriger ci-dessus, puis relancer.")
         return 1
     etape_navigateur(env)
+    etape_promptfoo()
     etape_browser_robot(env, interactif=sys.stdin.isatty())
     etape_appium(env, interactif=sys.stdin.isatty())
     etape_projet(env, interactif=sys.stdin.isatty())
