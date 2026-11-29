@@ -1,0 +1,24 @@
+<hierarchy>
+  <node class="android.widget.FrameLayout" package="com.demo" resource-id="com.demo:id/racine">
+    <node class="androidx.recyclerview.widget.RecyclerView" package="com.demo" resource-id="com.demo:id/fil">
+      <node class="android.view.ViewGroup" package="com.demo">
+        <node class="android.view.ViewGroup" package="com.demo" resource-id="com.demo:id/bulle">
+          <node class="android.widget.TextView" package="com.demo" resource-id="com.demo:id/texteClient" text="Je veux faire un virement"/>
+        </node>
+      </node>
+      <node class="android.view.ViewGroup" package="com.demo" resource-id="com.demo:id/bulleBot">
+        <node class="android.widget.TextView" package="com.demo" resource-id="com.demo:id/texteBot" text="Vers quel bénéficiaire ? Compte 000123456789"/>
+      </node>
+      <node class="android.view.ViewGroup" package="com.demo">
+        <node class="android.view.ViewGroup" package="com.demo" resource-id="com.demo:id/choixBeneficiaire">
+          <node class="android.widget.TextView" package="com.demo" resource-id="com.demo:id/nom" text="DUPONT JEAN"/>
+          <node class="android.view.ViewGroup" package="com.demo" resource-id="com.demo:id/btnAjouter" clickable="true">
+            <node class="android.widget.TextView" package="com.demo" resource-id="com.demo:id/libelleBouton" text="Ajouter un bénéficiaire"/>
+          </node>
+          <node class="android.widget.FrameLayout" package="com.demo" resource-id="com.demo:id/avis"/>
+        </node>
+      </node>
+    </node>
+    <node class="android.widget.EditText" package="com.demo" resource-id="com.demo:id/saisie" text="Écrire…"/>
+  </node>
+</hierarchy>
