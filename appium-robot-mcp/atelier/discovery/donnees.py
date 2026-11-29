@@ -39,7 +39,7 @@ from atelier.domain import projet
 
 CLE = re.compile(r"^[A-Z][A-Z0-9_]{0,59}$")
 # une variable dont la clé ou le nom désigne un secret est toujours « secrète » (coffre du poste, jamais dans un fichier)
-SECRET = re.compile(r"(?i)(password|passwd|pwd|mot_?de_?passe|mdp|secret|token|jeton|api_?key|pin|_pin|cvv|otp)")
+SECRET = re.compile(r"(?i)(password|passwd|pwd|mot_?de_?passe|mdp|secret|token|jeton|api_?key|\bpin\b|_pin\b|cvv|otp)")
 REF = re.compile(r"\{\{\s*(?:var\s*:\s*)?([A-Z][A-Z0-9_]*)\s*\}\}")
 REF_SAISIE = re.compile(r"\{\{\s*var\s*:\s*([A-Z][A-Z0-9_]*)\s*\}\}")
 TYPES = ("texte", "nombre", "entier", "booleen", "date", "email", "telephone", "url", "fichier", "json", "liste")
@@ -547,7 +547,9 @@ def profil_vers_jdd(profil: str, env: str, jeu: str = "") -> dict:
     dans un keyword : ${JDD}[klindoc_email]).
     - date produite par le générateur « date » (decalage_jours) → {{date:+N:format}}, recalculée à chaque run ;
     - variable confidentielle ou secrète → {{env:CLE}} (jamais de valeur sensible écrite) ;
-    - sinon la valeur réglée (profil, puis environnement, puis défaut), ou une valeur produite une fois par le générateur."""
+    - autre générateur (identifiant unique, e-mail…) → {{gen:CLE}}, une valeur neuve à chaque test (sinon le 2e run
+      qui crée un compte bute sur « identifiant déjà pris ») ;
+    - sinon la valeur réglée (profil, puis environnement, puis défaut)."""
     import random
 
     from atelier.execution import jdd
@@ -572,7 +574,8 @@ def profil_vers_jdd(profil: str, env: str, jeu: str = "") -> dict:
         if valeur is None and src.get("type") == "generateur" and src.get("generateur") == "date" and src.get("decalage_min") is None:
             valeur = "{{date:%+d:%s}}" % (int(src.get("decalage_jours", 0)), src.get("format", "%d/%m/%Y"))
         elif valeur is None and src.get("type") == "generateur":
-            valeur = generer(src, v, None, random.Random())
+            generer(src, v, None, random.Random())  # le générateur produit bien une valeur conforme (sinon : erreur ici)
+            valeur = "{{gen:" + cle + "}}"
         if valeur in (None, ""):
             manquantes.append(cle)
             continue
@@ -1146,9 +1149,20 @@ def definir_contexte(cle: str, valeur, description: str = "", sensible: bool = F
     return _vue_agent(cle, c, valeur)
 
 
+GEN_SAISIE = re.compile(r"\{\{\s*gen\s*:\s*([^}]+?)\s*\}\}")
+
+
 def resoudre_saisie(texte: str, locator: str = "") -> str:
     """Texte à saisir : chaque {{var:CLE}} est remplacé par la valeur réelle, côté serveur (l'agent ne la voit pas).
     Une saisie littérale faite pendant une session, absente du contexte, est tracée « hors référentiel »."""
+    if "{{gen:" in (texte or "").replace(" ", ""):  # valeur neuve d'un générateur du référentiel, à chaque saisie (ex. identifiant unique)
+        def _neuve(m):
+            cle = m.group(1)
+            v = variable(cle)  # inconnue : KeyError explicite
+            if v["source"].get("type") != "generateur":
+                raise ValueError(f"{{{{gen:{cle}}}}} : la variable {cle} n'a pas de générateur (Discovery › Données).")
+            return str(generer(v["source"], v))
+        texte = GEN_SAISIE.sub(_neuve, texte)
     c = _charger_contexte()
     refs = REF_SAISIE.findall(texte or "")
     if not refs:

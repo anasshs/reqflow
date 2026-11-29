@@ -125,3 +125,15 @@ def test_parametres_gouvernance_historises(demo):
     import pytest
     with pytest.raises(ValueError):
         gv.enregistrer_parametres({"seuils": {**gv.parametres()["seuils"], "risque_medium": 90}})
+
+
+def test_masquage_des_valeurs_pas_des_phrases_de_l_application():
+    """Seule la valeur écrite après un signe (password: …, token=…) est masquée ; une phrase de l'application qui contient
+    le mot (« Password is required. ») reste intacte. Un jeton « Bearer … » est masqué."""
+    from atelier.execution import echecs
+
+    assert echecs.masquer_texte("Password is required.", []) == "Password is required."
+    assert echecs.masquer_texte("mot de passe incorrect", []) == "mot de passe incorrect"
+    assert "Azerty123" not in echecs.masquer_texte("password: Azerty123", [])
+    assert "abc123" not in echecs.masquer_texte("token=abc123 fin", [])
+    assert "eyJhbGci" not in echecs.masquer_texte("Bearer eyJhbGci.x fin", [])

@@ -137,9 +137,18 @@ def relatif_projet(p: Path) -> str:
 
 
 def _cles_parcours(reference: str) -> list[str]:
+    """Tests d'un parcours : ceux rattachés à son identifiant, et ceux rattachés à son nœud du graphe (les tests MBT se
+    rattachent au nœud « parcours:… », pas à l'identifiant PU-…)."""
     from atelier.generation import bdd, conception
 
-    return [conception.cle_xray_du_scenario(b["cle"]) or b["cle"] for b in bdd.lister() if b.get("parcours") == reference]
+    noeuds = {reference}
+    try:
+        from atelier.discovery import parcours_utilisateur as pu
+
+        noeuds |= {x["noeud"] for x in pu.lister() if x.get("id") == reference and x.get("noeud")}
+    except Exception:  # noqa: BLE001 — parcours illisible : le rattachement direct reste
+        pass
+    return [conception.cle_xray_du_scenario(b["cle"]) or b["cle"] for b in bdd.lister() if b.get("parcours") in noeuds]
 
 
 def _cles_us(reference: str) -> list[str]:

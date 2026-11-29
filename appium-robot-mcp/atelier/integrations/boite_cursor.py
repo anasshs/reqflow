@@ -442,6 +442,13 @@ def _tuer(p: subprocess.Popen):
         pass
 
 
+def _attend_une_confirmation() -> bool:
+    """Une action de l'agent attend la confirmation de l'automaticien (Discovery « L'IA navigue, je confirme »)."""
+    from atelier.discovery import sessions_discovery
+
+    return bool(sessions_discovery.confirmations_en_attente())
+
+
 def _lancer_agent(did: str, ligne: list[str], delai: int) -> subprocess.CompletedProcess:
     """Comme subprocess.run, mais le processus est gardé le temps de la demande : « Arrêter » peut le couper."""
     p = subprocess.Popen(ligne, cwd=str(projet.PROJECT_DIR), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -458,7 +465,7 @@ def _lancer_agent(did: str, ligne: list[str], delai: int) -> subprocess.Complete
                 break
             except subprocess.TimeoutExpired:
                 try:
-                    if questions_agent.ouvertes(did):
+                    if questions_agent.ouvertes(did) or _attend_une_confirmation():
                         fin += 5
                 except Exception:  # noqa: BLE001 — questions illisibles : le délai normal s'applique
                     pass

@@ -997,3 +997,32 @@ body.qf-plein .qf-gt-fiche { max-height: 94vh; }
 .qf-en-maj > :not(.qf-bandeau-maj) { animation: qf-respire 2.4s ease-in-out infinite; }
 @keyframes qf-respire { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .qf-en-maj > :not(.qf-bandeau-maj) { animation: none; opacity: .7; } }
+
+/* Écran de l'agent : progression de l'automatisation et test en cours */
+.qf-progres { height: 8px; border-radius: 999px; background: var(--carte-2); border: 1px solid var(--bord); overflow: hidden; }
+.qf-progres-barre { height: 100%; background: linear-gradient(90deg, var(--vert), #4fc3a1); transition: width .6s ease; }
+.qf-progres-actif { background-image: linear-gradient(110deg, var(--vert) 30%, #8ee6c4 50%, var(--vert) 70%); background-size: 200% 100%;
+  animation: qf-glisse 1.6s linear infinite; }
+@keyframes qf-glisse { to { background-position: -200% 0; } }
+.qf-test-en-cours { border-left: 3px solid var(--accent, #6c8cff) !important; padding-left: 10px !important; border-radius: 4px;
+  background: linear-gradient(90deg, rgba(108,140,255,.14), transparent 70%); animation: qf-respire 2.4s ease-in-out infinite; }
+.qf-en-auto { display: inline-flex; align-items: center; gap: 6px; color: var(--accent, #6c8cff); border-color: var(--accent, #6c8cff); }
+.qf-en-auto .qf-toast-icone { width: 11px; height: 11px; border-width: 2px; }
+@media (prefers-reduced-motion: reduce) { .qf-progres-actif, .qf-test-en-cours { animation: none; } }
+
+/* Automatiser un parcours : tests déjà automatisés (état, rejeu, maintenance) */
+.qf-test-auto td:first-child { box-shadow: inset 3px 0 0 var(--vert); }
+.qf-etat-auto { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qf-boutons-serres { margin-top: 6px; gap: 6px; }
+
+/* Décisions de keywords à la validation d'un BDD : sous le bouton, pleine largeur, sans carte imbriquée */
+.qf-kw-zone { flex-basis: 100%; width: 100%; margin-top: 8px; }
+.qf-kw-zone .qf-kw-trancher { box-shadow: none; margin: 0; }
+
+/* Connaissance : sections en onglets (Versions et releases en premier) */
+.qf-cn-onglet { padding: 8px 12px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--texte-2); cursor: pointer; font: inherit; white-space: nowrap; }
+.qf-cn-onglet-actif { color: var(--texte); border-bottom-color: var(--accent, #6c8cff); font-weight: 600; }
+.qf-cn-panneau[hidden] { display: none; }
+
+/* Consommation : barre de part de la période */
+.qf-barre-conso { height: 8px; border-radius: 4px; background: var(--accent, #6c8cff); min-width: 2px; }

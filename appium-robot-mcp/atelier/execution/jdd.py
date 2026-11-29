@@ -10,6 +10,7 @@ Dans les valeurs d'un jeu :
   {{env:NOM_VARIABLE}}             secret lu dans l'environnement (jamais écrit dans le dépôt)
   {{requete:NOM.colonne}}          1re ligne d'une requête déclarée dans les prérequis du jeu
   {{api:NOM.champ}}                champ extrait de la réponse d'un appel d'API déclaré dans les prérequis du jeu
+  {{gen:CLE}}                      valeur neuve du générateur de la variable CLE (Discovery › Données), à chaque test
 
 Connexion Oracle par environnement (SID ou SERVICE_NAME) : voir atelier/integrations/oracle.
 Garde-fous : liste blanche, SELECT uniquement, paramètres liés, lignes et durée plafonnées,
@@ -28,7 +29,8 @@ import yaml
 from atelier.domain import projet
 from atelier.integrations import oracle
 
-TOKEN_RE = re.compile(r"\{\{\s*(env|requete|api|date)\s*:\s*([^}]+?)\s*\}\}")
+TOKEN_RE = re.compile(r"\{\{\s*(env|requete|api|date|gen)\s*:\s*([^}]+?)\s*\}\}")
+GEN_RE = re.compile(r"^\s*\{\{\s*gen\s*:\s*([^}]+?)\s*\}\}\s*$")
 SECRET_RE = re.compile(r"\{\{\s*env\s*:")
 READ_ONLY_RE = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
@@ -274,6 +276,8 @@ def resoudre(env: str, jeux: list[str], factice: bool = False) -> dict:
             kind, ref = m.group(1), m.group(2)
             if kind == "date":  # {{date:+7}} = aujourd'hui + 7 jours (jj/mm/aaaa) ; {{date:+7:%Y-%m-%d}} pour un autre format
                 return date_relative(ref)
+            if kind == "gen":  # générateur de la variable : une valeur neuve (et une autre à chaque test, voir valeurs_generees)
+                return str(valeur_generee(ref))
             if kind == "env":
                 val = valeur_env(ref, env, brut.get("profil", ""))
                 if val is None:
@@ -308,6 +312,28 @@ def masquer(env: str, resolus: dict) -> dict:
         brut = (lire(env, jeu).get("donnees") or {})
         out[jeu] = {k: ("••••" if isinstance(brut.get(k), str) and SECRET_RE.search(brut[k]) else v)
                     for k, v in donnees.items()}
+    return out
+
+
+def valeur_generee(cle: str):
+    """Valeur neuve produite par le générateur de la variable CLE du référentiel (Discovery › Données)."""
+    from atelier.discovery import donnees
+
+    v = donnees.variable(cle)
+    if v["source"].get("type") != "generateur":
+        raise KeyError(f"{{{{gen:{cle}}}}} : la variable {cle} n'a pas de générateur (Discovery › Données).")
+    return donnees.generer(v["source"], v)
+
+
+def valeurs_generees(env: str, jeux: list[str], nombre: int) -> dict:
+    """Pour le listener jdd_genere_listener : par jeu, les champs {{gen:CLE}} et `nombre` valeurs neuves chacun (une par
+    test). {"JDD_NOM": {"champ": [v1, …]}} ; vide si aucun champ généré."""
+    out: dict = {}
+    for jeu in jeux:
+        for champ, val in (lire(env, jeu).get("donnees") or {}).items():
+            m = GEN_RE.match(val) if isinstance(val, str) else None
+            if m:
+                out.setdefault(f"JDD_{jeu.upper()}", {})[champ] = [str(valeur_generee(m.group(1))) for _ in range(max(1, nombre))]
     return out
 
 

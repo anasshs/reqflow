@@ -637,7 +637,9 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
                     proches[e["texte"]] = x["proches"]
             if x.get("confirme"):
                 confirmes.add(e["texte"])
-            if x.get("lie"):  # réutilisé sans réécrire : le libellé Xray reste visible, le keyword du dépôt est appelé
+            if x.get("lie") or x.get("correspondance") == "même étape (forme)":
+                # réutilisé sans réécrire (décision, ou même étape sous une autre forme : « je clique sur le lien X » =
+                # « je touche « X » ») : le libellé du scénario reste visible, c'est le keyword du dépôt qui est appelé
                 corps.append(f"    # Xray : {e['texte']}")
                 corps.append(f"    {prefixe} {x['keyword']}" + "".join(f"    {a}" for a in x.get("arguments") or []))
                 continue
@@ -647,6 +649,8 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
             lignes_tests += ["", f"{s['nom']} — {jeu}" if jeu else s["nom"], f"    [Tags]    {'    '.join(tags)}"]
             # bloc INITIALISATION de chaque test (convention) : avec le jeu de données s'il y en a un, sans argument sinon
             # (test de consultation) : sans lui, le navigateur du socle (headless, contexte) n'est pas ouvert proprement
+            if jdd_test:  # valeurs {{gen:…}} du jeu : une valeur neuve pour CE test (generation/jeux_robot.py)
+                lignes_tests.append(f"    &{{JDD_{jdd_test.upper()}}}=    Valeurs Fraiches    &{{JDD_{jdd_test.upper()}}}")
             lignes_tests.append(f"    Initialiser Le Test    &{{JDD_{jdd_test.upper()}}}" if jdd_test else "    Initialiser Le Test")
             lignes_tests += corps
     if "initialiserletest" in kws:
@@ -678,10 +682,17 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
                         projet.slug(m.get("module") or m.get("titre") or m["cle"], 50, "general"), type_app=type_app)
     imports = [f"Resource    {Path(os.path.relpath(projet.PROJECT_DIR / r, (projet.PROJECT_DIR / cible).parent)).as_posix()}"
                for r in sorted(resources | set(prep["imports"])) if r.endswith(".resource")]
+    from atelier.generation import jeux_robot
+
+    # suite qui lit un jeu de données : le loader du projet (lançable hors atelier) est importé, à côté de la suite
+    avec_jeux = any("&{JDD_" in ligne for ligne in lignes_tests)
+    racine = projet.racine_code()  # le loader et la suite sont écrits depuis la racine du code : même base pour le chemin relatif
+    rel_jeux = os.path.relpath(racine / jeux_robot.CHEMIN, (racine / cible).parent).replace("\\", "/")
+    lignes_jeux = [f"Library    {rel_jeux}", f"Variables    {rel_jeux}"] if avec_jeux else []
     texte = ["*** Settings ***",
              f"Documentation    {m.get('titre') or m['cle']} — généré depuis le scénario BDD {m['cle']} le "
              f"{datetime.now():%d/%m/%Y} (à relire). Page Object Model : les keywords sont dans les pages importées.",
-             *imports, *([f"Test Teardown    {fin['nom']}"] if fin else []), "", "*** Test Cases ***", *lignes_tests[1:]]
+             *imports, *lignes_jeux, *([f"Test Teardown    {fin['nom']}"] if fin else []), "", "*** Test Cases ***", *lignes_tests[1:]]
     out = {"chemin": cible, "contenu": "\n".join(texte).rstrip() + "\n", "keywords_reutilises": sorted(set(reutilises)),
            "keywords_a_creer": a_creer,
            "keywords_proches": [{"etape": k, "keyword": p[0]["keyword"], "fichier": p[0]["fichier"], "confirme": k in confirmes}
@@ -711,6 +722,14 @@ def ecrire_generation(m: dict, g: dict, remplacer: bool = False, origine: str = 
     from atelier.generation import pom, studio
 
     refuser_doublons(m)  # étape proche d'un keyword existant : à trancher avant d'écrire
+    from atelier.generation import projet_robot  # installation et CI du projet (requirements.txt, .gitlab-ci.yml)
+
+    projet_robot.assurer()
+    if "Valeurs Fraiches" in str(g.get("contenu") or ""):  # la suite lit un jeu : son loader est écrit à côté (hors atelier)
+        from atelier.generation import jeux_robot
+
+        jeux_robot.assurer()
+        jeux_robot.assurer_secrets()  # noms et rôles des secrets, jamais de valeur
     if not m.get("jdd") and etapes_avec_donnees(m) and not any(jeux_des_exemples(s) for s in m.get("scenarios") or []):
         raise ValueError(f"Le test {m['cle']} utilise des données (« {etapes_avec_donnees(m)[0]} ») mais aucun jeu de données n'est "
                          "associé : le script échouerait au run (« Variable '${JDD}' not found »). Associer un jeu de données au "

@@ -1447,6 +1447,9 @@ def parcours_etat(parcours_id: str) -> dict:
     indices constatés dans les modules, écran de l'atelier et outils MCP utiles pour chaque étape, historique."""
     from atelier.intelligence import parcours_fonctionnalite as pf
 
+    if str(parcours_id or "").startswith("PU-"):  # un parcours utilisateur (Discovery) n'est pas un parcours de fonctionnalité
+        raise ValueError(f"{parcours_id} est un parcours utilisateur (Discovery) : son cadrage se lit avec discovery_parcours_cadre. "
+                         "parcours_etat ne lit que les parcours de fonctionnalité (parcours_lister).")
     return pf.obtenir(parcours_id)
 
 

@@ -310,6 +310,14 @@ def run_robot(target: str, include_tags: list[str] | None = None,
     if jdd_jeux:
         jdd_file = jdd.ecrire_fichier_variables(res["jeux"], out_abs / ".jdd_resolu.yaml")
         cmd += ["--variablefile", str(jdd_file)]
+        generes = {} if dry_run else jdd.valeurs_generees(jdd_env, a_resoudre, 200)
+        if generes:  # identifiant unique, e-mail… : une valeur neuve à chaque test du run (un compte créé par test)
+            for variante, base in renommer.items():  # la variante résolue prend le nom de sa base
+                if f"JDD_{variante.upper()}" in generes:
+                    generes[f"JDD_{base.upper()}"] = generes.pop(f"JDD_{variante.upper()}")
+            f_generes = out_abs / ".jdd_generes.json"
+            f_generes.write_text(json.dumps(generes, ensure_ascii=False), "utf-8")
+            cmd += ["--listener", option_listener(LISTENERS / "jdd_genere_listener.py", f_generes)]
     if jdd_surcharges:  # valeurs de jeux changées avant le run (QAFlow › Exécuter), pour ce run seulement
         f_surcharges = out_abs / ".jdd_surcharges.json"
         f_surcharges.write_text(json.dumps(jdd_surcharges, ensure_ascii=False), "utf-8")

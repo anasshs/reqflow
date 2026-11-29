@@ -207,3 +207,147 @@ def technologies_non_dispo():
     from atelier.generation import technologies
 
     return technologies.NonDisponible
+
+
+def test_meme_etape_autre_forme_appelle_le_keyword_du_depot(depot):
+    """Une étape « existante » par sa forme (« je clique sur le lien Inscription » = keyword « Je Touche Inscription ») :
+    le test Robot appelle le keyword du dépôt, pas le texte de l'étape (sinon « No keyword with name … » au dry-run)."""
+    from atelier.generation import bdd
+
+    socle = depot / "resources" / "socle" / "commun.resource"
+    socle.write_text(socle.read_text("utf-8") + "\nJe Touche Inscription\n    Cliquer Sur    id=inscription\n", "utf-8")
+    g = """# language: fr
+Fonctionnalité: Inscription
+  Scénario: Ouvrir l'inscription
+    Étant donné Se Connecter
+    Quand je clique sur le lien Inscription
+"""
+    m = bdd.creer("DEMO-31", depuis_xray={"gherkin": g}, jdd="VIREMENT_STANDARD")
+    eid = m["scenarios"][0]["etapes"][1]["id"]
+    r = bdd.reutilisation(m)[eid]
+    assert r["statut"] == "existant" and r["correspondance"] == "même étape (forme)"
+    contenu = bdd.generer_robot(m)["contenu"]
+    assert "    # Xray : je clique sur le lien Inscription\n    When Je Touche Inscription\n" in contenu
+
+
+def test_suite_avec_jeu_importe_son_loader_hors_atelier(depot):
+    """Une suite qui lit un jeu de données importe le loader du projet (Visual Studio, GitLab) et renouvelle les valeurs
+    {{gen:…}} avant chaque test ; le loader est écrit dans le projet à côté d'elle."""
+    from atelier.generation import bdd, jeux_robot
+
+    m = bdd.creer("DEMO-40", depuis_xray={"gherkin": GHERKIN}, jdd="VIREMENT_STANDARD")
+    c = bdd.generer_robot(m)["contenu"]
+    assert "Library    " in c and "Variables    " in c and "jeux_de_donnees.py" in c
+    assert "    &{JDD_VIREMENT_STANDARD}=    Valeurs Fraiches    &{JDD_VIREMENT_STANDARD}\n    Initialiser Le Test" in c
+    assert jeux_robot.assurer() in ("écrit", "à jour")
+    assert (depot / jeux_robot.CHEMIN).read_text("utf-8") == jeux_robot.SOURCE
+    assert jeux_robot.assurer() == "à jour"
+    (depot / jeux_robot.CHEMIN).write_text("# modifié à la main\n", "utf-8")
+    assert jeux_robot.assurer() == "gardé à la main"                             # jamais écrasé
+
+
+def test_loader_lit_le_jeu_secrets_et_valeurs_neuves(tmp_path, monkeypatch):
+    """Le loader : valeurs du fichier de l'environnement, secret lu dans l'environnement, surcharge par JDD_<JEU>__<CHAMP>,
+    {{gen}} laissé pour Valeurs Fraiches, qui en donne une neuve à chaque appel."""
+    import importlib.util
+    import re
+
+    from atelier.generation import jeux_robot
+
+    f = tmp_path / "resources" / "variables" / "jeux_de_donnees.py"
+    f.parent.mkdir(parents=True)
+    f.write_text(jeux_robot.SOURCE, "utf-8")
+    (tmp_path / "data" / "jdd").mkdir(parents=True)
+    (tmp_path / "data" / "jdd" / "recette.yaml").write_text(
+        "INSCRIPTION:\n  donnees:\n    first_name: Jean\n    new_username: '{{gen:NEW_USERNAME}}'\n"
+        "    password: '{{env:DEMO_SECRET}}'\n    ville: '{{date:+0:%Y}}'\n", "utf-8")
+    monkeypatch.setenv("DEMO_SECRET", "valeur-de-test")
+    monkeypatch.setenv("JDD_INSCRIPTION__FIRST_NAME", "Marie")
+    monkeypatch.delenv("JDD_ENV", raising=False)
+    spec = importlib.util.spec_from_file_location("jeux_de_donnees_test", f)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    v = mod.get_variables()["JDD_INSCRIPTION"]
+    assert v["first_name"] == "Marie" and v["password"] == "valeur-de-test" and v["ville"] == str(__import__("datetime").date.today().year)
+    assert v["new_username"] == "{{gen:NEW_USERNAME}}"
+    neuf1 = mod.valeurs_fraiches(**v)["new_username"]
+    neuf2 = mod.valeurs_fraiches(**v)["new_username"]
+    assert re.fullmatch(r"qa_[0-9a-f]{8}", neuf1) and neuf1 != neuf2
+    assert mod.valeurs_fraiches(**{"x": "deja-la"}) == {"x": "deja-la"}           # venue de l'atelier : inchangée
+    monkeypatch.delenv("DEMO_SECRET")
+    assert mod.get_variables()["JDD_INSCRIPTION"]["password"] == ""              # secret absent : vide + avertissement
+
+
+def test_projet_robot_livre_requirements_et_ci(depot):
+    """Une suite écrite livre aussi requirements.txt et .gitlab-ci.yml (versions épinglées), sans écraser un fichier
+    modifié à la main."""
+    from atelier.generation import bdd, projet_robot
+
+    m = bdd.creer("DEMO-41", depuis_xray={"gherkin": GHERKIN}, jdd="VIREMENT_STANDARD")
+    bdd.ecrire_generation(m, bdd.generer_robot(m))
+    assert "robotframework==7.5.1" in (depot / "requirements.txt").read_text("utf-8")
+    assert "PyYAML==6.0.3" in (depot / "requirements.txt").read_text("utf-8")
+    assert "JDD_ENV: recette" in (depot / ".gitlab-ci.yml").read_text("utf-8")
+    assert projet_robot.assurer() == {"requirements.txt": "à jour", ".gitlab-ci.yml": "à jour"}
+    (depot / "requirements.txt").write_text("robotframework\n", "utf-8")
+    assert projet_robot.assurer()["requirements.txt"] == "gardé à la main"
+
+
+def test_loader_signale_requete_ou_api_hors_atelier(tmp_path, monkeypatch, capsys):
+    """Une valeur {{requete:…}} ou {{api:…}} n'est pas lue hors atelier : vide + avertissement qui dit où la lancer."""
+    import importlib.util
+
+    from atelier.generation import jeux_robot
+
+    f = tmp_path / "resources" / "variables" / "jeux_de_donnees.py"
+    f.parent.mkdir(parents=True)
+    f.write_text(jeux_robot.SOURCE, "utf-8")
+    (tmp_path / "data" / "jdd").mkdir(parents=True)
+    (tmp_path / "data" / "jdd" / "recette.yaml").write_text(
+        "CLIENT:\n  donnees:\n    solde: '{{requete:SOLDE.montant}}'\n", "utf-8")
+    monkeypatch.delenv("JDD_ENV", raising=False)
+    spec = importlib.util.spec_from_file_location("jeux_de_donnees_req", f)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.get_variables()["JDD_CLIENT"]["solde"] == ""
+    assert "à lancer depuis l'atelier" in capsys.readouterr().err
+
+
+def test_secret_manquant_dit_ce_qu_il_faut_regler(tmp_path, monkeypatch, capsys):
+    """data/secrets.yaml déclare, par environnement, le rôle de chaque secret (jamais sa valeur) : un secret absent est
+    signalé avec ce rôle, pour que l'automaticien sache quoi régler et où."""
+    import importlib.util
+
+    from atelier.generation import jeux_robot
+
+    f = tmp_path / "resources" / "variables" / "jeux_de_donnees.py"
+    f.parent.mkdir(parents=True)
+    f.write_text(jeux_robot.SOURCE, "utf-8")
+    (tmp_path / "data" / "jdd").mkdir(parents=True)
+    (tmp_path / "data" / "jdd" / "recette.yaml").write_text("CONNEXION:\n  donnees:\n    password: '{{env:PASSWORD}}'\n", "utf-8")
+    (tmp_path / "data" / "secrets.yaml").write_text("recette:\n  PASSWORD: Mot de passe du compte de test\n", "utf-8")
+    monkeypatch.delenv("PASSWORD", raising=False)
+    monkeypatch.delenv("JDD_ENV", raising=False)
+    spec = importlib.util.spec_from_file_location("jeux_de_donnees_secret", f)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.get_variables()
+    err = capsys.readouterr().err
+    assert "PASSWORD (jeu CONNEXION, champ PASSWORD) — Mot de passe du compte de test" in err
+
+
+def test_import_du_loader_resout_le_fichier_du_projet(depot):
+    """L'import Library/Variables de la suite pointe vers le loader réellement écrit dans le projet (sinon toute la suite
+    tombe au chargement, « Resource file does not exist »)."""
+    import os
+    from pathlib import Path
+
+    from atelier.domain import projet
+    from atelier.generation import bdd, jeux_robot
+
+    m = bdd.creer("DEMO-42", depuis_xray={"gherkin": GHERKIN}, jdd="VIREMENT_STANDARD")
+    c = bdd.generer_robot(m, cible="tests/cas/profond/niveau/DEMO-42.robot")["contenu"]
+    jeux_robot.assurer()
+    rel = next(l.split("Variables")[1].strip() for l in c.splitlines() if l.startswith("Variables"))
+    racine = projet.racine_code()
+    assert (Path(os.path.normpath(racine / "tests" / "cas" / "profond" / "niveau" / rel))).resolve() == (racine / jeux_robot.CHEMIN).resolve()

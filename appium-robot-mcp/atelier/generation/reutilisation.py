@@ -44,10 +44,36 @@ def forme(texte: str) -> str:
     t = re.sub(r"[«»\"“”]", " ", t)
     t = re.sub(r"\b(est|sont) affiche(e|s|es)?\b", "s'affiche", t)
     t = re.sub(r"\bs'affichent\b", "s'affiche", t)
-    m = re.match(r"^je renseigne .+? avec la donnee\s+(\S+)$", " ".join(t.split()))
-    if m:
-        return f"je renseigne avec la donnee {m.group(1)}"
+    t = re.sub(r"^je (clique|appuie|tape)( sur)?( le lien| le bouton| l'onglet)?\s+", "je touche ", " ".join(t.split()))
+    t = re.sub(r"^je touche (le lien|le bouton|l'onglet)\s+", "je touche ", t)
+    m = re.match(r"^je renseigne .+? avec la donnee\s+(.+)$", " ".join(t.split()))
+    if m:  # une saisie est identifiée par sa donnée : sa clé, qu'elle soit citée par sa clé ou par sa description
+        return f"je renseigne avec la donnee {_cle_donnee(m.group(1))}"
     return " ".join(t.replace("_", " ").split())
+
+
+_NOMS_DONNEES: dict = {}
+
+
+def _cle_donnee(citee: str) -> str:
+    """« prenom fictif » (description d'une variable du référentiel) ou « first_name » → « first name » (sa clé)."""
+    c = " ".join(str(citee or "").replace("_", " ").split())
+    try:
+        from atelier.discovery import donnees
+        from atelier.domain import projet
+
+        cle_cache = str(projet.PROJECT_DIR)
+        if cle_cache not in _NOMS_DONNEES:
+            m = {}
+            for v in donnees.variables():
+                for lib in (v.get("nom"), v["cle"]):
+                    n = unicodedata.normalize("NFD", " ".join(str(lib or "").replace("_", " ").split()).casefold())
+                    m["".join(x for x in n if not unicodedata.combining(x))] = v["cle"].replace("_", " ").casefold()
+            _NOMS_DONNEES.clear()
+            _NOMS_DONNEES[cle_cache] = m
+        return _NOMS_DONNEES[cle_cache].get(c, c)
+    except Exception:  # noqa: BLE001 — référentiel illisible : la donnée telle que citée
+        return c
 
 
 # rôle d'une étape : un point de départ (« je suis sur l'écran X ») n'est jamais la vérification d'une arrivée (« l'écran
@@ -118,6 +144,15 @@ def inventaire() -> dict:
     return _cache["inv"]
 
 
+_GENERIQUE = re.compile(r"«\s*l['’]\s*(élément|element|écran|ecran|champ|bouton|lien|texte)\s*»|\bl['’](élément|écran)\b", re.I)
+
+
+def generique(nom: str) -> bool:
+    """Keyword au libellé générique (« je touche « l'élément » ») : il désigne n'importe quel élément, jamais un bouton
+    précis. Jamais proposé comme rapprochement, pour qu'une décision ne le lie pas à tous les boutons."""
+    return bool(_GENERIQUE.search(nom or ""))
+
+
 class Rapprocheur:
     """Rapproche des textes d'étape des keywords d'un inventaire (lire_depot)."""
 
@@ -145,7 +180,7 @@ class Rapprocheur:
         if not m:
             return []
         r = role(texte, type_)
-        scores = [(len(m & km) / len(m | km), kid) for kid, km in self.mots.items() if km and m & km
+        scores = [(len(m & km) / len(m | km), kid) for kid, km in self.mots.items() if km and m & km and not generique(self.kws[kid]["nom"])
                   and (r == "action" or role(self.kws[kid]["nom"]) in (r, "action"))
                   and not autre_cible(texte, re.sub(r"(?i)^(given|when|then|and|but)\s+", "", self.kws[kid]["nom"]))]
         return [self._fiche(kid, s) for s, kid in sorted(scores, key=lambda x: (-x[0], x[1])) if s >= seuil][:limite]
@@ -163,7 +198,7 @@ class Rapprocheur:
                 if motif.fullmatch(t):
                     return {"statut": "existant", **self._fiche(kid), "correspondance": "arguments intégrés", "proches": []}
         kid = self.formes.get(forme(texte))
-        if kid and role(self.kws[kid]["nom"]) in (role(texte, type_), "action"):  # même étape, autre forme : rien à trancher
+        if kid and role(self.kws[kid]["nom"]) in (role(texte, type_), "action") and not generique(self.kws[kid]["nom"]):  # même étape, autre forme : rien à trancher
             return {"statut": "existant", **self._fiche(kid), "correspondance": "même étape (forme)", "proches": []}
         p = self.proches(texte, type_=type_)
         return {"statut": "proche" if p else "à créer", **vide, "proches": p}

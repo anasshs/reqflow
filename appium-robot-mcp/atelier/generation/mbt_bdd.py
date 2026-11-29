@@ -108,6 +108,96 @@ def _constats_des_sessions(m: dict) -> tuple[dict, dict, str]:
     return saisies, verifs, attendu
 
 
+def _saisies_par_variable(m: dict) -> dict:
+    """Toutes les saisies des sessions du parcours : variable -> locator où elle a été tapée (la première fois). C'est ce
+    qui dit, par exemple, que WRONG_CONFIRM va dans la confirmation du mot de passe."""
+    out: dict = {}
+    try:
+        from atelier.discovery import parcours_utilisateur as pu, sessions_discovery
+
+        noeud = (m.get("perimetre") or {}).get("id") or ""
+        p = next((x for x in pu.lister() if x.get("noeud") == noeud), None)
+        if not p:
+            return out
+        for s in sessions_discovery.lister():
+            if (s.get("config") or {}).get("parcours") != p["id"]:
+                continue
+            for x in sessions_discovery._lire(s["id"]).get("saisies") or []:
+                if x.get("variable") and x.get("locator"):
+                    out.setdefault(x["variable"], x["locator"])
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+_GUILLEMETS = re.compile(r"«\s*([^»<>]{3,160}?)\s*»")
+
+
+def declencheur_erreur(etat: str, nominales: dict, par_variable: dict, verifs: list | None = None) -> dict:
+    """Ce qui provoque un état d'erreur, d'après la connaissance (vérifications rapprochées) : la donnée qui remplace la
+    donnée valide (« Confirmation différente… » : WRONG_CONFIRM dans la confirmation), le champ laissé vide (« Prénom
+    vide »), et le message réellement observé (« Passwords did not match. »). nominales : variable -> locator des saisies
+    valides ; par_variable : variable -> locator de toutes les saisies des sessions. Rien de trouvé : {}."""
+    from atelier.intelligence import qaflow
+
+    if verifs is None:
+        try:
+            verifs = [v for r in qaflow.regles_connaissance()["regles"] for v in r["verifications"]]
+        except Exception:  # noqa: BLE001
+            verifs = []
+    me = qaflow._mots(etat)
+    if not me or not verifs:
+        return {}
+    notes = sorted(((len(me & qaflow._mots(v["texte"])) / len(me), v) for v in verifs), key=lambda x: -x[0])
+    meilleur = notes[0][0]
+    if meilleur < 0.4:
+        return {}
+    retenues = [v for n, v in notes if n >= max(0.4, meilleur - 0.15)]
+    out: dict = {"saisies": {}, "vider": {}, "message": ""}
+    # donnée déclenchante : citée par la vérification, absente des saisies valides, tapée quelque part pendant une session
+    for v in retenues:
+        for d in v.get("donnees") or []:
+            if d not in nominales and par_variable.get(d):
+                out["saisies"][par_variable[d]] = d
+    # champ laissé vide : « <libellé de la donnée> vide » (« Prénom vide ») dans le texte d'une vérification
+    if not out["saisies"]:
+        candidates = retenues if any(re.search(r"\bvide\b", v["texte"], re.I) for v in retenues) else \
+            ([v for v in verifs if re.search(r"\bvide\b", v["texte"], re.I)] if re.search(r"manquant|vide|missing|empty", etat, re.I) else [])
+        noms = _noms_variables()
+
+        def vide_de(cle):  # une vérification « <libellé de la donnée> vide » pour cette donnée ?
+            libs = qaflow._mots(noms.get(cle, "")) | qaflow._mots(cle)
+            for v in candidates:
+                m_ = re.search(r"((?:[\w'’]+\s+){1,3})vide\b", v["texte"], re.I)
+                if not m_:
+                    continue
+                mots_avant = m_.group(1).split()
+                if any(qaflow._mots(" ".join(mots_avant[-k:])) and qaflow._mots(" ".join(mots_avant[-k:])) <= libs for k in (1, 2, 3)):
+                    return v
+            return None
+
+        for cle, loc in nominales.items():  # le premier champ du formulaire (ordre de saisie) qui a sa vérification « vide »
+            v = vide_de(cle)
+            if v:
+                out["vider"][loc] = cle
+                out["message"] = next(iter(_GUILLEMETS.findall(v["texte"])), "")
+                out["champ_vide"] = noms.get(cle, cle).split(" ")[0]
+                break
+    if not out["message"]:  # le message : dans les vérifications retenues, ou celles qui citent la donnée déclenchante
+        avec_donnee = [v for v in verifs if set(v.get("donnees") or []) & set(out["saisies"].values())]
+        out["message"] = next((x for v in retenues + avec_donnee for x in _GUILLEMETS.findall(v["texte"])), "")
+    return out if (out["saisies"] or out["vider"] or out["message"]) else {}
+
+
+def _noms_variables() -> dict:
+    try:
+        from atelier.discovery import donnees
+
+        return {v["cle"]: f"{v.get('nom') or ''} {v['cle']}" for v in donnees.variables()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _plusieurs_fins(m: dict) -> bool:
     """Le modèle a-t-il plusieurs écrans finaux observés (pied de page : une page par lien) ? Le résultat attendu du cadrage
     décrit alors l'ensemble, pas un seul de ces chemins."""
@@ -134,14 +224,27 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
 
 
     deja_saisis: set = set()  # une donnée saisie une fois dans le scénario ne se ressaisit pas à chaque passage sur l'écran
+    # chemin vers un état d'erreur : la connaissance dit ce qui le provoque (donnée invalide, champ vide) et le message vu
+    erreur = next((E[e] for e in chemin["etats"] if E.get(e, {}).get("type") == "erreur"), None)
+    decl: dict = {}
+    if erreur:
+        nominales = {x["variable"]: x["locator"] for l in saisies.values() for x in l if x.get("variable") and x.get("locator")}
+        decl = declencheur_erreur(erreur.get("nom") or "", nominales, _saisies_par_variable(m))
 
     def etapes_saisies(eid):  # avant de quitter un écran : ce qui y a été saisi pendant les sessions
         a_faire = [x for x in saisies.get(id_carte(eid), []) if (x.get("locator"), x.get("variable")) not in deja_saisis]
         deja_saisis.update((x.get("locator"), x.get("variable")) for x in a_faire)
-        return [bdd._etape("Et", f"je renseigne {(x.get('champ') or 'le champ').lower()} avec la donnée {x['variable']}" if x.get("variable")
-                           else f"je renseigne {(x.get('champ') or 'le champ').lower()} avec le jeu de données",
-                           ecran=ecran(eid), locator=x.get("locator", ""), jdd=(x.get("variable") or "").lower(), variable=x.get("variable", ""))
-                for x in a_faire]
+        out = []
+        for x in a_faire:
+            loc, var = x.get("locator", ""), x.get("variable", "")
+            champ = (x.get("champ") or "le champ").lower()
+            if loc in (decl.get("vider") or {}):  # le cas d'erreur tient à ce champ laissé vide
+                out.append(bdd._etape("Et", f"je laisse {champ} vide", ecran=ecran(eid), locator=loc, jdd="", variable=""))
+                continue
+            var = (decl.get("saisies") or {}).get(loc, var)  # la donnée qui provoque l'erreur remplace la donnée valide
+            out.append(bdd._etape("Et", f"je renseigne {champ} avec la donnée {var}" if var else f"je renseigne {champ} avec le jeu de données",
+                                  ecran=ecran(eid), locator=loc, jdd=(var or "").lower(), variable=var))
+        return out
 
     def etapes_verifs(eid):  # en arrivant sur un écran : ce qui y a été vérifié pendant les sessions
         out = []
@@ -173,7 +276,9 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
             continue
         if x["mot"] == "Quand":
             a = A.get(tr.get("action"), {})
-            if tr.get("de") != tr.get("vers") and E[tr["vers"]].get("type") != "erreur" and tr.get("issue") != "fausse":
+            navigation = re.search(r"\blien\b|^lien_|\blink\b", f"{a.get('libelle') or ''} {x['texte']}", re.I)
+            if tr.get("de") != tr.get("vers") and E[tr["vers"]].get("type") != "erreur" and tr.get("issue") != "fausse" and not navigation:
+                # (un lien ne soumet aucun formulaire : les champs de l'écran quitté n'ont rien à y faire)
                 # les données saisies sur cet écran, avant de le quitter — sauf vers une erreur : le cas négatif tient
                 # justement à une donnée absente ou invalide, que l'automaticien précise
                 etapes += etapes_saisies(tr["de"])
@@ -182,6 +287,10 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
                 etapes[-1]["cle_locator"] = a["locators"][0].split(":", 1)[1].split("@", 1)[0]
             continue
         cible = E[tr["vers"]]
+        if cible.get("type") == "erreur" and decl.get("message"):  # le message réellement observé, pas le nom de l'état
+            x = {**x, "texte": f"le message « {decl['message']} » s'affiche"}
+        elif cible.get("type") == "erreur" and decl.get("vider"):  # message pas encore relevé : dit sans l'inventer
+            x = {**x, "texte": "un message d'erreur s'affiche pour le champ laissé vide", "sur": False}
         etapes.append({**bdd._etape("Alors", x["texte"], ecran=ecran(tr["vers"]) if cible.get("type") == "ecran" else ecran(tr["de"]),
                                     resultat_attendu="" if tr.get("postconditions_a_confirmer") else (tr.get("postconditions") or "")),
                        "a_confirmer": not x["sur"]})

@@ -678,3 +678,60 @@ def test_constat_de_session_depose_sur_sa_verification(boutique, monkeypatch):
     assert apres[v[0]["id"]]["statut"] == "supposé"                                              # sans preuve : supposé
     profil.observer_verification(rid, v[1]["id"], "supposé")
     assert profil.lire()["verifications"][rid][1]["statut"] == "observé"                         # jamais rabaissé
+
+
+def test_meme_etape_quelle_que_soit_sa_formulation(boutique):
+    """Une donnée citée par sa description ou par sa clé, « je clique sur le lien X » / « je touche « X » » : même
+    étape, même keyword — pas une décision à demander au QA."""
+    from atelier.discovery import profil
+    from atelier.generation import reutilisation as r
+
+    profil.enregistrer({**PROFIL, "donnees": [{"cle": "FIRST_NAME", "valeur": "Jean", "description": "Prénom fictif"}]})
+    r._NOMS_DONNEES.clear()
+    assert r.forme("je renseigne customer.firstname avec la donnée FIRST_NAME") == \
+        r.forme("je renseigne customer.firstname avec la donnée Prénom fictif")
+    assert r.forme("je clique sur le lien Register") == r.forme("je touche « Register »")
+    assert r.forme("je renseigne x avec la donnée FIRST_NAME") != r.forme("je renseigne x avec la donnée LAST_NAME")
+
+
+def test_cas_d_erreur_genere_depuis_la_connaissance(monkeypatch):
+    """Le chemin vers un état d'erreur reprend ce que la connaissance sait : la donnée qui provoque l'erreur remplace la
+    donnée valide (tapée là pendant une session), le champ laissé vide, et le message réellement observé."""
+    from atelier.generation import mbt_bdd
+
+    verifs = [{"texte": "Confirmation différente du mot de passe : inscription refusée", "donnees": ["PASSWORD", "WRONG_CONFIRM"]},
+              {"texte": "Confirmation différente : le message « Passwords did not match. » s'affiche", "donnees": ["PASSWORD", "WRONG_CONFIRM"]},
+              {"texte": "Inscription avec prénom vide refusée : on reste sur register", "donnees": ["LAST_NAME"]}]
+    nominales = {"FIRST_NAME": "css=#first", "PASSWORD": "css=#pwd"}
+    d = mbt_bdd.declencheur_erreur("Inscription refusée - confirmation différente du mot de passe", nominales,
+                                   {"WRONG_CONFIRM": "id=repeatedPassword"}, verifs)
+    assert d["saisies"] == {"id=repeatedPassword": "WRONG_CONFIRM"} and d["message"] == "Passwords did not match."
+    monkeypatch.setattr(mbt_bdd, "_noms_variables", lambda: {"FIRST_NAME": "Prénom fictif FIRST_NAME", "PASSWORD": "Mot de passe PASSWORD"})
+    d = mbt_bdd.declencheur_erreur("Inscription refusée - champ obligatoire manquant", nominales, {}, verifs)
+    assert d["vider"] == {"css=#first": "FIRST_NAME"}                                          # « prénom vide » → FIRST_NAME
+    assert mbt_bdd.declencheur_erreur("Écran d'accueil affiché", nominales, {}, verifs) == {}
+
+
+def test_connaissance_versionnee_et_impact_des_releases(boutique, monkeypatch):
+    """Une version figée garde la connaissance d'alors ; une release propose les règles à revérifier (proposition),
+    et seul le QA les marque ; levée explicite."""
+    from atelier.discovery import profil
+    from atelier.intelligence import connaissance_version as cv
+    from atelier.intelligence import releases
+
+    profil.enregistrer({"regles": [
+        {"id": "R-paiement", "texte": "Le paiement par carte affiche la confirmation de commande"},
+        {"id": "R-profil", "texte": "La page profil affiche le nom du client"}]})
+    s = cv.figer("2.4.0")
+    assert s["version"] == "2.4.0" and s["regles"] == 2
+    monkeypatch.setattr(releases, "obtenir", lambda rid: {"version": "2.5.0", "evolutions": [
+        {"id": "E1", "texte": "Le paiement par carte affiche désormais une confirmation de commande détaillée"}]})
+    p = cv.proposer("REL-x")
+    assert [x["regle"] for x in p["propositions"]] == ["R-paiement"]        # proposé, pas appliqué
+    assert cv.versions()["a_revoir"] == []
+    v = cv.revoir(["R-paiement"], "2.5.0", "REL-x", "confirmation détaillée")
+    assert v["a_revoir"][0]["regle"] == "R-paiement" and v["a_revoir"][0]["version"] == "2.5.0"
+    with pytest.raises(KeyError):
+        cv.revoir(["R-inconnue"], "2.5.0", "REL-x")
+    assert cv.lever("R-paiement")["a_revoir"] == []
+    assert cv.versions()["versions"][0]["version"] == "2.4.0"

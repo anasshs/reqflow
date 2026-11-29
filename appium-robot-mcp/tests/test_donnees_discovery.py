@@ -312,7 +312,7 @@ def test_variables_dans_le_graphe_les_parcours_et_le_journal(carte_virements, mo
     carte.renommer(rec["id"], "virement_recap")
     carte.enregistrer_transition(carte_virements[1][2], rec["id"], "web", {"type": "tap", "cle": "bouton_continuer", "libelle": "Continuer"})
     b = parcours_bdd.brouillon(ecrans=["accueil", "virement_recap"], titre="Initier un virement")
-    assert "Et je renseigne montant avec la donnée Montant du virement" in b["gherkin"] and b["variables"] == {"champ_montant": "AMOUNT", "champ_motif": "REASON"}
+    assert "Et je renseigne montant avec la donnée AMOUNT" in b["gherkin"] and b["variables"] == {"champ_montant": "AMOUNT", "champ_motif": "REASON"}
     etape = next(e for e in bdd.charger(b["cle"])["scenarios"][0]["etapes"] if e.get("variable") == "AMOUNT")
     assert etape["jdd"] == "champ_montant" and etape["locator"] == "id=champ_montant"
     assert not [c for c in b["controles"] if c["code"] == "donnee_litterale"]
@@ -336,3 +336,18 @@ def test_locator_ambigu_jamais_lie_au_hasard(carte_virements, monkeypatch):  # n
     assert donnees.liens_carte() == []
     donnees.obtenir("AMOUNT", champ="Montant", ecran="simulation")          # l'agent a nommé l'écran : il départage
     assert {(l["ecran"], l["element"]) for l in donnees.liens_carte()} == {("simulation", "champ_montant")}
+
+
+def test_saisie_gen_donne_une_valeur_neuve(projet):
+    """Une saisie {{gen:CLE}} pendant une session n'est jamais tapée brute : le générateur de la variable donne une valeur
+    neuve à chaque saisie ; une variable sans générateur est refusée explicitement."""
+    from atelier.discovery import donnees as d
+
+    d.enregistrer_variable("GEN_IDENT", {"type": "texte", "source": {"type": "generateur", "generateur": "motif", "motif": "qa_aaaa####"}})
+    d.enregistrer_variable("GEN_MANUEL", {"type": "texte"})
+    a = d.resoudre_saisie("{{gen:GEN_IDENT}}")
+    b = d.resoudre_saisie("{{gen:GEN_IDENT}}")
+    assert "{{" not in a and a.startswith("q") and a != b
+    import pytest
+    with pytest.raises(ValueError, match="pas de générateur"):
+        d.resoudre_saisie("{{gen:GEN_MANUEL}}")

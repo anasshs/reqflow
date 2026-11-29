@@ -1356,7 +1356,7 @@ def libelle_action(m: dict, a: dict, evenement: str = "") -> str:
     return _phrase_normale(lib)
 
 
-_NOM_LOCATOR = re.compile(r"""(?:\[name=|name=|^text=|text=|has-text\(|accessibility_id=|content-desc=)\s*["']?([^"'\]\)]{2,60})""", re.I)
+_NOM_LOCATOR = re.compile(r"""(?:\[name=|\bname=|^text=|\btext=|has-text\(|accessibility_id=|content-desc=)\s*["']?([^"'\]\)]{2,60})""", re.I)
 
 
 def _nom_dans_locator(a: dict) -> str:
@@ -1612,7 +1612,9 @@ def etapes_lisibles(m: dict, sts: list[str], p: list[str]) -> list[dict]:
     if not sts:
         return out
     e0 = E[sts[0]]
-    out.append({"mot": "Étant donné", "texte": f"que je suis sur l'écran {nom_lisible(e0)}" if e0.get("type") == "ecran"
+    ecran0 = str(e0.get("ecran") or "").split(":", 1)[-1] if str(e0.get("ecran") or "").startswith("ecran:") else ""
+    out.append({"mot": "Étant donné", "texte": f"que je suis sur l'écran {nom_lisible(e0) if e0.get('type') == 'ecran' else ecran0}"
+                 if e0.get("type") == "ecran" or ecran0
                  else f"que je suis sur « {nom_lisible(e0)} »", "sur": cm.etabli(e0)})
     for tid in p:
         t = T[tid]

@@ -1800,8 +1800,32 @@ async def qaflow_travail_agent(did: str):
         r["ouvertes"] else []
     r["fil"] = [{"heure": e.get("heure", ""), "type": e.get("type", ""), "outil": e.get("nom") or "", "etat": e.get("etat", ""),
                  "texte": e.get("intention") or e.get("phrase") or ""} for e in evs if e.get("etat") != "debut"]
+    # test en cours d'automatisation : celui que cite le dernier appel d'outil de l'agent (clé du scénario dans ses arguments)
+    r["tests"] = [dict(t) for t in r.get("tests") or []]
+    if r["demande"]["etat"] == "en_cours" and r["tests"]:
+        for e in reversed(evs):
+            texte_args = json.dumps(e.get("args") or {}, ensure_ascii=False)
+            t = next((x for x in r["tests"] if x["cle"] in texte_args), None)
+            if t:
+                t["en_cours"] = True
+                t["action_en_cours"] = e.get("intention") or e.get("phrase") or e.get("nom") or ""
+                break
     r["actif"] = time.time() - (state.get("dernier_mcp") or 0) < 120
+    # action de l'agent qui attend une confirmation (Discovery assistée) : à trancher ici aussi, pas seulement sur l'écran de la session
+    r["confirmations"] = []
+    if r["demande"]["etat"] == "en_cours":
+        from atelier.discovery import sessions_discovery
+
+        r["confirmations"] = await asyncio.to_thread(sessions_discovery.confirmations_en_attente)  # ne lève pas
     return r
+
+
+@app.get("/api/discovery/confirmations")
+async def discovery_confirmations():
+    """Actions de l'agent qui attendent la confirmation de l'automaticien (Discovery assistée), toutes sessions."""
+    from atelier.discovery import sessions_discovery
+
+    return await asyncio.to_thread(sessions_discovery.confirmations_en_attente)
 
 
 @app.get("/api/qaflow/jeux-robot")
@@ -3062,6 +3086,22 @@ async def ia_pilotage_consommation(depuis: str = "", jusqu: str = "", projet: st
 
     return await asyncio.to_thread(_call, lambda: consommation.tableau(depuis, jusqu, projet=projet, poste=poste, module=module,
                                                                       fournisseur=fournisseur, modele=modele, operation=operation))
+
+
+@app.get("/api/consommation/soldes")
+async def consommation_soldes():
+    """Soldes de tokens déclarés par fournisseur, et ce qui reste après la consommation mesurée depuis la déclaration."""
+    from atelier.intelligence.ia import soldes
+
+    return await asyncio.to_thread(_call, soldes.etat)
+
+
+@app.post("/api/consommation/soldes")
+async def consommation_regler(req: Request):
+    from atelier.intelligence.ia import soldes
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, soldes.regler, str(b.get("fournisseur") or ""), b.get("tokens_restants"), str(b.get("note") or ""))
 
 
 @app.post("/api/ia-pilotage/cache/invalider")
@@ -5257,6 +5297,61 @@ async def automatisation_suivis():
     from atelier.generation import suivi_automatisation
 
     return await asyncio.to_thread(_call, suivi_automatisation.lister)
+
+
+@app.get("/api/connaissance/versions")
+async def connaissance_versions():
+    """Connaissance par version de l'application (instantanés) et règles à revérifier après une release."""
+    from atelier.intelligence import connaissance_version as cv
+
+    return await asyncio.to_thread(_call, cv.versions)
+
+
+@app.post("/api/connaissance/versions")
+async def connaissance_figer(req: Request):
+    from atelier.intelligence import connaissance_version as cv
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, cv.figer, str(b.get("version") or ""))
+
+
+@app.get("/api/connaissance/impact/{rid}")
+async def connaissance_impact(rid: str):
+    """Règles à revérifier pour une release : propositions, à confirmer par le QA (rien n'est appliqué ici)."""
+    from atelier.intelligence import connaissance_version as cv
+
+    return await asyncio.to_thread(_call, cv.proposer, rid)
+
+
+@app.post("/api/connaissance/revoir")
+async def connaissance_revoir(req: Request):
+    from atelier.intelligence import connaissance_version as cv
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, cv.revoir, [str(x) for x in b.get("regles") or []], str(b.get("version") or ""),
+                                   str(b.get("release") or ""), str(b.get("raison") or ""))
+
+
+@app.post("/api/connaissance/lever")
+async def connaissance_lever(req: Request):
+    from atelier.intelligence import connaissance_version as cv
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, cv.lever, str(b.get("regle") or ""))
+
+
+@app.post("/api/automatisation/reprendre/{did}")
+async def automatisation_reprendre(did: str):
+    """Reprise d'une automatisation échouée ou interrompue : une nouvelle demande au même périmètre, qui reçoit où la
+    précédente s'est arrêtée et les réponses déjà données (perimetre.consigne_reprise). Rien n'est refait à l'aveugle."""
+    from atelier.generation import perimetre, suivi_automatisation
+
+    s = await asyncio.to_thread(_call, suivi_automatisation._lire, did)
+    if not s:
+        raise HTTPException(404, f"Automatisation inconnue : {did}")
+    return await asyncio.to_thread(_call, perimetre.automatiser, s["entree"], s["reference"], s["technologie"], s["tests"] or None,
+                                   None, "", True, s.get("executer", True) is not False,
+                                   f"/qaflow#automatiser/{s['entree']}", did)
 
 
 @app.get("/api/automatisation/suivis/{did}")

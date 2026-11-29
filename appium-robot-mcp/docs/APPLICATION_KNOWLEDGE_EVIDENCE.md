@@ -392,3 +392,76 @@ QA ; la découverte a corrigé le cahier (SSN obligatoire). Rien de prouvé sans
 | Le masquage des secrets masque aussi des messages de l'application (« Password is required. ») | à revoir avec l'automaticien : masquer les valeurs, pas le mot |
 | Limites d'outil de session web : liste déroulante, lecture de texte | à ajouter aux outils de session existants |
 | Questions courtes, toast d'avancement, zone en mise à jour | adoptés |
+
+## 23. Suite de l'exercice (2026-11-29) : leçons et limites
+
+Ce qui a été appris en faisant tourner SauceDemo et ParaBank jusqu'au bout, au-delà de la section 22.
+
+### 23.1 Leçons mises en pratique
+
+| Leçon | Mise en pratique |
+|---|---|
+| Une donnée générée n'est pas une constante : un identifiant figé fait échouer le 2e compte créé | `{{gen:CLE}}` dans le jeu ; `Valeurs Fraiches` renouvelle la valeur avant chaque test (`generation/jeux_robot.py`) |
+| Une suite qui dépend du `--variablefile` de l'atelier ne tourne ni dans Visual Studio ni sur GitLab | le loader `resources/variables/jeux_de_donnees.py`, écrit dans chaque projet généré ; secrets et `JDD_ENV` en variables d'environnement |
+| Une attente humaine ne doit pas consommer le délai de l'agent (arrêt à 900 s pendant une confirmation) | l'attente de confirmation ne compte pas dans le délai ; une attente périmée s'efface (`discovery/sessions_discovery.py`) |
+| Un parcours a une seule identité : MBT rattaché à `parcours:…`, page à `PU-…` | le périmètre suit le nœud du graphe en plus de l'identifiant (`generation/perimetre.py`) |
+| L'état d'un test vient des suites présentes dans le dépôt, pas d'une déclaration de technologie | tableau d'automatisation : état, dernier run, Rejouer, Demande de maintenance |
+| Un changement de code Python demande un redémarrage de l'atelier ; un rechargement de page ne suffit pas | à vérifier avant chaque constat de session |
+| Un projet généré doit s'installer seul | `requirements.txt` (versions épinglées) et `.gitlab-ci.yml` générés avec la suite (`generation/projet_robot.py`) |
+
+### 23.2 Limites actuelles
+
+- **Hors atelier, `{{requete:…}}` et `{{api:…}}` ne se résolvent pas.** Un jeu qui dépend d'une base ou d'une API ne tourne pas depuis Visual Studio ou GitLab.
+- **`{{requete}}` et `{{api}}` hors atelier : avertissement explicite** (valeur vide, « à lancer depuis l'atelier »), plus de texte brut.
+- **Les valeurs `{{gen}}` hors atelier n'ont pas le motif du référentiel.** Le loader produit `qa_xxxxxxxx`, sans lire la règle de la variable.
+- **Régénérer une suite existante ne réécrit pas son en-tête.** La génération ajoute les tests mais ne met pas à jour les `Library` / `Variables` d'une suite déjà présente : il faut la remplacer.
+- **Reprise d'une demande échouée : fait** (bouton « Reprendre » sur l'écran de l'agent, route `/api/automatisation/reprendre/{id}`) : la nouvelle demande reçoit où la précédente s'est arrêtée et les réponses déjà données. Non vérifiée en vrai sur une demande échouée.
+- **Changer d'agent pendant une demande en cours n'est pas testé.** Les tests couvrent les libellés et le mode d'envoi.
+- **« IA interne » ne peut pas être un agent** : le fournisseur interne ne fait qu'un appel de modèle, sans boucle d'outils MCP.
+- **Un run GitLab n'est pas vérifié** : pas d'accès à l'instance.
+- **Le masquage des secrets efface aussi des messages de l'application** (« Password is required. »). Décision à prendre avec l'automaticien : masquer la valeur, pas le message.
+
+### 23.3 Versionnement de la connaissance (2026-11-29)
+
+- Une connaissance se fige par version de l'application (`connaissance/versions/<application>.json`, versionné avec le projet) : `intelligence/connaissance_version.py`.
+- Une release (version et Release Note) propose les règles à revérifier : celles dont le texte recoupe une de ses évolutions (Jaccard ≥ 0,34). C'est une proposition ; seul le QA la confirme. Une règle confirmée reste « à revérifier » pour la version concernée jusqu'à ce qu'elle soit levée.
+- Écran Connaissance, étape 4 « Versions et releases » : figer, proposer depuis une release, confirmer, lever.
+- Limite : le rapprochement release ↔ règles repose sur les mots communs, pas sur le graphe ; une évolution sans mots communs avec une règle n'est pas proposée. À confirmer sur une vraie release.
+
+### 23.4 Validation d'un BDD : question de keyword (2026-11-29)
+
+- La question « Reprendre le keyword existant / Nouveau keyword » s'affichait dans une carte imbriquée, avec une mise en page qui changeait, et une validation qui ne reprenait pas après la dernière décision.
+- Corrigé : la question reste sous le bouton, pleine largeur, et la validation reprend d'elle-même après la dernière décision. Non reproduit en navigateur (il faut cliquer « Garder » sur un cas, ce qui modifie les données) : à vérifier par l'automaticien.
+
+### 23.5 Ce qui reste ouvert
+
+- Décision du QA : le masquage des secrets qui efface des messages de l'application.
+- Run réel de la suite régénérée (DC-d840c077) : le dry-run passe (5 tests), le run réel n'est pas vérifié.
+- Run GitLab : non vérifié, pas d'accès à l'instance.
+- « IA interne » comme agent : non construit (pas de boucle d'outils MCP sur le fournisseur interne).
+
+### 23.6 Trois chantiers faits à la suite (2026-11-29)
+
+1. **Versionnement de la connaissance dans la base de l'atelier.** Les versions figées et les règles à revérifier sont
+   dans la collection `connaissance_versions` du magasin (SQLite, contrôle de version), et non plus dans un fichier JSON.
+2. **Mises à jour en direct de QAFlow.** QAFlow s'abonne aux événements `/ws` de l'atelier : l'écran affiché est redessiné
+   quand un événement le concerne (délai de 1,2 s pour regrouper les rafales), jamais pendant une saisie, et au retour sur
+   l'onglet. Non vérifié sous charge réelle ; des requêtes `activite` fréquentes subsistent (polling existant).
+3. **Secrets déclarés par projet.** `data/secrets.yaml` liste, par environnement, le rôle de chaque secret et où le régler,
+   sans aucune valeur. Le loader signale un secret absent avec son rôle. Les valeurs restent dans les variables
+   d'environnement (poste, GitLab masquée) ou au coffre QAFlow : rien de sensible n'est committé.
+
+### 23.7 Secrets : fichier généré (2026-11-29)
+
+- `data/secrets.yaml` n'est plus écrit à la main : l'atelier le génère avec les suites, depuis les `{{env:…}}` des jeux de
+  données et le libellé du référentiel. Il ne contient que des noms et des rôles, jamais de valeurs. Un fichier modifié à
+  la main est gardé.
+- Le masquage des secrets dans les messages de l'application reste une décision de l'automaticien, séparée de ce fichier.
+
+### 23.8 Keywords génériques, onglets, masquage (2026-11-29)
+
+- **Keyword générique** (« je touche « l'élément » ») : jamais proposé comme rapprochement (`generation/reutilisation.py`,
+  `generique()`). Un lien existant reste à décider : « soumettre l'inscription » doit avoir son propre keyword.
+- **Connaissance** : quatre onglets, « Versions et releases » en premier et ouvert par défaut.
+- **Masquage** : seule la valeur écrite après un signe (`password: …`, `token=…`) et le jeton `Bearer …` sont masqués. Les
+  phrases de l'application (« Password is required. ») restent intactes. Décision de l'automaticien appliquée.

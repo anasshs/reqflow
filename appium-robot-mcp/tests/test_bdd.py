@@ -154,6 +154,8 @@ def test_generation_robot_reutilise_le_socle(depot):
     # la suite générée est valide pour Robot (dry run)
     (depot / g["chemin"]).parent.mkdir(parents=True, exist_ok=True)
     (depot / g["chemin"]).write_text(g["contenu"], "utf-8")
+    from atelier.generation import jeux_robot  # comme l'écriture de l'atelier : le loader du projet est déposé avec la suite
+    jeux_robot.assurer()
     # Page Object Model : aucun keyword dans la suite ; le keyword à créer est dans la page de son écran, importée
     assert "*** Keywords ***" not in g["contenu"]
     from atelier.generation import pom

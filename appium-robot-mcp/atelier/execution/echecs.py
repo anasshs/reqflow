@@ -392,7 +392,8 @@ MOTIFS_SENSIBLES = [
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "‹email›"),
     (re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b"), "‹iban›"),
     (re.compile(r"\b(?:\d[ -]?){13,19}\b"), "‹carte›"),
-    (re.compile(r"(?i)\b(bearer|token|password|mot de passe|mdp|secret|pin)\b\s*[:=]?\s*\S+"), r"\1 ‹masqué›"),
+    (re.compile(r"(?i)\b(token|password|mot de passe|mdp|secret|pin)\b\s*[:=]\s*\S+"), r"\1 ‹masqué›"),
+    (re.compile(r"(?i)\b(bearer)\s+\S+"), r"\1 ‹masqué›"),
     (re.compile(r"\b\d{6,}\b"), "‹nombre›"),
 ]
 
@@ -413,7 +414,7 @@ def _valeurs_jdd() -> list[str]:
         elif isinstance(x, (str, int, float)) and not isinstance(x, bool) and len(str(x)) >= 3:
             vals.add(str(x))
 
-    for f in (projet.PROJECT_DIR / "data" / "jdd").glob("*.y*ml") if (projet.PROJECT_DIR / "data" / "jdd").exists() else []:
+    for f in (projet.racine_code() / "data" / "jdd").glob("*.y*ml") if (projet.racine_code() / "data" / "jdd").exists() else []:
         try:
             parcourir(charger_yaml(f.read_text("utf-8")))
         except Exception:  # noqa: BLE001 - un JDD illisible n'empêche pas l'analyse ; il est simplement ignoré

@@ -98,7 +98,7 @@ def test_scenario_bdd_reprend_saisies_et_verifications(env):
 
     etapes, _ = parcours_bdd.etapes_de_session(sid, "web", {"IDENTIFIANT": "Identifiant", "ATTENDU_MESSAGE_ERREUR": "message attendu"})
     textes = [(e["type"], e["texte"]) for e in etapes]
-    assert ("and", "je renseigne identifiant avec la donnée Identifiant") in textes
+    assert ("and", "je renseigne identifiant avec la donnée IDENTIFIANT") in textes
     alors = [e for e in etapes if e["type"] == "then"]
     assert [e["texte"] for e in alors] == ["message erreur affiche la donnée message attendu"]
     assert alors[0]["variable"] == "ATTENDU_MESSAGE_ERREUR" and alors[0]["assertion"] and alors[0]["locator"] == "id=message_erreur"

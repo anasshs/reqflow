@@ -364,7 +364,7 @@ def etapes_de_session(sid: str, plateforme: str, noms_variables: dict | None = N
             nom_var = noms_variables.get(var, var)
             if technique or lib == "l'élément":
                 lib = re.sub(r"\s*\(fictif\)\s*$", "", nom_var) if var else "le champ"
-            texte = f"je renseigne {lib.lower()} avec " + (f"la donnée {nom_var}" if var else "le jeu de données")
+            texte = f"je renseigne {lib.lower()} avec " + (f"la donnée {var}" if var else "le jeu de données")  # la clé : stable
             etapes.append(bdd._etape("Et", texte, ecran=courant or "", locator=a["locator"], jdd=var.lower() or champ, variable=var))
     # une même étape répétée à la suite (double toucher enregistré) n'apparaît qu'une fois
     propres = [x for i, x in enumerate(etapes) if not i or (x["texte"], x["type"]) != (etapes[i - 1]["texte"], etapes[i - 1]["type"])]
@@ -494,7 +494,7 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
                 loc = ((el.get("locators") or {}).get(plat) or [""])[0]
                 var = utilisees.get((_ref(e), k), "")
                 etapes.append(bdd._etape("Et", f"je renseigne {(el.get('libelle') or k).lower()} avec "
-                                         + (f"la donnée {noms[var]}" if var else "le jeu de données"),
+                                         + (f"la donnée {var}" if var else "le jeu de données"),
                                          ecran=_ref(e), locator=loc, jdd=k, variable=var))
                 donnees.append(k)
                 if var:

@@ -124,3 +124,39 @@ def test_secret_force_profil_utilise_au_run_et_comptes_masques(projet, monkeypat
     carte.maj_app(comptes=["${IDENTIFIANT} U1", "${MDP} secret"])
     a = carte_outils.map_apps()["applications"][0]
     assert "secret" not in str(a["comptes"]) and "masquée" in a["comptes"]
+
+
+def test_donnee_generee_neuve_a_chaque_test(projet, tmp_path):
+    """Un identifiant produit par un générateur n'est pas figé dans le jeu : {{gen:CLE}}, puis une valeur neuve à chaque
+    test du run (listener jdd_genere_listener), pour qu'un 2e compte créé ne bute pas sur « identifiant déjà pris »."""
+    import json
+    import re
+
+    import robot as robot_fw
+
+    from atelier.discovery import donnees as d
+    from atelier.execution import jdd
+    from atelier.execution.robot import LISTENERS, option_listener
+
+    d.enregistrer_variable("DEMO_IDENT", {"type": "texte", "source": {"type": "generateur", "generateur": "motif", "motif": "qa_aaaa####"}})
+    d.enregistrer_profil("INSCRIPTION_DEMO", ["DEMO_IDENT"], "Inscription fictive", "profil")
+    d.profil_vers_jdd("INSCRIPTION_DEMO", "recette")
+    assert jdd.lire("recette", "INSCRIPTION_DEMO")["donnees"]["demo_ident"] == "{{gen:DEMO_IDENT}}"   # pas figé
+    res = jdd.resoudre("recette", ["INSCRIPTION_DEMO"])["jeux"]["INSCRIPTION_DEMO"]
+    assert re.fullmatch(r"q[a-z]_[a-z]{4}\d{4}", res["demo_ident"])   # le « a » du motif est aussi une minuscule
+    assert jdd.resoudre("recette", ["INSCRIPTION_DEMO"], factice=True)["jeux"]["INSCRIPTION_DEMO"]["demo_ident"] == "••••"
+    gen = jdd.valeurs_generees("recette", ["INSCRIPTION_DEMO"], 3)
+    assert list(gen) == ["JDD_INSCRIPTION_DEMO"] and len(set(gen["JDD_INSCRIPTION_DEMO"]["demo_ident"])) == 3
+
+    # en vrai avec Robot : deux tests, deux identifiants différents
+    var = jdd.ecrire_fichier_variables({"INSCRIPTION_DEMO": res}, tmp_path / ".jdd_resolu.yaml")
+    f = tmp_path / ".jdd_generes.json"
+    f.write_text(json.dumps(gen), "utf-8")
+    suite = tmp_path / "inscription.robot"
+    suite.write_text("*** Test Cases ***\nPremier\n    Set Suite Metadata    t1    ${JDD_INSCRIPTION_DEMO}[demo_ident]\n"
+                     "Second\n    Set Suite Metadata    t2    ${JDD_INSCRIPTION_DEMO}[demo_ident]\n", "utf-8")
+    robot_fw.run(str(suite), variablefile=str(var), listener=option_listener(LISTENERS / "jdd_genere_listener.py", f),
+                 outputdir=str(tmp_path), output="output.xml", log="NONE", report="NONE", console="none")
+    xml = (tmp_path / "output.xml").read_text("utf-8")
+    t1, t2 = (re.search(rf'<meta name="{n}">([^<]+)</meta>', xml).group(1) for n in ("t1", "t2"))
+    assert t1 != t2 and {t1, t2} <= set(gen["JDD_INSCRIPTION_DEMO"]["demo_ident"])

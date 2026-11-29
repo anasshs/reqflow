@@ -100,3 +100,12 @@ def test_routes_web(projet, monkeypatch, tmp_path):
     assert c.post(f"/api/parcours/{p['id']}/etape", json={"etape": "couverture", "action": "demarrer"}).status_code in (400, 403, 409)
     assert c.get(f"/api/parcours/{p['id']}/comparer", params={"a": 2}).json()["differences"] == []
     assert c.get("/api/parcours").json()[0]["id"] == p["id"]
+
+
+def test_parcours_utilisateur_redirige_vers_son_cadrage():
+    """Un identifiant PU-… (parcours utilisateur) n'est pas cherché parmi les parcours de fonctionnalité : l'erreur dit
+    quel outil lire (l'agent l'a pris pour un parcours inconnu)."""
+    from atelier.adapters import facade
+
+    with pytest.raises(ValueError, match="discovery_parcours_cadre"):
+        facade.parcours_etat("PU-inscription_d_un_client")

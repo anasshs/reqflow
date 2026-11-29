@@ -122,3 +122,13 @@ def test_le_delai_de_l_agent_ne_court_pas_pendant_une_question(demande, monkeypa
     questions_agent.poser("Quel module ?", "metier", demande=did)
     r = boite_cursor._lancer_agent(did, [sys.executable, "-c", "import time; time.sleep(7); print('fini')"], delai=2)
     assert r.returncode == 0 and "fini" in r.stdout
+
+
+def test_le_delai_de_l_agent_ne_court_pas_pendant_une_confirmation(demande, monkeypatch):
+    """Discovery assistée : l'action de l'agent qui attend la confirmation de l'automaticien ne consomme pas son délai."""
+    from atelier.integrations import boite_cursor
+
+    did = demande["demande"]["id"]
+    monkeypatch.setattr(boite_cursor, "_attend_une_confirmation", lambda: True)
+    r = boite_cursor._lancer_agent(did, [sys.executable, "-c", "import time; time.sleep(7); print('fini')"], delai=2)
+    assert r.returncode == 0 and "fini" in r.stdout

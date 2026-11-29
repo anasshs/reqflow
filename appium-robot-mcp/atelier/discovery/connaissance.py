@@ -1401,7 +1401,7 @@ def sources() -> dict:
                         "exigences": e.get("nb_exigences", 0), "definitions": (e.get("definitions_xray") or {}).get("date")}
     api_dir = projet.PROJECT_DIR / "api"
     out["openapi"] = {"fichiers": sorted(f.name for f in api_dir.glob("*.*") if f.suffix in (".yaml", ".yml", ".json"))} if api_dir.exists() else {"fichiers": []}
-    jdd_dir = projet.PROJECT_DIR / "data" / "jdd"
+    jdd_dir = projet.racine_code() / "data" / "jdd"  # là où vivent les jeux du code (jdd.py)
     out["jdd"] = {"environnements": sorted(f.stem for f in jdd_dir.glob("*.y*ml") if f.stem != "requetes")} if jdd_dir.exists() else {"environnements": []}
     d = declarations.charger()
     out["declarations"] = {"noeuds": len(d["noeuds"]), "relations": len(d["relations"]),

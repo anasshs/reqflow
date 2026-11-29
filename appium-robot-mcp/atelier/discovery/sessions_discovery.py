@@ -249,6 +249,35 @@ def action_en_attente(sid: str) -> dict | None:
         return None
 
 
+def confirmations_en_attente() -> list[dict]:
+    """Actions de l'agent qui attendent la décision de l'automaticien, toutes sessions du projet confondues :
+    [{sid, parcours, id, quoi, locator, …}]. Sert à le dire ailleurs que sur l'écran de la session (écran de l'agent,
+    toast) et à ne pas compter cette attente dans le délai de l'agent."""
+    out = []
+    try:
+        fichiers = sorted(_d().glob("DS-*.attente"))
+    except OSError:
+        return out
+    for f in fichiers:
+        sid = f.name[: -len(".attente")]
+        a = action_en_attente(sid)
+        if not a or a.get("statut") != "en attente":
+            continue
+        try:  # l'agent qui attendait a pu être arrêté : passé son délai, l'attente ne bloque plus rien, elle s'efface
+            age = time.time() - datetime.fromisoformat(a.get("demande") or "").timestamp()
+        except (TypeError, ValueError):
+            age = 0.0
+        if age > DELAI_CONFIRMATION_S + 30:
+            f.unlink(missing_ok=True)
+            continue
+        try:
+            parcours = (_lire(sid).get("config") or {}).get("parcours", "")
+        except Exception:  # noqa: BLE001 — session illisible : l'attente reste signalée
+            parcours = ""
+        out.append({**a, "sid": sid, "parcours": parcours})
+    return out
+
+
 def demander_confirmation(s: dict, action: str, element: dict, locator: str, affiche: str = "",
                           delai_s: float | None = None) -> None:
     """Bloque l'action de l'agent jusqu'à la décision de l'automaticien. Acceptée : rend la main ; refusée, sans réponse ou

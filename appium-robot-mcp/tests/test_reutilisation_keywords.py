@@ -245,3 +245,19 @@ def test_keywords_ia_directe(depot, monkeypatch):
     r = reutilisation.juger_keywords_ia("DEMO-82")
     assert r["disponible"] and r["retenus"] == 1 and confirme in envoye["d"] and "Valider Le Virement" in envoye["d"]
     assert bdd.reutilisation(bdd.charger("DEMO-82"))[confirme]["jugement"]["source"].startswith("IA interne")
+
+
+
+
+def test_keyword_generique_jamais_propose(depot):
+    """« je touche « l'élément » » désigne n'importe quel élément : il n'est proposé ni comme rapprochement, ni par la
+    forme d'une étape ; un bouton précis ne se lie pas à lui."""
+    from atelier.generation.reutilisation import Rapprocheur, generique
+
+    socle = depot / "resources" / "socle" / "commun.resource"
+    socle.write_text(socle.read_text("utf-8") + "\nJe Touche L'élément\n    Click    ${LOC}\n", "utf-8")
+    assert generique("je touche « l'élément »") and not generique("je touche « Register »")
+    r = Rapprocheur()
+    x = r.etape("je touche « soumettre l'inscription (bouton Register) »")
+    assert x.get("keyword") != "Je Touche L'élément" and x["statut"] != "existant"
+    assert all("élément" not in p["keyword"] for p in x["proches"])

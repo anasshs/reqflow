@@ -55,6 +55,10 @@
   /* ------------------------------------------------------------------ en-tête */
   function entete() {
     const a = (S.accueil || {}).application || {};
+    // projet de tests actif : même sélecteur que l'application (bascule par l'API des projets, refusée si un run tourne)
+    const pr = S.projets || {projets: [], actif: ""};
+    $("#qf-projet").innerHTML = (pr.projets.map(x => `<option value="${esc(x.id)}" ${x.id === pr.actif ? "selected" : ""}>${esc(x.nom || x.id)}</option>`).join("")
+      || '<option value="">Aucun projet</option>');
     $("#qf-app").innerHTML = (((S.accueil || {}).applications || []).map(x => `<option value="${esc(x.slug)}" ${x.slug === a.slug ? "selected" : ""}>${esc(x.nom)}</option>`).join("")
       || '<option value="">Aucune application</option>') + '<option value="__nouvelle">+ Nouvelle application…</option>';
     $("#qf-contexte").innerHTML = [a.version && `Version ${a.version}`, ...(a.plateformes || [])].filter(Boolean)
@@ -162,6 +166,16 @@
     zoneEnMiseAJour(actives);
     clearTimeout(TOAST.fini); TOAST.fini = null;
     const majDetail = async () => {
+      const conf = ((await api("/api/discovery/confirmations").catch(() => null)) || [])[0];
+      z.classList.toggle("qf-toast-attente", !!conf || t.etat === "a_decider");
+      const ic = z.querySelector(".qf-toast-icone"), bt = z.querySelector("[data-toast-aller]");
+      if (ic) ic.textContent = conf || t.etat === "a_decider" ? "!" : "";
+      if (bt) {
+        bt.textContent = conf ? "Confirmer" : t.etat === "a_decider" ? "Répondre" : "Suivre";
+        bt.classList.toggle("qf-secondaire", !conf && t.etat !== "a_decider");
+        bt.href = conf ? `#agent/${encodeURIComponent(t.id)}` : (t.lien || "#");
+      }
+      if (conf) { const d = z.querySelector("[data-toast-detail]"); if (d) d.textContent = `L'agent attend ta confirmation : ${conf.quoi}`; return; }
       const m = await api("/api/mcp/activite?depuis=4").catch(() => null);
       const ev = ((m || {}).evenements || []).filter(e => e.phrase || e.intention).slice(-1)[0];
       const d = z.querySelector("[data-toast-detail]");
@@ -174,7 +188,7 @@
     z.innerHTML = `<span class="qf-toast-icone" aria-hidden="true">${attend ? "!" : ""}</span>
       <div class="qf-toast-texte"><b>${esc(t.titre)}</b> <small class="qf-vide" data-toast-duree></small>
         <br><small data-toast-detail>${attend ? "L'agent attend ta réponse." : "L'agent travaille…"}</small></div>
-      <a class="qf-bouton qf-petit ${attend ? "" : "qf-secondaire"}" href="${esc(t.lien || "#")}">${attend ? "Répondre" : "Suivre"}</a>
+      <a class="qf-bouton qf-petit ${attend ? "" : "qf-secondaire"}" data-toast-aller href="${esc(t.lien || "#")}">${attend ? "Répondre" : "Suivre"}</a>
       ${actives.length > 1 ? `<small class="qf-vide">+${actives.length - 1}</small>` : ""}
       <button type="button" class="qf-lien-bouton" data-toast-fermer title="Masquer pour cette demande">✕</button>`;
     z.hidden = false;
@@ -300,7 +314,67 @@
       .catch(() => { const y = $("#qf-acc-couverture"); if (y) y.innerHTML = gadgetCouverture({erreur: true}); });
   }
 
+  /* Consommation : les tokens mesurés par l'atelier, par jour sur une période, et les soldes déclarés par fournisseur.
+     Pour piloter les dépenses. Le solde restant de Claude et de Cursor n'est lu par aucune API : il se déclare. */
+  const CONSO = {depuis: "", jusqu: ""};
+  function periodeConso(jours) {
+    CONSO.jusqu = new Date().toISOString().slice(0, 10);
+    CONSO.depuis = new Date(Date.now() - jours * 86400000).toISOString().slice(0, 10);
+  }
+  periodeConso(30);
+  const tokensFr = n => Number(n || 0).toLocaleString("fr-FR");
+  async function ecranConsommation() {
+    const q = `depuis=${encodeURIComponent(CONSO.depuis)}&jusqu=${encodeURIComponent(CONSO.jusqu)}`;
+    const [t, sd] = await Promise.all([api(`/api/ia-pilotage/consommation?${q}`).catch(e => ({erreur: e.message})),
+      api("/api/consommation/soldes").catch(() => [])]);
+    if (t.erreur) return `<h1 class="qf-titre">Consommation</h1><p class="qf-erreur">${esc(t.erreur)}</p>`;
+    const tot = t.totaux || {}, jours = (t.par_jour || []).slice().sort((a, b) => (a.cle < b.cle ? -1 : 1));
+    const maxJ = Math.max(1, ...jours.map(x => x.tokens));
+    const fourn = t.par_fournisseur || [];
+    const periodes = [7, 30, 90].map(j => `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-conso-jours="${j}">${j} jours</button>`).join(" ");
+    return `<h1 class="qf-titre">Consommation</h1>
+      <p class="qf-sous">Tokens mesurés par l'atelier, jour par jour. Choisis la période, puis déclare le solde restant de chaque fournisseur.</p>
+      <div class="qf-boutons">${periodes}
+        <label class="qf-vide">du <input type="date" class="qf-champ" id="qf-conso-depuis" value="${esc(CONSO.depuis)}"></label>
+        <label class="qf-vide">au <input type="date" class="qf-champ" id="qf-conso-jusqu" value="${esc(CONSO.jusqu)}"></label></div>
+      <div class="qf-chiffres"><div><b>${tokensFr(tot.tokens)}</b><span>tokens</span></div><div><b>${tokensFr(tot.tokens_entree)}</b><span>en entrée</span></div>
+        <div><b>${tokensFr(tot.tokens_sortie)}</b><span>en sortie</span></div><div><b>${tokensFr(tot.appels)}</b><span>appels</span></div>
+        <div><b>${tokensFr(tot.operations)}</b><span>opérations</span></div></div>
+      <h3>Par jour</h3>
+      ${jours.length ? `<table class="qf-table"><thead><tr><th>Jour</th><th>Appels</th><th>Tokens</th><th>Part de la période</th></tr></thead><tbody>${jours.map(x => `<tr>
+        <td class="qf-mono">${esc(x.cle)}</td><td>${tokensFr(x.appels)}</td><td>${tokensFr(x.tokens)}</td>
+        <td><div class="qf-barre-conso" style="width:${Math.round(100 * x.tokens / maxJ)}%"></div></td></tr>`).join("")}</tbody></table>`
+        : vide("Aucun appel sur cette période.")}
+      <h3>Par fournisseur</h3>
+      ${fourn.length ? `<table class="qf-table"><thead><tr><th>Fournisseur</th><th>Appels</th><th>Tokens</th></tr></thead><tbody>${fourn.map(x => `<tr>
+        <td>${esc(x.cle)}</td><td>${tokensFr(x.appels)}</td><td>${tokensFr(x.tokens)}</td></tr>`).join("")}</tbody></table>` : vide("Aucun fournisseur sur cette période.")}
+      <h3>Soldes déclarés</h3>
+      <p class="qf-vide">Le solde restant de Claude et de Cursor ne se lit dans aucune API : déclare le solde affiché dans la console du fournisseur.
+        Le reste estimé retranche ce que l'atelier mesure. La consommation de Claude Code en ligne de commande et de Cursor n'y figure pas : le reste est un maximum.</p>
+      ${sd.map(x => `<div class="qf-ligne"><span><b>${esc(x.fournisseur)}</b> <small class="qf-vide">déclaré ${tokensFr(x.tokens_restants_declares)} le ${esc(date(x.date_declaree))}
+        · mesuré depuis : ${tokensFr(x.consomme_mesure_depuis)} · reste au plus <b>${tokensFr(x.reste_estime)}</b>${x.note ? ` · ${esc(x.note)}` : ""}</small></span></div>`).join("") || vide("Aucun solde déclaré.")}
+      <form id="qf-solde-form" class="qf-boutons" style="margin-top:8px">
+        <input class="qf-champ" name="fournisseur" placeholder="fournisseur (anthropic, cursor…)" required aria-label="Fournisseur">
+        <input class="qf-champ" name="tokens" type="number" min="0" step="1" placeholder="tokens restants" required aria-label="Tokens restants">
+        <input class="qf-champ" name="note" placeholder="note (optionnel)" aria-label="Note">
+        <button class="qf-bouton qf-petit" type="submit">Déclarer le solde</button></form>`;
+  }
+  function brancherConsommation() {
+    document.querySelectorAll("[data-conso-jours]").forEach(b => b.onclick = () => { periodeConso(+b.dataset.consoJours); afficher(); });
+    const d = $("#qf-conso-depuis"), j = $("#qf-conso-jusqu");
+    const maj = () => { if (d && j && d.value && j.value) { CONSO.depuis = d.value; CONSO.jusqu = j.value; afficher(); } };
+    if (d) d.onchange = maj;
+    if (j) j.onchange = maj;
+    const f = $("#qf-solde-form");
+    if (f) f.onsubmit = async e => {
+      e.preventDefault();
+      try { await api("/api/consommation/soldes", {method: "POST", body: {fournisseur: f.fournisseur.value.trim(), tokens_restants: Number(f.tokens.value), note: f.note.value.trim()}}); afficher(); }
+      catch (err) { alert(err.message); }
+    };
+  }
+
   const ECRANS = {
+    consommation: () => ecranConsommation(),
     chatbot: arg => ecranChatbot(arg),
     accueil: () => `<h1 class="qf-titre">Accueil</h1><p class="qf-sous">Sur quoi travailles-tu ? Clique sur l'application pour démarrer une nouvelle demande.</p>
       <div class="qf-scene">${bulle(false)}</div>${cartesAccueil()}`,
@@ -1449,13 +1523,30 @@
       try { p = await api(`/api/automatisation/perimetre?entree=${encodeURIComponent(entree)}&reference=${encodeURIComponent(reference)}`); }
       catch (err) { z.innerHTML = ""; erreur(err.message); return; }
       const libre = entree === "libre";
-      const lignes = p.tests.map(t => `<tr><td><input type="checkbox" name="test" value="${esc(t.cle)}" ${libre ? "" : "checked"} aria-label="${esc(t.cle)}"></td>
+      // état réel de chaque test : déjà automatisé ? dernier run ? (même source que l'écran « Tests automatisés »)
+      const auto = await api("/api/tests-automatises").catch(() => ({suites: []}));
+      const parBdd = {};
+      (auto.suites || []).forEach(su => su.tests.forEach(t => (t.bdd || []).forEach(b => { parBdd[b] = t; })));
+      const lignes = p.tests.map(t => {
+        const impl = Object.keys(t.implementations || {}), at = parBdd[t.bdd] || parBdd[t.cle] || null, dern = at && at.dernier;
+        const auto1 = impl.length > 0 || !!at;  // automatisé : dans une suite du dépôt, ou déclaré par une technologie
+        const cle = t.bdd || t.cle;
+        const pastille = !auto1 ? (t.a_concevoir ? '<span class="qf-statut qf-attente">À concevoir</span>' : '<span class="qf-statut qf-attente">À automatiser</span>')
+          : '<span class="qf-statut qf-ok">Automatisé</span>';
+        const resultat = !dern ? (auto1 ? '<span class="qf-statut">Jamais exécuté</span>' : "")
+          : `<span class="qf-statut ${(RESULTAT_TEST[dern.statut] || ["", ""])[1]}">${esc((RESULTAT_TEST[dern.statut] || [dern.statut])[0])}</span>`;
+        const boutons = [
+          at ? `<button type="button" class="qf-bouton qf-petit${dern && dern.statut === "FAIL" ? "" : " qf-secondaire"}" data-rejouer="${esc(JSON.stringify([at.id]))}">${dern ? "Rejouer" : "Exécuter"}</button>` : "",
+          dern && dern.statut === "FAIL" && cle ? `<button type="button" class="qf-bouton qf-danger qf-petit" data-maintenir-test="${esc(cle)}" title="Demande de maintenance : l'agent corrige le test en échec">Demande de maintenance</button>` : ""
+        ].join("");
+        return `<tr class="${auto1 ? "qf-test-auto" : ""}"><td><input type="checkbox" name="test" value="${esc(t.cle)}" ${!libre && !auto1 ? "checked" : ""} aria-label="${esc(t.cle)}"></td>
           <td><b class="qf-mono">${esc(t.cle)}</b><br><small class="qf-vide">${esc(t.titre)}${t.score ? ` · proximité ${Math.round(t.score * 100)} / 100` : ""}</small></td>
-          <td>${t.bdd ? `<button type="button" class="qf-statut qf-ok qf-cliquable" data-scenario-bdd="${esc(t.bdd)}" title="Lire le scénario BDD et son jeu de données">BDD</button>` : t.a_concevoir && Object.keys(t.implementations || {}).length ? `<span class="qf-statut qf-attente" title="Déjà automatisé, mais sans scénario BDD : il sera repris depuis Xray">Sans BDD</span>`
-            : t.a_concevoir ? `<span class="qf-statut qf-attente">À concevoir</span>` : `<span class="qf-statut">Gherkin Xray</span>`}</td>
-          <td>${Object.keys(t.implementations || {}).map(k => `<span class="qf-statut">${esc(k)}</span>`).join(" ") || '<span class="qf-vide">aucune</span>'}</td></tr>`).join("");
+          <td>${t.bdd ? `<button type="button" class="qf-statut qf-ok qf-cliquable" data-scenario-bdd="${esc(t.bdd)}" title="Lire le scénario BDD et son jeu de données">BDD</button>` : '<span class="qf-statut">Gherkin Xray</span>'}</td>
+          <td><div class="qf-etat-auto">${pastille} ${impl.map(k => `<span class="qf-statut">${esc(k)}</span>`).join(" ")} ${resultat}</div>
+            ${boutons ? `<div class="qf-boutons qf-boutons-serres">${boutons}</div>` : ""}</td></tr>`;
+      }).join("");
       z.innerHTML = `<div class="qf-carte" style="margin-top:16px"><h3>${libre ? "Tests existants proches de la demande" : `Périmètre : ${p.bilan.tests} test(s)`}</h3>
-        ${p.tests.length ? `<table class="qf-table"><thead><tr><th></th><th>Test</th><th>Scénario</th><th>Déjà automatisé en</th></tr></thead><tbody>${lignes}</tbody></table>`
+        ${p.tests.length ? `<table class="qf-table"><thead><tr><th></th><th>Test</th><th>Scénario</th><th>État</th></tr></thead><tbody>${lignes}</tbody></table>`
           : vide(libre ? "Aucun test existant ne ressemble à la demande : l'IA concevra le scénario." : "Aucun test dans ce périmètre.")}
         ${libre ? '<p class="qf-vide">Coche un test existant pour l\'automatiser ; sans rien cocher, l\'IA conçoit le scénario depuis ta demande (Knowledge Graph, parcours, exigences).</p>' : ""}
         <div class="qf-boutons" style="margin-top:10px"><button class="qf-bouton" id="qf-lancer-auto" ${!libre && !p.tests.length ? "disabled" : ""}>Automatiser</button></div></div>`;
@@ -3729,6 +3820,7 @@
     if (ecran === "releases") { brancherReleases(); brancherRelease(); }
     if (ecran === "graphe") { brancherGraphe(); brancherRecalibrage(); brancherGestesGraphe(); }
     if (ecran === "parametres") brancherParametres();
+    if (ecran === "consommation") brancherConsommation();
     if (ecran === "parcours") brancherMbt();
     if (ecran === "execution") { majDirect(); S.minuteur = setInterval(majDirect, 2000); brancherLancer(); }
     if (ecran === "tests") brancherTests();
@@ -4286,8 +4378,11 @@
   }
 
   async function ecranConnaissance() {
-    const [v, R] = await Promise.all([api("/api/connaissance"), api("/api/connaissance/regles").catch(() => ({regles: [], compte: {}}))]);
+    const [v, R, VV, RL] = await Promise.all([api("/api/connaissance"), api("/api/connaissance/regles").catch(() => ({regles: [], compte: {}})),
+      api("/api/connaissance/versions").catch(() => ({versions: [], a_revoir: []})), api("/api/releases").catch(() => [])]);
     S.connaissance = v;
+    S.versionsConnaissance = VV;
+    S.releasesCn = Array.isArray(RL) ? RL : (RL.releases || []);
     S.regles = R;
     const p = v.profil, c = v.confrontation, t = v.tests, e = v.etapes;
     const etape = (n, titre, fait, sous, corps, ouvert) => `<details class="qf-carte qf-cn-etape" ${ouvert ? "open" : ""}>
@@ -4352,16 +4447,80 @@
       ${(ms.parcours || []).filter(r => r.en_attente).length ? `<ul class="qf-cn-liste">${ms.parcours.filter(r => r.en_attente).map(r =>
         `<li>${esc(r.nom)} <small class="qf-vide">— ${r.en_attente} question(s) MBT à trancher · ${r.par_le_profil} tranchée(s) par le profil</small></li>`).join("")}</ul>` : ""}
       <div class="qf-boutons"><a class="qf-bouton qf-secondaire" href="#design">Test Design</a><a class="qf-bouton qf-secondaire" href="#tests/automatises">Tests automatisés</a><a class="qf-bouton qf-secondaire" href="#parcours">Parcours</a></div>`;
+    // quatre sections en onglets, « Versions et releases » en premier et ouvert par défaut
+    const secs = [
+      {id: "versions", titre: "Versions et releases", fait: !VV.a_revoir.length, corps: blocVersions(VV, S.releasesCn)},
+      {id: "decrire", titre: "1 · Décrire l'application", fait: e.decrire > 0, corps: decrire},
+      {id: "regles", titre: "2 · Règles, observations et preuves", fait: (R.compte.regles || 0) > 0 && !R.compte.ecarts && !c.contredits.length, corps: confronter},
+      {id: "fiabiliser", titre: "3 · Fiabiliser les tests", fait: t.bdd > 0 && t.fiabilises === t.bdd, corps: fiabiliser},
+    ];
+    const actif = secs.some(x => x.id === S.cnOnglet) ? S.cnOnglet : "versions";
     return `<h1 class="qf-titre">Connaissance de l'application</h1>
       <p class="qf-sous">« ${esc(v.application.nom || "aucune application")} » — décrire ce qu'on sait, le confronter à ce que l'IA observe, fiabiliser les tests.</p>
-      ${etape(1, "Décrire l'application", e.decrire > 0, `${p.ecrans.length} écran(s) attendu(s) · ${p.donnees.length} donnée(s)${p.technique ? " · technique" : ""}`, decrire, !p.ecrans.length)}
-      ${etape(2, "Règles, observations et preuves", (R.compte.regles || 0) > 0 && !R.compte.ecarts && !c.contredits.length,
-        `${R.compte.regles || 0} règle(s) · ${R.compte.ecarts || 0} écart(s) · ${R.compte.a_verifier || 0} à vérifier · ${R.compte.prouve || 0} vérification(s) prouvée(s)`, confronter, true)}
-      ${etape(3, "Fiabiliser les tests", t.bdd > 0 && t.fiabilises === t.bdd, `${t.executes}/${t.bdd} exécuté(s) en run réel · ${t.fiabilises} fiabilisé(s)`, fiabiliser, false)}`;
+      <nav class="qf-onglets qf-cn-onglets" role="tablist" aria-label="Sections de la connaissance">${secs.map(x => `<button type="button" role="tab" class="qf-cn-onglet ${x.id === actif ? "qf-cn-onglet-actif" : ""}" data-cn-onglet="${x.id}" aria-selected="${x.id === actif}">${x.fait ? "✓ " : ""}${esc(x.titre)}</button>`).join("")}</nav>
+      ${secs.map(x => `<section class="qf-cn-panneau" role="tabpanel" data-cn-panneau="${x.id}" ${x.id === actif ? "" : "hidden"}>${x.corps}</section>`).join("")}`;
+  }
+
+  /* Connaissance par version de l'application : figer la version, proposer les règles à revérifier d'après une release,
+     lever une revérification. Une proposition n'est jamais appliquée sans le QA. */
+  function blocVersions(VV, rels) {
+    const lignes = VV.versions.map(x => `<tr><td><b class="qf-mono">${esc(x.version)}</b></td><td>${esc(date(x.figee))}</td><td>${x.regles}</td><td>${x.verifications}</td></tr>`).join("");
+    const revues = VV.a_revoir.map(x => `<div class="qf-ligne"><span><span class="qf-statut qf-attente">à revérifier</span> <b class="qf-mono">${esc(x.regle)}</b>
+        <small class="qf-vide">pour ${esc(x.version)} · release ${esc(x.release)}${x.raison ? " · " + esc(x.raison) : ""}</small></span>
+        <button type="button" class="qf-bouton qf-secondaire qf-petit" data-lever="${esc(x.regle)}">Lever</button></div>`).join("");
+    return `<p class="qf-vide" style="margin-top:0">La connaissance se fige par version de l'application. Une release propose les règles qu'elle peut
+        faire changer ; tu confirmes, et elles restent à revérifier jusqu'à un run réel.</p>
+      <form id="qf-cv-figer" class="qf-boutons"><label class="qf-vide">Version <input class="qf-champ" name="version" placeholder="ex. 2.4.0" required></label>
+        <button class="qf-bouton qf-petit qf-secondaire" type="submit">Figer la connaissance actuelle</button></form>
+      ${VV.versions.length ? `<table class="qf-table" style="margin-top:8px"><thead><tr><th>Version</th><th>Figée le</th><th>Règles</th><th>Vérifications</th></tr></thead><tbody>${lignes}</tbody></table>`
+        : '<p class="qf-vide">Aucune version figée pour l’instant.</p>'}
+      <h4 style="margin-top:14px">Release → règles à revérifier</h4>
+      ${rels.length ? `<form id="qf-cv-impact" class="qf-boutons"><select class="qf-champ" name="release">${rels.map(r => `<option value="${esc(r.id)}">${esc(r.nom || r.id)}${r.version ? " · " + esc(r.version) : ""}</option>`).join("")}</select>
+          <button class="qf-bouton qf-petit qf-secondaire" type="submit">Proposer</button></form><div id="qf-cv-propositions"></div>`
+        : '<p class="qf-vide">Aucune release : colle une Release Note dans Releases.</p>'}
+      <h4 style="margin-top:14px">À revérifier</h4>${revues || '<p class="qf-vide">Rien à revérifier.</p>'}`;
+  }
+
+  const ecranConnaissanceRafraichir = () => afficher();  // re-rendu de l'écran courant après une action
+
+  function brancherVersions() {
+    const figer = $("#qf-cv-figer");
+    if (figer) figer.onsubmit = async e => { e.preventDefault();
+      try { await api("/api/connaissance/versions", {method: "POST", body: {version: figer.version.value.trim()}}); ecranConnaissanceRafraichir(); }
+      catch (err) { alert(err.message); } };
+    const impact = $("#qf-cv-impact");
+    if (impact) impact.onsubmit = async e => { e.preventDefault();
+      const z = $("#qf-cv-propositions"); z.innerHTML = vide("Recherche…");
+      try {
+        const r = await api(`/api/connaissance/impact/${encodeURIComponent(impact.release.value)}`);
+        z.innerHTML = r.propositions.length ? `<p class="qf-vide">Release ${esc(r.version)} : ${r.evolutions} évolution(s). Règles qui recoupent une évolution (à confirmer) :</p>
+          ${r.propositions.map(x => `<label class="qf-ligne qf-case"><span><input type="checkbox" name="regle" value="${esc(x.regle)}" checked>
+            <b class="qf-mono">${esc(x.regle)}</b> <small class="qf-vide">${esc(x.texte)} · évolution : ${esc(x.evolution_texte)}</small></span></label>`).join("")}
+          <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit" id="qf-cv-confirmer" data-version="${esc(r.version)}" data-release="${esc(r.release)}">Confirmer la revérification</button></div>`
+          : vide("Aucune règle ne recoupe les évolutions de cette release.");
+        const ok = $("#qf-cv-confirmer");
+        if (ok) ok.onclick = async () => {
+          const regles = [...z.querySelectorAll("[name=regle]:checked")].map(x => x.value);
+          if (!regles.length) return;
+          try { await api("/api/connaissance/revoir", {method: "POST", body: {regles, version: ok.dataset.version, release: ok.dataset.release, raison: "évolution de la release"}}); ecranConnaissanceRafraichir(); }
+          catch (err) { alert(err.message); }
+        };
+      } catch (err) { z.innerHTML = `<p class="qf-erreur">${esc(err.message)}</p>`; }
+    };
+    document.querySelectorAll("[data-lever]").forEach(b => b.onclick = async () => {
+      try { await api("/api/connaissance/lever", {method: "POST", body: {regle: b.dataset.lever}}); ecranConnaissanceRafraichir(); }
+      catch (err) { alert(err.message); }
+    });
   }
 
   function brancherConnaissance() {
     brancherRegles();
+    brancherVersions();
+    document.querySelectorAll("[data-cn-onglet]").forEach(o => o.onclick = () => {
+      S.cnOnglet = o.dataset.cnOnglet;
+      document.querySelectorAll("[data-cn-onglet]").forEach(x => { const on = x === o; x.classList.toggle("qf-cn-onglet-actif", on); x.setAttribute("aria-selected", on); });
+      document.querySelectorAll("[data-cn-panneau]").forEach(x => { x.hidden = x.dataset.cnPanneau !== o.dataset.cnOnglet; });
+    });
     const f = $("#qf-cn-form");
     if (!f) return;
     const err = m => { const e = $("#qf-cn-erreur"); e.textContent = m; e.hidden = !m; };
@@ -4479,11 +4638,17 @@
     if (!b) return;
     // étapes qui ressemblent à un keyword existant : tranchées ICI, avant la validation (jamais découvertes au moment du script)
     const zone = b.parentElement.querySelector(".qf-kw-zone") || b.parentElement.appendChild(Object.assign(document.createElement("div"), {className: "qf-kw-zone"}));
-    zone.style.flexBasis = "100%";
+    // une question à la fois, sous le bouton : tant qu'une étape attend sa décision, elle est posée ici ; dès la dernière
+    // tranchée, la validation reprend d'elle-même (plus besoin de recliquer)
+    const consigne = "Tranche ces étapes : la validation reprend ensuite toute seule.";
+    const reprendre = async () => {
+      const reste = await decisionsKeywords([b.dataset.bddValider]).catch(() => []);
+      if (reste.reduce((t, x) => t + x.etapes.length, 0)) { rendreDecisionsKeywords(zone, reste, consigne, reprendre); return; }
+      zone.remove();
+      b.click();
+    };
     const enAttente = await decisionsKeywords([b.dataset.bddValider]).catch(() => []);
-    if (rendreDecisionsKeywords(zone, enAttente, "Une fois tranchées, clique de nouveau sur « Valider le BDD ».", async () => {
-      rendreDecisionsKeywords(zone, await decisionsKeywords([b.dataset.bddValider]).catch(() => []), "Une fois tranchées, clique de nouveau sur « Valider le BDD ».", () => b.click());
-    })) return;
+    if (rendreDecisionsKeywords(zone, enAttente, consigne, reprendre)) return;
     const n = Number(b.dataset.aConfirmer || 0);
     if (n && !confirm(`${n} étape(s) de ce scénario sont encore à confirmer (hypothèses du MBT).\n\nTranche-les d'abord (Oui, c'est la règle / Non), ou valide quand même si tu as vérifié le scénario.`)) return;
     b.disabled = true;
@@ -5682,12 +5847,16 @@
     const enCours = ["en_cours", "en_attente"].includes(d.etat);
     const fil = (r.fil || []).slice().reverse().map(e => `<li><small class="qf-mono">${esc(e.heure)}</small> ${e.type === "mcp_annonce" ? `<b>${esc(e.texte)}</b>`
       : `${esc(e.texte || e.outil)}${e.outil && e.texte ? ` <small class="qf-vide qf-mono">${esc(e.outil)}</small>` : ""}`}</li>`).join("");
-    return `<div class="qf-grille-agent">
+    const confirmations = (r.confirmations || []).map(a => carteAttente({attente: a, id: a.sid, mode: ""})
+      .replace("<h3>", `<p class="qf-vide" style="margin:0 0 4px">L'agent est bloqué tant que tu n'as pas répondu (abandon après 3 min)${a.parcours
+        ? ` · <a class="qf-lien" href="#session/${encodeURIComponent(a.parcours)}">voir la session</a>` : ""}</p><h3>`)).join("");
+    return `${confirmations}<div class="qf-grille-agent">
       <div>
-        <div class="qf-carte"><div class="qf-tache-tete"><b>${esc(r.agent)} · ${esc(ETAT_DEMANDE[d.etat] || d.etat)}</b>${statut(ouvertes.length ? "a_decider" : d.etat)}</div>
+        <div class="qf-carte"><div class="qf-tache-tete"><b>${esc(r.agent)} · ${esc(ETAT_DEMANDE[d.etat] || d.etat)}</b>${statut(ouvertes.length || confirmations ? "a_decider" : d.etat)}</div>
           <p class="qf-vide">${esc(d.id)} · déposée ${esc(date(d.cree))}${d.pris ? ` · prise ${esc(date(d.pris))}` : ""}${d.fini ? ` · finie ${esc(date(d.fini))}` : ""} · ${d.mode === "cli" ? "ligne de commande" : "boîte de demandes"}</p>
           <div class="qf-boutons">${lienQaflow(d.ecran) ? `<a class="qf-bouton qf-petit qf-secondaire" href="${esc(lienQaflow(d.ecran))}">← Revenir à l'écran de la demande</a>` : ""}
-            ${enCours ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" id="qf-agent-arreter">Arrêter la demande</button>` : ""}</div></div>
+            ${enCours ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" id="qf-agent-arreter">Arrêter la demande</button>` : ""}
+            ${d.etat === "echec" ? `<button class="qf-bouton qf-petit" id="qf-agent-reprendre" title="Relance l'automatisation : l'agent reprend où elle s'est arrêtée, avec tes réponses déjà données">Reprendre</button>` : ""}</div></div>
         ${blocTestsDemande(r.tests || [], enCours)}
         ${(r.impactes || []).length ? `<div class="qf-carte qf-alerte"><h3 style="margin-top:0">⚠ ${r.impactes.length} autre(s) test(s) à rejouer</h3>
           <p class="qf-vide" style="margin-top:0">Ils partagent une suite, une page ou des locators modifiés pour cette demande : leur dernier run date d'avant.
@@ -5713,12 +5882,21 @@
   function blocTestsDemande(tests, enCours) {
     if (!tests.length) return "";
     const pastilles = h => (h || []).map(s => `<span class="qf-pastille ${s === "PASS" ? "qf-p-ok" : s === "FAIL" ? "qf-p-ko" : "qf-p-autre"}" title="${esc(s)}"></span>`).join("");
+    // progression : script écrit = 1 point, vérifié en run réel (ou plus) = 2 points, sur 2 par test
+    const points = t => ({"conçu": 0, "généré": 1, "exécuté": 2, "fiabilisé": 2, "à reprouver": 1})[t.niveau] ?? 0;
+    const fait = tests.reduce((s, t) => s + points(t), 0), total = 2 * tests.length, pct = Math.round(100 * fait / Math.max(1, total));
+    const encours = tests.find(t => t.en_cours);
     return `<div class="qf-carte"><h3 style="margin-top:0">${tests.length > 1 ? `Tests de la demande (${tests.length})` : "Test de la demande"}</h3>
-      ${tests.map((t, i) => { const [lib, cl] = NIVEAU_TEST[t.niveau] || [t.niveau, ""]; return `<div class="qf-fiab-ligne" style="padding-left:0">
+      <div class="qf-progres" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Avancement de l'automatisation">
+        <div class="qf-progres-barre ${enCours ? "qf-progres-actif" : ""}" style="width:${pct}%"></div></div>
+      <p class="qf-vide" style="margin:4px 0 8px">${tests.filter(t => points(t) === 2).length}/${tests.length} automatisé(s) et vérifié(s) ·
+        ${tests.filter(t => points(t) === 1).length} script(s) écrit(s) à vérifier${encours ? ` · en cours : <b>${esc(encours.titre)}</b>` : ""}</p>
+      ${tests.map((t, i) => { const [lib, cl] = NIVEAU_TEST[t.niveau] || [t.niveau, ""]; return `<div class="qf-fiab-ligne ${t.en_cours && enCours ? "qf-test-en-cours" : ""}" style="padding-left:0">
         <div class="qf-fiab-tete" style="margin-left:0"><a href="#design/${encodeURIComponent(t.cle)}" class="qf-fiab-titre">${esc(t.titre)}</a>
-          <span class="qf-fiab-pastilles">${pastilles(t.historique)}</span><span class="qf-statut ${cl}">${esc(lib)}</span>
+          <span class="qf-fiab-pastilles">${pastilles(t.historique)}</span>
+          ${t.en_cours && enCours ? `<span class="qf-statut qf-en-auto"><span class="qf-toast-icone" aria-hidden="true"></span> en cours d'automatisation</span>` : `<span class="qf-statut ${cl}">${esc(lib)}</span>`}
           ${t.tests.length ? `<span class="qf-boutons" data-rejouer-zone="${i}"><button type="button" class="qf-bouton qf-petit ${enCours ? "qf-secondaire" : ""}" data-rejouer="${i}" title="Run réel de ce test, à la file d'exécution">Rejouer</button></span>` : ""}</div>
-        <div class="qf-fiab-info"><small class="qf-vide">${t.niveau === "conçu" && enCours ? "en cours d'automatisation par l'agent" : esc(t.etape)}${t.dernier && t.dernier.statut ? ` · dernier run : ${esc(t.dernier.statut === "PASS" ? "réussi" : t.dernier.statut === "FAIL" ? "en échec" : t.dernier.statut)}${t.dernier.fin ? " le " + esc(date(t.dernier.fin)) : ""}` : ""}</small>
+        <div class="qf-fiab-info"><small class="qf-vide">${t.en_cours && enCours && t.action_en_cours ? esc(t.action_en_cours) : t.niveau === "conçu" && enCours ? "en attente de l'agent" : esc(t.etape)}${t.dernier && t.dernier.statut ? ` · dernier run : ${esc(t.dernier.statut === "PASS" ? "réussi" : t.dernier.statut === "FAIL" ? "en échec" : t.dernier.statut)}${t.dernier.fin ? " le " + esc(date(t.dernier.fin)) : ""}` : ""}</small>
           ${t.suites.map(s => `<code class="qf-fiab-suite">${esc(s)}</code>`).join(" ")}</div></div>`; }).join("")}
       <p class="qf-erreur" id="qf-rejouer-erreur" hidden></p></div>`;
   }
@@ -5751,10 +5929,16 @@
     const saisie = document.activeElement && z.contains(document.activeElement) && document.activeElement.closest("form");
     const remplie = [...z.querySelectorAll("[data-question] textarea")].some(t => t.value.trim())
       || z.querySelector("[data-question] [name=choix]:checked");
-    if (saisie || remplie) return;  // jamais pendant une réponse en cours d'écriture
+    const motif = document.activeElement && document.activeElement.closest(".qf-a-confirmer");
+    if (saisie || remplie || motif) return;  // jamais pendant une réponse en cours d'écriture
     const r = await api(`/api/qaflow/agent/${encodeURIComponent(did)}`).catch(() => null);
     if (!r || !$("#qf-agent-zone")) return;
+    // ce que l'utilisateur a déplié (questions précédentes, demande envoyée, aperçus) reste déplié après l'actualisation
+    const ouverts = new Set([...z.querySelectorAll("details[open] > summary")].map(s => s.textContent.trim().replace(/\s*\(\d+\)\s*$/, "")));
+    const defile = window.scrollY;
     z.innerHTML = corpsAgent(r);
+    z.querySelectorAll("details > summary").forEach(s => { if (ouverts.has(s.textContent.trim().replace(/\s*\(\d+\)\s*$/, ""))) s.parentElement.open = true; });
+    window.scrollTo(0, defile);
     brancherAgent(did);
   }
 
@@ -5789,6 +5973,12 @@
         }
       });
     });
+    const rp = $("#qf-agent-reprendre");
+    if (rp) rp.onclick = async () => {
+      rp.disabled = true;
+      try { const r = await api(`/api/automatisation/reprendre/${encodeURIComponent(did)}`, {method: "POST"}); location.hash = `#agent/${encodeURIComponent(r.demande)}`; }
+      catch (e) { rp.disabled = false; alert(e.message); }
+    };
     const ar = $("#qf-agent-arreter");
     if (ar) ar.onclick = async () => {
       if (!confirm("Arrêter cette demande ? Si l'agent la traite, son processus est coupé.")) return;
@@ -6317,6 +6507,7 @@
   /* ------------------------------------------------------------------ démarrage */
   async function charger() {
     try { S.accueil = await api("/api/qaflow/accueil"); } catch (e) { S.accueil = {erreur: e.message}; }
+    S.projets = await api("/api/projets").catch(() => S.projets || {projets: [], actif: ""});
     entete();
     if (!location.hash || location.hash === "#accueil") afficher();  // l'accueil montre l'application : il l'attend
     else relierClesXray();
@@ -6326,6 +6517,10 @@
     ? (entete(), location.hash = "#parametres/nouvelle")  // le sélecteur revient sur l'application courante
     : api("/api/apps/choisir", {method: "POST", body: {slug: e.target.value}})
     .then(async () => { await charger(); if (location.hash && location.hash !== "#accueil") afficher(); }).catch(err => alert(err.message));
+  $("#qf-projet").onchange = e => e.target.value
+    ? api("/api/projets/activer", {method: "POST", body: {id: e.target.value}})
+      .then(async () => { S.accueil = null; await charger(); afficher(); }).catch(err => { alert(err.message); entete(); })
+    : entete();
   $("#qf-activite").onclick = () => ouvrirPanneau(true);
   $("#qf-activite-fermer").onclick = () => ouvrirPanneau(false);
   $("#qf-voile").onclick = () => ouvrirPanneau(false);
@@ -6341,4 +6536,33 @@
   charger();
   activite();
   setInterval(() => { if (!document.hidden) activite(); }, TOAST.minuteur ? 5000 : 10000);
+  /* Temps réel : l'atelier pousse ses événements sur /ws. Quand un événement touche l'écran affiché, l'écran est redessiné
+     (avec un court délai pour regrouper les rafales) ; jamais pendant une saisie ; et au retour sur l'onglet. */
+  const EVENEMENTS_TEMPS_REEL = new Set(["kanban", "carte_change", "app_change", "discovery", "outil", "file_execution", "activite_ia",
+    "tnr_publie", "session", "graphe_change", "xray_change", "synchro", "step", "run_lance", "run_bilan", "run_image", "projet_change",
+    "patrimoine_change", "mcp_image", "consigne"]);
+  function connecterTempsReel() {
+    let retard = null;
+    const saisie = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+    const redessiner = () => {
+      clearTimeout(retard);
+      retard = setTimeout(() => {
+        if (document.hidden) return;
+        if (saisie()) { redessiner(); return; }  // on attend la fin de la saisie
+        afficher();
+      }, 1200);
+    };
+    const ouvrir = () => {
+      const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+      ws.onmessage = m => {
+        let ev; try { ev = JSON.parse(m.data); } catch { return; }
+        if (!ev.rejeu && EVENEMENTS_TEMPS_REEL.has(ev.type)) redessiner();
+      };
+      ws.onclose = () => setTimeout(ouvrir, 3000);
+    };
+    ouvrir();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) redessiner(); });
+  }
+  connecterTempsReel();
+
 })();

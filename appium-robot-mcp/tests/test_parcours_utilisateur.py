@@ -374,17 +374,24 @@ def test_mode_impose_par_le_parcours_et_confirmation(banque, monkeypatch):
     sd.demarrer(s["id"])
     s = sd._lire(s["id"])
     el = {"key": "bouton_valider", "libelle": "Valider le virement"}
+    attentes = []
 
     def repondre(accepter, motif=""):
         for _ in range(100):
             x = sd.action_en_attente(s["id"])
             if x and x["statut"] == "en attente":
+                attentes.append(sd.confirmations_en_attente())  # visible hors de l'écran de la session (agent, toast)
                 sd.decider(s["id"], x["id"], accepter, motif)
                 return
             threading.Event().wait(0.05)
 
     threading.Thread(target=repondre, args=(True,)).start()
     sd.demander_confirmation(s, "tap", el, "id=bouton_valider", delai_s=5)     # acceptée : rend la main
+    assert attentes[0][0]["sid"] == s["id"] and attentes[0][0]["parcours"] == p["id"] and "Valider le virement" in attentes[0][0]["quoi"]
+    assert sd.confirmations_en_attente() == []
+    # agent arrêté pendant qu'il attendait : passé le délai, l'attente périmée ne bloque plus rien et s'efface
+    sd._f_attente(s["id"]).write_text('{"id": "A-1", "statut": "en attente", "quoi": "x", "demande": "2026-01-01T00:00:00+00:00"}', "utf-8")
+    assert sd.confirmations_en_attente() == [] and not sd._f_attente(s["id"]).exists()
     threading.Thread(target=repondre, args=(False, "pas ce bouton")).start()
     with pytest.raises(PermissionError, match="pas ce bouton"):
         sd.demander_confirmation(s, "tap", el, "id=bouton_valider", delai_s=5)
