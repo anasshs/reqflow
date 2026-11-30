@@ -338,6 +338,7 @@ def _construire_graphe(avec_declarations: bool = True, inventaire: dict | None =
     _depuis_depot(g, inv)
     _depuis_jdd(g)
     _depuis_patrimoine(g, patrimoine_xray.charger_vue())
+    _depuis_us_conception(g)
     _depuis_couverture(g)
     _depuis_bdd(g, inv)
     _depuis_openapi(g)
@@ -1050,6 +1051,33 @@ def _depuis_couverture(g: Graphe):
     for k, p in (src.get("parents") or {}).items():
         if p.get("parent") and trouver(p["parent"]) and trouver(k):
             g.relier(trouver(p["parent"]), trouver(k), "contient", source=s)
+
+
+def _depuis_us_conception(g: Graphe):
+    """US lues pour la conception des tests (Concevoir › User Stories) et leurs epics : nœuds et lien epic → US, pour
+    celles que l'instantané Xray n'a pas déjà apportées. Le lien epic → parcours (cadrage) et parcours → écrans s'y
+    accrochent : le graphe montre epic → US, epic → parcours → écrans, sans lien direct exigence → écran (celui-là reste
+    une décision humaine, « réalisé par »)."""
+    try:
+        from atelier.intelligence import testabilite_us
+
+        toutes = testabilite_us._us()
+    except Exception:  # noqa: BLE001 — US illisibles : le graphe se construit sans elles
+        return
+    src = "User Stories suivies pour la conception (Jira)"
+    for u in toutes.values():
+        uid = f"user_story:{u['cle']}"
+        if uid not in g.noeuds and f"bug:{u['cle']}" not in g.noeuds:
+            g.noeud(uid, "user_story", f"{u['cle']} {u.get('resume') or ''}".strip(), source=src,
+                    proprietes={"cle": u["cle"], "resume": u.get("resume"), "statut": u.get("statut_jira")})
+        ep = u.get("epic") or {}
+        if ep.get("cle"):
+            eid = f"epic:{ep['cle']}"
+            if eid not in g.noeuds:
+                g.noeud(eid, "epic", f"{ep['cle']} {ep.get('resume') or ''}".strip(), source=src,
+                        proprietes={"cle": ep["cle"], "resume": ep.get("resume")})
+            if uid in g.noeuds:
+                g.relier(eid, uid, "contient", source=src)
 
 
 def _depuis_patrimoine(g: Graphe, pat: dict | None):

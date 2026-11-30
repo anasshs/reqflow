@@ -2747,6 +2747,15 @@ async def testabilite_chercher(q: str = ""):
     return await asyncio.to_thread(_call, testabilite_us.chercher, q)
 
 
+@app.post("/api/testabilite/importer")
+async def testabilite_importer(req: Request):
+    """US importées d'un fichier JSON (projet sans Jira) : marquées fictives, rien ne part vers Jira ni Xray."""
+    from atelier.intelligence import testabilite_us
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, testabilite_us.importer_us, str(b.get("contenu") or ""))
+
+
 @app.post("/api/testabilite/suivre")
 async def testabilite_suivre(req: Request):
     """Fait entrer une US de Jira dans la file de conception (lecture seule dans Jira)."""
@@ -2802,7 +2811,11 @@ async def testabilite_action(cle: str, action: str, req: Request):
                "doublons-ia": lambda: _cat().juger_doublons_ia(cle),
                "consolidation": lambda: _gran().decider_proposition(cle, b.get("id", ""), b.get("decision", ""), b.get("titre", "")),
                "regrouper": lambda: _gran().regrouper(cle, b.get("ids") or [], b.get("mode", ""), b.get("titre", ""), "regroupement manuel"),
-               "degrouper": lambda: _gran().degrouper(cle, b.get("id", ""))}
+               "degrouper": lambda: _gran().degrouper(cle, b.get("id", "")),
+               # sujet de l'US : module confirmé ou corrigé par la QA (vaut pour les autres US du même epic)
+               "module": lambda: t.confirmer_module(cle, b.get("module", "")),
+               "parcours": lambda: t.confirmer_parcours(cle, b.get("parcours", "")),
+               "lier-epic": lambda: t.lier_epic_parcours(cle, b.get("parcours", ""))}
     if action not in actions:
         raise HTTPException(404, f"Action inconnue : {action}")
     return await asyncio.to_thread(_call, actions[action])

@@ -134,7 +134,7 @@ Fonctionnalité: Recharge
     g = bdd.generer_robot(m)
     c = g["contenu"]
     assert "Préparer une recharge — RECHARGE_A" in c and "Préparer une recharge — RECHARGE_B" in c
-    assert c.count("Initialiser Le Test    &{JDD_RECHARGE_A}") == 1 and c.count("&{JDD_RECHARGE_B}") == 1
+    assert c.count("Initialiser Le Test    &{JDD_RECHARGE_A}") == 1 and c.count("Initialiser Le Test    &{JDD_RECHARGE_B}") == 1
     assert c.count("When je choisis le facturier du jeu de données") == 2
 
 

@@ -373,6 +373,35 @@
     };
   }
 
+  /* Guide : une fois activé, chaque écran montre où l'on en est dans le processus (Découvrir → Concevoir → Automatiser →
+     Exécuter), ce qu'on y fait, et le bouton vers l'étape suivante. Activation gardée dans le navigateur. */
+  const GUIDE_CLE = "qf-guide";
+  const guideActif = () => { try { return localStorage.getItem(GUIDE_CLE) === "1"; } catch { return false; } };
+  const GUIDE_ETAPES = [["Découvrir", "#parcours"], ["Concevoir", "#design"], ["Automatiser", "#automatiser"], ["Exécuter", "#execution"]];
+  const GUIDE = {
+    accueil: {etape: 0, titre: "Commence par un parcours", texte: "Décris ce qu'un utilisateur doit faire dans l'application : c'est le point de départ de tout le reste.", suite: ["Voir les parcours", "#parcours"]},
+    parcours: {etape: 0, titre: "Tes parcours", texte: "Ajoute un parcours (cadrage), ouvre-le, puis lance une session assistée : l'agent navigue et capture les écrans.", suite: ["Ajouter un parcours", "#ajouter"]},
+    ajouter: {etape: 0, titre: "Cadrer le parcours", texte: "Nom, objectif, point de départ, résultat attendu. Ensuite « Créer le parcours » ; la session de découverte se lance depuis sa page.", suite: ["Voir les parcours", "#parcours"]},
+    session: {etape: 0, titre: "Session de découverte", texte: "Navigue jusqu'au résultat attendu : l'agent capture les écrans et les actions. Termine la session quand le résultat est atteint.", suite: ["Revenir au parcours", "#parcours"]},
+    design: {etape: 1, titre: "Concevoir le test", texte: "Valide le modèle, les scénarios BDD et les décisions de keywords. Rien n'est validé sans toi.", suite: ["Automatiser", "#automatiser"]},
+    automatiser: {etape: 2, titre: "Automatiser", texte: "Choisis les tests, puis lance l'automatisation : l'agent écrit le script et le vérifie par un run réel.", suite: ["Suivre les tests", "#tests"]},
+    tests: {etape: 2, titre: "Tests automatisés", texte: "Un test vérifié par un run réel peut être validé. Un échec se rejoue, ou part en maintenance.", suite: ["Exécuter", "#execution"]},
+    execution: {etape: 3, titre: "Exécuter", texte: "Lance les tests et suis les résultats.", suite: null},
+    connaissance: {etape: 0, titre: "Connaissance", texte: "Décris l'application, ses règles et ses versions : les parcours et l'agent s'en servent.", suite: ["Voir les parcours", "#parcours"]}
+  };
+  function guideHtml(ecran) {
+    const g = guideActif() && GUIDE[ecran];
+    if (!g) return "";
+    const etapes = GUIDE_ETAPES.map((e, i) => `<li class="${i === g.etape ? "qf-guide-ici" : i < g.etape ? "qf-guide-fait" : ""}" ${i === g.etape ? 'aria-current="step"' : ""}><span aria-hidden="true">${i < g.etape ? "✓" : i + 1}</span> ${esc(e[0])}</li>`).join("");
+    return `<section class="qf-carte qf-guide" aria-label="Guide du processus"><ol class="qf-guide-etapes">${etapes}</ol>
+      <h3 style="margin:8px 0 4px">${esc(g.titre)}</h3><p class="qf-vide" style="margin:0 0 8px">${esc(g.texte)}</p>
+      ${g.suite ? `<a class="qf-bouton qf-petit" href="${esc(g.suite[1])}">${esc(g.suite[0])} →</a>` : ""}</section>`;
+  }
+  const majGuide = () => { const b = $("#qf-guide-bouton"); if (b) { b.setAttribute("aria-pressed", String(guideActif())); b.classList.toggle("qf-guide-on", guideActif()); } };
+  const bGuide = $("#qf-guide-bouton");
+  if (bGuide) bGuide.onclick = () => { try { localStorage.setItem(GUIDE_CLE, guideActif() ? "0" : "1"); } catch { /* navigateur sans stockage : le guide reste désactivé */ } majGuide(); afficher(); };
+  majGuide();
+
   const ECRANS = {
     consommation: () => ecranConsommation(),
     chatbot: arg => ecranChatbot(arg),
@@ -1101,7 +1130,14 @@
           <dt>Profil de données</dt><dd>${esc(p.profil_donnees || "—")}</dd></dl>
           ${blocActionsAutorisees(p)}</div>
         <div class="qf-carte"><h3>Ce qui manque</h3>${p.alertes.length ? `<ul class="qf-alertes">${p.alertes.map(a => `<li>${esc(a)}</li>`).join("")}</ul>` : vide("Rien : le parcours est complet.")}
-          <h3 style="margin-top:14px">Exigences</h3>${p.exigences.length ? p.exigences.map(x => `<div class="qf-ligne"><span>${esc(x.cle)} ${esc(x.resume || "")}</span><span>${esc(x.type || "")}</span></div>`).join("") : vide("Aucune exigence rattachée.")}</div></div>`,
+          <h3 style="margin-top:14px">Exigences (epics, US)</h3><p class="qf-vide" style="margin:0 0 4px">Une epic liée ici : toutes ses US prennent ce parcours, et l'agent reçoit sa connaissance quand il conçoit leurs tests.</p>
+          ${p.exigences.length ? p.exigences.map(x => `<div class="qf-ligne"><span><b class="qf-mono">${esc(x.cle)}</b> ${esc(x.resume || "")}${x.type === "epic" ? `<br><small class="qf-vide">${(x.us_filles || []).length
+              ? `${x.us_filles.length} US de cette epic prennent ce parcours : ${esc(x.us_filles.slice(0, 12).map(u => u.cle).join(", "))}${x.us_filles.length > 12 ? "…" : ""}`
+              : "Aucune US de cette epic lue pour l'instant : elles prendront ce parcours dès qu'elles seront récupérées depuis Jira."}</small>` : ""}</span>
+            <span>${esc(x.type || "")} <button type="button" class="qf-lien-bouton qf-danger" data-retirer-exigence="${esc(x.cle)}" title="Retirer cette exigence du parcours">✕</button></span></div>`).join("") : vide("Aucune exigence rattachée.")}
+          <form class="qf-boutons" id="qf-pu-exigence" data-pid="${esc(p.id)}" data-exigences="${esc(JSON.stringify(p.exigences.map(x => x.cle)))}" style="margin-top:6px">
+            <input class="qf-champ" name="cle" placeholder="Clés Jira d'epics ou d'US, séparées par une virgule (ex. SQ1-1, SQ1-7)" aria-label="Clés Jira à lier" required>
+            <button class="qf-bouton qf-petit qf-secondaire">Lier</button></form></div></div>`,
       ecrans: () => {
         if (!p.ecrans.length) return vide("Aucun écran : déroule une session assistée pour les capturer.");
         const aValider = p.ecrans.filter(e => e.connu && e.lien !== "validé");
@@ -1288,13 +1324,22 @@
         <label class="qf-us-champ">Sprint<select class="qf-champ" id="qf-us-sprint">${usOptionsSprint()}</select></label>
         <label class="qf-us-champ">Conception<select class="qf-champ" id="qf-us-statut"><option value="">Tous les états</option>${statuts.map(s => `<option ${s === US_VUE.statut ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
         <label class="qf-us-champ" style="flex:2">Recherche<input class="qf-champ" id="qf-us-q" type="search" placeholder="Clé (ex. DEMO-310) ou mots du titre" value="${esc(US_VUE.q)}"></label>
-        <button type="button" class="qf-bouton qf-secondaire" id="qf-us-jira" title="Lit dans Jira (lecture seule) les US du sprint choisi, sinon celles de la politique de chaque squad">Récupérer depuis Jira</button></div>
+        <button type="button" class="qf-bouton qf-secondaire" id="qf-us-jira" title="Lit dans Jira (lecture seule) les US du sprint choisi, sinon celles de la politique de chaque squad">Récupérer depuis Jira</button>
+        <label class="qf-bouton qf-secondaire" style="cursor:pointer" title="Projet sans Jira : importe des US depuis un fichier JSON (squad, us : clé, résumé, description, critères, epic). Rien ne part vers Jira ni Xray.">Importer un fichier<input type="file" id="qf-us-fichier" accept=".json" hidden></label></div>
       <p class="qf-erreur" id="qf-erreur" role="alert" hidden></p><p class="qf-vide" id="qf-us-bilan" hidden></p>
       <div class="qf-carte" id="qf-us-liste">${usTable()}</div>`;
   }
 
   function brancherUs(arg) {
     if (arg) return brancherUsDetail(arg);
+    const fichierUs = $("#qf-us-fichier");
+    if (fichierUs) fichierUs.onchange = async () => {
+      const f = fichierUs.files[0];
+      if (!f) return;
+      erreur("");
+      try { const r = await api("/api/testabilite/importer", {method: "POST", body: {contenu: await f.text()}}); alert(`${r.importees} US importée(s) dans la squad ${r.squad}.`); afficher(); }
+      catch (err) { erreur(err.message); }
+    };
     const liste = $("#qf-us-liste");
     if (!liste) return;
     const redessiner = () => { liste.innerHTML = usTable(); };
@@ -1385,18 +1430,78 @@
   }
 
   async function ecranUsDetail(cle) {
-    const u = await api(`/api/testabilite/us/${encodeURIComponent(cle)}`);
+    const [u, pl] = await Promise.all([api(`/api/testabilite/us/${encodeURIComponent(cle)}`), api("/api/qaflow/parcours").catch(() => [])]);
     S.usDetail = u;
+    S.parcoursUs = Array.isArray(pl) ? pl : (pl.parcours || []);
     const sprints = Object.values(u.sprints || {}).map(s => s.nom).join(", ");
     return `<a class="qf-retour" href="#us">← User Stories</a><h1 class="qf-titre"><span class="qf-mono">${esc(u.cle)}</span> ${esc(u.resume)}</h1>
       <p class="qf-sous">${esc((u.politique || {}).nom || u.espace)}${sprints ? ` · ${esc(sprints)}` : ""} · Jira : ${esc(u.statut_jira || "—")}${u.assigne ? ` · ${esc(u.assigne)}` : ""}
         · conception : <span class="qf-statut ${US_STATUT(u.statut)}" id="qf-us-etat">${esc(u.statut)}</span></p>
+      ${blocSujetUs(u)}
       <p class="qf-erreur" id="qf-erreur" role="alert" hidden></p><p class="qf-carte qf-vide" id="qf-us-info" role="status" hidden></p><div id="qf-us-corps">${usCorps(u)}</div>`;
+  }
+
+  /* Sujet de l'US : le module de l'application qu'elle touche (confirmé, appris par l'epic ou deviné) et ce que l'agent
+     reçoit sur ce module. Un clic pour confirmer, une liste pour corriger. */
+  const SOURCE_MODULE = {"confirmé": ["Confirmé", "qf-ok"], "lié": ["Lié au parcours", "qf-ok"], epic: ["Appris par l'epic", "qf-ok"], "deviné": ["Deviné", "qf-attente"], aucun: ["Aucun", ""]};
+  function blocSujetUs(u) {
+    const s = u.sujet || {}, r = s.rattachement || {module: "", source: "aucun", raison: "", candidats: []}, k = s.connaissance || {};
+    const [lib, cl] = SOURCE_MODULE[r.source] || [r.source, ""];
+    const choix = [...new Set([r.module, ...(r.candidats || []).map(c => c.module)].filter(Boolean))];
+    const epic = u.epic && u.epic.cle ? `Epic <span class="qf-mono">${esc(u.epic.cle)}</span>${u.epic.resume ? " · " + esc(u.epic.resume) : ""}` : "Aucun epic lu dans Jira";
+    return `<section class="qf-carte" id="qf-us-sujet" aria-label="Sujet de l'US"><div class="qf-tache-tete"><h3 style="margin:0">Sujet</h3><small class="qf-vide">${epic}</small></div>
+      <p style="margin:6px 0">Module : <b>${esc(r.module || "—")}</b> <span class="qf-statut ${cl}">${esc(lib)}</span> <small class="qf-vide">${esc(r.raison || "")}</small></p>
+      ${r.module ? `<p class="qf-vide" style="margin:0 0 6px">L'agent reçoit avec l'US : ${(k.ecrans || []).length} écran(s), ${(k.regles || []).length} règle(s), ${(k.verifications || []).length} vérification(s), dont ${(k.a_verifier || []).length} à vérifier.</p>`
+        : '<p class="qf-vide" style="margin:0 0 6px">Sans module, l\u2019agent ne reçoit que l\u2019US.</p>'}
+      <div class="qf-boutons">${r.module && r.source !== "confirmé" ? `<button type="button" class="qf-bouton qf-petit" data-us-module="${esc(r.module)}">Confirmer « ${esc(r.module)} »</button>` : ""}
+        <select class="qf-champ" id="qf-us-module-choix" aria-label="Choisir le module"><option value="">Changer de module…</option>${choix.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}<option value="__autre">Autre…</option><option value="__aucun">Aucun module</option></select></div>
+      ${blocParcoursUs(s)}</section>`;
+  }
+  function blocParcoursUs(s) {
+    const r = s.parcours || {parcours: "", nom: "", source: "aucun", raison: "", candidats: []}, k = s.connaissance_parcours || {};
+    const [lib, cl] = SOURCE_MODULE[r.source] || [r.source, ""];
+    const mm = k.modele_mbt || {};
+    const tous = (S.parcoursUs || []).filter(p => p.id !== r.parcours);
+    return `<p style="margin:12px 0 6px">Parcours : <b>${r.parcours ? `<a class="qf-lien" href="#parcours/${encodeURIComponent(r.parcours)}">${esc(r.nom || r.parcours)}</a>` : "—"}</b>
+        <span class="qf-statut ${cl}">${esc(lib)}</span> <small class="qf-vide">${esc(r.raison || "")}</small></p>
+      ${r.parcours ? `<p class="qf-vide" style="margin:0 0 6px">L'agent reçoit aussi le parcours : cadrage, ${(k.regles || []).length} règle(s), ${(k.observations || []).length} observation(s),
+          modèle MBT (${(mm.etats || []).length} état(s), ${(mm.transitions || []).length} transition(s)), ${(k.scenarios_existants || []).length} scénario(s) déjà écrit(s) à ne pas dupliquer.</p>`
+        : '<p class="qf-vide" style="margin:0 0 6px">Sans parcours, l\u2019agent ne connaît ni le cadrage, ni le modèle MBT, ni les scénarios existants.</p>'}
+      <div class="qf-boutons">${r.parcours && !["confirmé", "lié"].includes(r.source) ? `<button type="button" class="qf-bouton qf-petit" data-us-parcours="${esc(r.parcours)}">Confirmer « ${esc(r.nom || r.parcours)} »</button>` : ""}
+        ${r.parcours && r.source !== "lié" && S.usDetail && S.usDetail.epic && S.usDetail.epic.cle ? `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-us-lier-epic="${esc(r.parcours)}" title="Toutes les US de cette epic prendront ce parcours">Lier l'epic ${esc(S.usDetail.epic.cle)} à ce parcours</button>` : ""}
+        <select class="qf-champ" id="qf-us-parcours-choix" aria-label="Choisir le parcours"><option value="">Changer de parcours…</option>${tous.map(p => `<option value="${esc(p.id)}">${esc(p.nom)}</option>`).join("")}<option value="__aucun">Aucun parcours</option></select></div>`;
   }
 
   function brancherUsDetail(cle) {
     const zone = $("#qf-us-corps");
     if (!zone) return;
+    const confirmerModule = async m => {
+      erreur("");
+      try { await api(`/api/testabilite/us/${encodeURIComponent(cle)}/module`, {method: "POST", body: {module: m}}); afficher(); }
+      catch (err) { erreur(err.message); }
+    };
+    document.querySelectorAll("[data-us-module]").forEach(b => b.onclick = () => confirmerModule(b.dataset.usModule));
+    const confirmerParcours = async pid => {
+      erreur("");
+      try { await api(`/api/testabilite/us/${encodeURIComponent(cle)}/parcours`, {method: "POST", body: {parcours: pid}}); afficher(); }
+      catch (err) { erreur(err.message); }
+    };
+    document.querySelectorAll("[data-us-parcours]").forEach(b => b.onclick = () => confirmerParcours(b.dataset.usParcours));
+    document.querySelectorAll("[data-us-lier-epic]").forEach(b => b.onclick = async () => {
+      erreur("");
+      try { await api(`/api/testabilite/us/${encodeURIComponent(cle)}/lier-epic`, {method: "POST", body: {parcours: b.dataset.usLierEpic}}); afficher(); }
+      catch (err) { erreur(err.message); }
+    });
+    const choixP = $("#qf-us-parcours-choix");
+    if (choixP) choixP.onchange = () => { const v = choixP.value; if (v) confirmerParcours(v === "__aucun" ? "" : v); };
+    const choixM = $("#qf-us-module-choix");
+    if (choixM) choixM.onchange = () => {
+      const v = choixM.value;
+      if (!v) return;
+      if (v === "__aucun") return confirmerModule("");
+      const m = v === "__autre" ? (prompt("Nom du module (tel qu'il est écrit dans la connaissance) :", "") || "").trim() : v;
+      if (m) confirmerModule(m); else choixM.value = "";
+    };
     const u0 = `/api/testabilite/us/${encodeURIComponent(cle)}`;
     const poser = u => { S.usDetail = u; zone.innerHTML = usCorps(u); const e = $("#qf-us-etat"); if (e) { e.textContent = u.statut; e.className = `qf-statut ${US_STATUT(u.statut)}`; } };
     const agir = async (action, body = {}) => { erreur(""); try { poser(await api(`${u0}/${action}`, {method: "POST", body})); return true; } catch (err) { erreur(err.message); return false; } };
@@ -1994,7 +2099,10 @@
     const angle = ANGLES[arg] ? arg : (S.angle || "parcours");
     S.angle = angle;
     S.grapheCentre = ""; S.fusionGraphe = null;  // changer de vue ramène à la vue d'ensemble
-    const carte = await api("/api/couverture/carte").catch(() => null);
+    S.grapheEpic = "";
+    const [carte, eps] = await Promise.all([api("/api/couverture/carte").catch(() => null),
+      api("/api/graphes/connaissance?types=epic&patrimoine=tout").catch(() => ({noeuds: []}))]);
+    S.epicsGraphe = (eps.noeuds || []).filter(n => n.type === "epic").sort((a, b) => a.libelle.localeCompare(b.libelle));
     S.carteGraphe = carte;
     return `<div class="qf-tete-ecran"><div><h1 class="qf-titre">Knowledge Graph</h1><p class="qf-sous">La connaissance de l'application, vivante : elle s'enrichit à chaque session, génération et exécution.</p></div>
         <div class="qf-boutons"><label class="qf-case"><input type="checkbox" id="qf-cv" ${S.cv !== false ? "checked" : ""}> Couverture par les tests</label>
@@ -2003,6 +2111,8 @@
       <div class="qf-legende-cv">${Object.entries(CV).map(([k, l]) => `<span><i style="border-color:var(${k === "couvert" ? "--vert" : k === "partiel" ? "--orange" : k === "echec" ? "--rouge" : "--texte-3"})"></i>${l}</span>`).join("")}
         <span class="qf-vide">trait tireté : à valider</span>
         <span class="qf-vide" title="Clic : détail · Glisser : déplacer · Molette : zoom · Double-clic : développer les voisins · Clic sur un lien : son origine · Clic droit : actions">🖱 double-clic : développer · clic droit : actions · clic sur un lien : son origine</span>
+        ${S.epicsGraphe.length ? `<select class="qf-champ" id="qf-graphe-epic" aria-label="Voir une epic : ses US, son parcours et ses écrans" title="Une epic d'un coup d'œil : ses US, le parcours lié et ses écrans">
+          <option value="">Voir une epic…</option>${S.epicsGraphe.map(n => `<option value="${esc(n.id)}">${esc(n.libelle.length > 70 ? n.libelle.slice(0, 68) + "…" : n.libelle)}</option>`).join("")}</select>` : ""}
         <button type="button" class="qf-lien-bouton" id="qf-graphe-ensemble" hidden>← Vue d'ensemble</button></div>
       <div class="qf-graphe-zone"><div class="qf-graphe" id="qf-graphe" aria-label="Graphe de connaissance"></div>
         <aside class="qf-carte qf-graphe-cote" id="qf-graphe-cote">${coteCouverture(carte)}</aside></div>
@@ -2012,7 +2122,9 @@
 
   function brancherGestesGraphe() {
     const r = $("#qf-graphe-ensemble");
-    if (r) r.onclick = () => { S.grapheCentre = ""; dessinerGraphe().then(() => { const c = $("#qf-graphe-cote"); if (c) c.innerHTML = coteCouverture(S.carteGraphe); }); };
+    const se = $("#qf-graphe-epic");
+    if (se) se.onchange = () => { S.grapheEpic = se.value; S.grapheCentre = ""; dessinerGraphe(); };
+    if (r) r.onclick = () => { S.grapheCentre = ""; S.grapheEpic = ""; if (se) se.value = ""; dessinerGraphe().then(() => { const c = $("#qf-graphe-cote"); if (c) c.innerHTML = coteCouverture(S.carteGraphe); }); };
     if (!S.gestesGraphe) {  // une seule fois : fermer le menu, annuler une fusion en cours
       S.gestesGraphe = true;
       document.addEventListener("click", ev => { if (!ev.target.closest("#qf-menu-graphe")) fermerMenuGraphe(); });
@@ -2154,7 +2266,9 @@
     const z = $("#qf-graphe");
     if (!z || !window.GrapheVue) return;
     const centre = S.grapheCentre || "";  // double-clic sur un nœud : lui et ses voisins, tous types confondus
-    const d = await api(centre ? `/api/graphes/connaissance?centre=${encodeURIComponent(centre)}&profondeur=1`
+    const epic = !centre && S.grapheEpic ? S.grapheEpic : "";
+    const d = await api(epic ? `/api/graphes/connaissance?centre=${encodeURIComponent(epic)}&profondeur=2&types=epic,user_story,bug,parcours,ecran`
+      : centre ? `/api/graphes/connaissance?centre=${encodeURIComponent(centre)}&profondeur=1`
       : `/api/graphes/connaissance?types=${encodeURIComponent(ANGLES[S.angle][1])}&profondeur=1`).catch(err => { z.innerHTML = vide(err.message); return null; });
     if (!d || !$("#qf-graphe")) return;
     if (!G || G.c !== z) {
@@ -2169,6 +2283,17 @@
     if (centre) G.afficher(d, "grappes", null, centre);  // le nœud développé au centre, ses voisins autour
     else G.afficher(d, "couches", RANGS);  // une couche par type : application → module → parcours → écran → action / test
     equiperGraphe(d);
+    const ens = $("#qf-graphe-ensemble");
+    if (ens && epic) ens.hidden = false;
+    if (epic) {  // résumé de l'epic dans le panneau de côté
+      const par = t => d.noeuds.filter(n => n.type === t), cote = $("#qf-graphe-cote"), e = d.noeuds.find(n => n.id === epic);
+      const liste = (titre, l) => `<h4 style="margin:10px 0 4px">${titre} <span class="qf-statut">${l.length}</span></h4>${l.length
+        ? `<ul class="qf-cn-liste">${l.slice(0, 30).map(n => `<li>${esc(n.libelle)}</li>`).join("")}</ul>` : '<p class="qf-vide">Aucun.</p>'}`;
+      if (cote) cote.innerHTML = `<h3 style="margin-top:0">${esc(e ? e.libelle : epic)}</h3>
+        <p class="qf-vide">L'epic, ses US, le parcours qui lui est lié et les écrans de ce parcours. Aucun lien direct epic → écran n'est créé.</p>
+        ${liste("User Stories", [...par("user_story"), ...par("bug")])}${liste("Parcours", par("parcours"))}${liste("Écrans du parcours", par("ecran"))}
+        ${par("parcours").length ? "" : '<p class="qf-vide">Aucun parcours lié : ouvre un parcours et ajoute cette epic dans « Exigences ».</p>'}`;
+    }
     if (premier) setTimeout(() => G && G.data === d && G.ajuster(), 250);  // recadrer une fois la zone mise en page
     const cv = $("#qf-cv") && $("#qf-cv").checked;
     for (const n of d.noeuds) {
@@ -3805,7 +3930,7 @@
     try { html = await ECRANS[ecran](arg); }
     catch (e) { html = `<a class="qf-retour" href="#accueil">← Accueil</a><p class="qf-erreur">${esc(e.message)}</p>`; }
     if (n !== rendu) return;  // un autre écran a été demandé entre-temps
-    zone.innerHTML = html;
+    zone.innerHTML = guideHtml(ecran) + html;
     if (zone.classList.contains("qf-en-maj")) {  // toujours en attente de l'agent : le bandeau reste affiché après un rendu
       const encore = ((S.demandes || {}).taches || []).filter(t => t.source === "agent" && ["en_cours", "a_decider", "en_attente"].includes(t.etat));
       ZONE.dependait = false;
@@ -4294,8 +4419,9 @@
                 <select class="qf-champ" data-cn-lier="${i}|${esc(v.id)}" aria-label="Lier un scénario"><option value="">＋ lier un scénario…</option>
                   ${scen.filter(s => !v.scenarios.some(x => x.cle === s.cle)).map(s => `<option value="${esc(s.cle)}">${esc(s.titre)}</option>`).join("")}</select></div></div>`).join("")
               : '<p class="qf-vide">Pas encore découpée en vérifications : lance l\'analyse MBT d\'un parcours qui passe par cet écran (l\'agent la découpe et la rapproche de l\'observation).</p>'}
-          </div></td></tr></tbody>`).join("")}</table><p class="qf-vide" id="qf-cn-aucune" hidden>Aucune règle ne correspond au filtre.</p></div>`
+          </div></td></tr></tbody>`).join("")}</table><p class="qf-vide" id="qf-cn-aucune" hidden>Aucune règle ne correspond au filtre.</p><div class="qf-pager" data-pager="regles"></div></div>`
         : '<p class="qf-vide">Aucune règle pour l\'instant : ajoute-en une ou importe ton tableau existant.</p>'}
+      ${blocCollerRegles()}
       <form class="qf-cn-ajout" id="qf-cn-ajout"><input type="hidden" name="id">
         <input class="qf-champ" name="module" list="qf-cn-modules" placeholder="Module" aria-label="Module">
         <input class="qf-champ" name="ecran" list="qf-cn-ecrans-l" placeholder="Écran (facultatif)" aria-label="Écran">
@@ -4314,9 +4440,11 @@
     document.querySelectorAll("tbody[data-cn-regle]").forEach(b => {
       const ok = (!q || b.dataset.q.includes(q)) && (!CN_FILTRE.module || b.dataset.module === CN_FILTRE.module)
         && (!CN_FILTRE.statut || b.dataset.statut === CN_FILTRE.statut) && (!CN_FILTRE.type || b.dataset.type === CN_FILTRE.type);
-      b.hidden = !ok; n += ok;
+      b.dataset.filtre = ok ? "1" : "0"; n += ok;
     });
     const v = $("#qf-cn-aucune"); if (v) v.hidden = n > 0;
+    PAGE.regles = 0;
+    paginer("regles");
     document.querySelectorAll("[data-cn-filtre]").forEach(c => c.classList.toggle("qf-ts-actif", !!CN_FILTRE[c.dataset.cnFiltre]));
   }
   document.addEventListener("input", e => {
@@ -4377,6 +4505,155 @@
     };
   }
 
+  /* Saisie en masse, côté interface : coller une liste d'écrans ou de règles (depuis un tableur), et reprendre les écrans
+     déjà observés. Rien n'est enregistré sans « Enregistrer le profil » (écrans) ou sans l'import (règles). */
+  function blocCollerEcrans(c) {
+    const nv = (c && c.nouveaux) || [];
+    S.observesCn = nv;
+    return `<details class="qf-cn-coller"><summary>＋ Ajouter en masse : coller une liste d'écrans (depuis un tableur)</summary>
+      <p class="qf-vide">Une ligne par écran. Colonnes dans cet ordre : nom ; adresse ou activité ; repère visible ; titre attendu ; module. Séparées par une tabulation (copie depuis Excel) ou par « ; ».</p>
+      <textarea id="qf-cn-coller-ecrans" rows="4" placeholder="Panier ; /cart ; Mon panier ; Panier ; Achat" aria-label="Liste d'écrans à coller"></textarea>
+      <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-coller-go">Ajouter ces écrans</button><span class="qf-vide" id="qf-cn-coller-ok" role="status"></span></div></details>
+      ${nv.length ? `<details class="qf-cn-coller"><summary>＋ Écrans déjà observés, pas encore dans le profil <span class="qf-statut">${nv.length}</span></summary>
+        <p class="qf-vide">Vus pendant une découverte : coche ceux qui sont des écrans attendus.</p>
+        <div class="qf-cn-observes">${nv.map((e, i) => `<label class="qf-ligne qf-case"><span><input type="checkbox" data-observe="${i}" checked> <b>${esc(e.nom || e.titre)}</b> <small class="qf-vide">${esc(e.titre)}${e.module ? " · " + esc(e.module) : ""}</small></span></label>`).join("")}</div>
+        <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-ajouter-observes">Ajouter les écrans cochés</button><span class="qf-vide" id="qf-cn-observes-ok" role="status"></span></div></details>` : ""}`;
+  }
+  function blocCollerRegles() {
+    return `<details class="qf-cn-coller"><summary>＋ Ajouter en masse : coller des règles (depuis un tableur)</summary>
+      <p class="qf-vide">Une ligne par règle. Colonnes dans cet ordre : module ; écran ; type ; énoncé ; élément ou repère ; source. Séparées par une tabulation (copie depuis Excel) ou par « ; ».</p>
+      <textarea id="qf-cn-coller-regles" rows="4" placeholder="Panier ; Panier ; Vérification ; Le panier affiche le total ; total ; US-12" aria-label="Liste de règles à coller"></textarea>
+      <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-coller-regles-go">Importer ces règles</button><span class="qf-vide" id="qf-cn-coller-regles-ok" role="status"></span></div></details>`;
+  }
+  function brancherColler() {
+    const z = document.getElementById("qf-cn-ecrans");
+    const dire = (id, msg) => { const o = document.getElementById(id); if (o) o.textContent = msg; };
+    const ajouter = lignes => {
+      if (!z || !lignes.length) return 0;
+      z.querySelectorAll("[data-ecran-profil]").forEach(l => { if (!l.querySelector('[data-k="nom"]').value.trim()) l.remove(); });  // ligne vide de départ
+      z.insertAdjacentHTML("beforeend", lignes.map(S.ligneEcranCn).join(""));
+      z.querySelectorAll("[data-retirer-ligne]").forEach(b => b.onclick = () => { b.closest(".qf-cn-ligne").remove(); paginer("ecrans"); });
+      PAGE.ecrans = 1e9; paginer("ecrans");
+      return lignes.length;
+    };
+    const go = document.getElementById("qf-cn-coller-go");
+    if (go) go.onclick = () => {
+      const lignes = document.getElementById("qf-cn-coller-ecrans").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+        const [nom = "", url = "", repere = "", titre = "", module = ""] = (l.includes("\t") ? l.split("\t") : l.split(";")).map(x => x.trim());
+        return {nom, url, repere, titre, module};
+      }).filter(x => x.nom);
+      const n = ajouter(lignes);
+      dire("qf-cn-coller-ok", n ? `${n} écran(s) ajouté(s) : enregistre le profil pour les garder.` : "Rien à ajouter : une ligne par écran, avec au moins le nom.");
+      if (n) document.getElementById("qf-cn-coller-ecrans").value = "";
+    };
+    const obs = document.getElementById("qf-cn-ajouter-observes");
+    if (obs) obs.onclick = () => {
+      const choisis = [...document.querySelectorAll("[data-observe]:checked")].map(b => S.observesCn[+b.dataset.observe]).filter(Boolean);
+      const n = ajouter(choisis.map(e => ({nom: e.nom || e.titre, url: "", repere: "", titre: e.titre || "", module: e.module || ""})));
+      dire("qf-cn-observes-ok", n ? `${n} écran(s) ajouté(s) : enregistre le profil pour les garder.` : "Coche au moins un écran.");
+      if (n) document.querySelectorAll("[data-observe]:checked").forEach(b => b.closest("label").remove());
+    };
+    const filtre = document.getElementById("qf-cn-filtre-ecrans");
+    if (filtre) {
+      filtre.onkeydown = e => { if (e.key === "Enter") e.preventDefault(); };  // Entrée ne doit pas envoyer le formulaire
+      filtre.oninput = () => {
+        const q = filtre.value.trim().toLowerCase();
+        if (z) z.querySelectorAll("[data-ecran-profil]").forEach(l => { l.dataset.filtre = !q || (l.querySelector('[data-k="nom"]').value || "").toLowerCase().includes(q) ? "1" : "0"; });
+        PAGE.ecrans = 0;
+        paginer("ecrans");
+      };
+    }
+    if (z) z.onkeydown = e => {  // Entrée sur une ligne : une ligne vide juste en dessous, prête à saisir
+      if (e.key !== "Enter" || !e.target.matches("[data-k]")) return;
+      const l = e.target.closest("[data-ecran-profil]");
+      if (!l) return;
+      e.preventDefault();
+      const tampon = document.createElement("div");
+      tampon.innerHTML = S.ligneEcranCn({}).trim();
+      const nouvelle = tampon.firstElementChild;
+      nouvelle.classList.remove("qf-compact");
+      l.after(nouvelle);
+      nouvelle.querySelector('[data-k="nom"]').focus();
+      z.querySelectorAll("[data-retirer-ligne]").forEach(b => b.onclick = () => b.closest(".qf-cn-ligne").remove());
+    };
+    const sup = document.getElementById("qf-cn-supprimer-ecrans");
+    if (sup) sup.onclick = () => {
+      const n = z ? z.querySelectorAll("[data-ecran-profil] .qf-cn-cocher:checked").length : 0;
+      if (!n) return dire("qf-cn-coller-ok", "Coche les écrans à retirer.");
+      if (!confirm(`Retirer ${n} écran(s) de la liste ? Rien n'est enregistré avant « Enregistrer le profil ».`)) return;
+      z.querySelectorAll("[data-ecran-profil]").forEach(l => { if (l.querySelector(".qf-cn-cocher:checked")) l.remove(); });
+      paginer("ecrans");
+      dire("qf-cn-coller-ok", `${n} écran(s) retiré(s) de la liste.`);
+    };
+    const rgo = document.getElementById("qf-cn-coller-regles-go");
+    if (rgo) rgo.onclick = async () => {
+      const lignes = document.getElementById("qf-cn-coller-regles").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+        .map(l => (l.includes("\t") ? l.split("\t") : l.split(";")).map(x => x.trim())).filter(c => (c[3] || "").length);
+      if (!lignes.length) return dire("qf-cn-coller-regles-ok", "Rien à importer : une ligne par règle, avec l'énoncé.");
+      const q = v => `"${String(v || "").replace(/"/g, '""')}"`;
+      const csv = ["module;écran;type;énoncé;élément ou repère;source", ...lignes.map(c => [c[0], c[1], c[2], c[3], c[4], c[5]].map(q).join(";"))].join("\n");
+      const bin = Array.from(new TextEncoder().encode(csv), b => String.fromCharCode(b)).join("");
+      try {
+        const r = await api("/api/connaissance/importer", {method: "POST", body: {nom: "regles-collees.csv", base64: btoa(bin)}});
+        dire("qf-cn-coller-regles-ok", `${(r && (r.ajoutees ?? r.importees)) ?? lignes.length} règle(s) importée(s).`);
+        afficher();
+      } catch (err) { dire("qf-cn-coller-regles-ok", err.message); }
+    };
+  }
+
+  /* Lignes compactes et pagination de la connaissance : les lignes restent toutes dans la page (l'enregistrement les
+     lit toutes), seules celles de la page courante s'affichent ; un filtre marque les lignes (data-filtre="0"). */
+  const resumeEcran = x => `<b>${esc(x.nom || "(sans nom)")}</b>${x.module ? ` <span class="qf-statut">${esc(x.module)}</span>` : ""}
+    <small class="qf-vide">${esc([x.url || x.activite, x.titre, x.repere].filter(Boolean).join(" · "))}</small>`;
+  const resumeDonnee = x => `<b class="qf-mono">${esc(x.cle || "(sans nom)")}</b> <small class="qf-vide">${x.secret ? "secret, au coffre" : esc(x.valeur || "")}${x.description ? " · " + esc(x.description) : ""}</small>`;
+  const PAGE = {ecrans: 0, donnees: 0, regles: 0}, TAILLE_PAGE = 20;
+  const PAGINE = {ecrans: ["#qf-cn-ecrans", ":scope > [data-ecran-profil]"], donnees: ["#qf-cn-donnees", ":scope > [data-donnee-profil]"],
+    regles: [".qf-cn-table", ":scope > tbody[data-cn-regle]"]};
+  function paginer(cle) {
+    const [zs, ls] = PAGINE[cle], z = document.querySelector(zs), nav = document.querySelector(`[data-pager="${cle}"]`);
+    if (!z) return;
+    const lignes = [...z.querySelectorAll(ls)], vues = lignes.filter(l => l.dataset.filtre !== "0");
+    const pages = Math.max(1, Math.ceil(vues.length / TAILLE_PAGE));
+    PAGE[cle] = Math.min(Math.max(0, PAGE[cle]), pages - 1);
+    const debut = PAGE[cle] * TAILLE_PAGE;
+    lignes.forEach(l => { l.hidden = true; });
+    vues.slice(debut, debut + TAILLE_PAGE).forEach(l => { l.hidden = false; });
+    if (!nav) return;
+    nav.innerHTML = vues.length > TAILLE_PAGE ? `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-page="${cle}|-1" ${PAGE[cle] ? "" : "disabled"} aria-label="Page précédente">‹</button>
+      <span class="qf-vide">${debut + 1}–${Math.min(debut + TAILLE_PAGE, vues.length)} sur ${vues.length}</span>
+      <button type="button" class="qf-bouton qf-petit qf-secondaire" data-page="${cle}|1" ${PAGE[cle] < pages - 1 ? "" : "disabled"} aria-label="Page suivante">›</button>`
+      : (vues.length ? `<span class="qf-vide">${vues.length} ligne(s)</span>` : "");
+  }
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-page]");
+    if (!b) return;
+    const [cle, pas] = b.dataset.page.split("|");
+    PAGE[cle] += Number(pas);
+    paginer(cle);
+  });
+  function brancherCompact() {
+    if (S.compactBranche) return;  // écouteurs posés une seule fois (sur le document)
+    S.compactBranche = true;
+    const majResume = l => {
+      const v = Object.fromEntries([...l.querySelectorAll("[data-k]")].map(i => [i.dataset.k, i.type === "checkbox" ? i.checked : i.value.trim()]));
+      const r = l.querySelector(".qf-cn-resume");
+      if (r) r.innerHTML = l.matches("[data-donnee-profil]") ? resumeDonnee(v) : resumeEcran(v);
+    };
+    document.addEventListener("click", e => {  // un clic sur le résumé : la ligne passe en modification
+      const r = e.target.closest(".qf-cn-resume");
+      if (!r) return;
+      const l = r.closest(".qf-cn-ligne");
+      l.classList.remove("qf-compact");
+      const c = l.querySelector("input.qf-champ:not([disabled])"); if (c) c.focus();
+    });
+    document.addEventListener("focusout", e => {  // la saisie quitte la ligne : elle redevient compacte (si elle a un nom)
+      const l = e.target.closest && e.target.closest(".qf-cn-ligne");
+      if (!l || (e.relatedTarget && l.contains(e.relatedTarget))) return;
+      majResume(l);
+      if ((l.querySelector('[data-k="nom"], [data-k="cle"]') || {}).value) l.classList.add("qf-compact");
+    });
+  }
+
   async function ecranConnaissance() {
     const [v, R, VV, RL] = await Promise.all([api("/api/connaissance"), api("/api/connaissance/regles").catch(() => ({regles: [], compte: {}})),
       api("/api/connaissance/versions").catch(() => ({versions: [], a_revoir: []})), api("/api/releases").catch(() => [])]);
@@ -4388,7 +4665,8 @@
     const etape = (n, titre, fait, sous, corps, ouvert) => `<details class="qf-carte qf-cn-etape" ${ouvert ? "open" : ""}>
         <summary><span class="qf-cn-num ${fait ? "qf-cn-fait" : ""}">${fait ? "✓" : n}</span><b>${titre}</b><small class="qf-vide">${sous}</small></summary>
         <div class="qf-cn-corps">${corps}</div></details>`;
-    const ligneEcran = (x = {}) => `<div class="qf-cn-ligne" data-ecran-profil>
+    const ligneEcran = (x = {}) => `<div class="qf-cn-ligne ${x.nom ? "qf-compact" : ""}" data-ecran-profil><input type="checkbox" class="qf-cn-cocher" aria-label="Sélectionner cet écran">
+        <button type="button" class="qf-cn-resume" title="Modifier cet écran">${resumeEcran(x)}</button>
         <input class="qf-champ" data-k="nom" value="${esc(x.nom || "")}" placeholder="Nom métier (ex. Panier)" aria-label="Nom métier">
         <input class="qf-champ" data-k="url" value="${esc(x.url || x.activite || "")}" placeholder="Adresse ou chemin (ex. /cart) / activité" aria-label="Adresse">
         <input class="qf-champ" data-k="repere" value="${esc(x.repere || "")}" placeholder="Repère visible (ex. Mon panier, btnCheckout)" aria-label="Repère visible"
@@ -4396,7 +4674,9 @@
         <input class="qf-champ" data-k="titre" value="${esc(x.titre || "")}" placeholder="Titre attendu" aria-label="Titre attendu">
         <input class="qf-champ" data-k="module" value="${esc(x.module || "")}" placeholder="Module" aria-label="Module">
         <button type="button" class="qf-lien-bouton qf-danger" data-retirer-ligne title="Retirer">✕</button></div>`;
-    const ligneDonnee = (x = {}) => `<div class="qf-cn-ligne qf-cn-donnee" data-donnee-profil>
+    S.ligneEcranCn = ligneEcran;
+    const ligneDonnee = (x = {}) => `<div class="qf-cn-ligne qf-cn-donnee ${x.cle ? "qf-compact" : ""}" data-donnee-profil>
+        <button type="button" class="qf-cn-resume" title="Modifier cette donnée">${resumeDonnee(x)}</button>
         <input class="qf-champ" data-k="cle" value="${esc(x.cle || "")}" placeholder="Nom (ex. EMAIL)" aria-label="Nom de la donnée">
         <input class="qf-champ" data-k="valeur" value="${esc(x.valeur || "")}" placeholder="${x.secret ? "au coffre (Discovery › Données)" : "Valeur de test"}" ${x.secret ? "disabled" : ""} aria-label="Valeur">
         <input class="qf-champ" data-k="description" value="${esc(x.description || "")}" placeholder="À quoi elle sert" aria-label="Description">
@@ -4406,10 +4686,12 @@
         (écrans nommés d'office, données à saisir, règles à vérifier), et l'observation le confirme ou le contredit.</p>
       <form id="qf-cn-form">
         <h4>Écrans attendus <small class="qf-vide">— un écran observé à cette adresse (web), cette activité ou avec ce repère visible (mobile) prend ce nom et ce module</small></h4>
-        <div id="qf-cn-ecrans">${(p.ecrans.length ? p.ecrans : [{}]).map(ligneEcran).join("")}</div>
+        ${blocCollerEcrans(c)}
+        <div class="qf-boutons" style="margin:6px 0"><input class="qf-champ" id="qf-cn-filtre-ecrans" placeholder="Filtrer les écrans par nom…" aria-label="Filtrer les écrans par nom"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-supprimer-ecrans">Retirer les écrans cochés</button></div>
+        <div id="qf-cn-ecrans">${(p.ecrans.length ? p.ecrans : [{}]).map(ligneEcran).join("")}</div><div class="qf-pager" data-pager="ecrans"></div>
         <button type="button" class="qf-lien-bouton" data-ajouter="ecran">＋ Ajouter un écran</button>
         <h4>Données de référence <small class="qf-vide">— ce que l'agent saisit par défaut (rien n'est bloqué)</small></h4>
-        <div id="qf-cn-donnees">${(p.donnees.length ? p.donnees : [{}]).map(ligneDonnee).join("")}</div>
+        <div id="qf-cn-donnees">${(p.donnees.length ? p.donnees : [{}]).map(ligneDonnee).join("")}</div><div class="qf-pager" data-pager="donnees"></div>
         <button type="button" class="qf-lien-bouton" data-ajouter="donnee">＋ Ajouter une donnée</button>
         <p class="qf-vide" style="margin:10px 0 4px">Les règles métier se gèrent à l'étape 2, dans leur tableau (saisie ou import Excel).</p>
         <label>Particularités techniques
@@ -4515,7 +4797,10 @@
 
   function brancherConnaissance() {
     brancherRegles();
+    brancherCompact();
+    ["ecrans", "donnees", "regles"].forEach(paginer);
     brancherVersions();
+    brancherColler();
     document.querySelectorAll("[data-cn-onglet]").forEach(o => o.onclick = () => {
       S.cnOnglet = o.dataset.cnOnglet;
       document.querySelectorAll("[data-cn-onglet]").forEach(x => { const on = x === o; x.classList.toggle("qf-cn-onglet-actif", on); x.setAttribute("aria-selected", on); });
@@ -4531,7 +4816,11 @@
       const z = $(b.dataset.ajouter === "ecran" ? "#qf-cn-ecrans" : "#qf-cn-donnees");
       const modele = z.querySelector(".qf-cn-ligne").cloneNode(true);
       modele.querySelectorAll("input").forEach(i => { if (i.type === "checkbox") i.checked = false; else { i.value = ""; i.disabled = false; } });
+      modele.classList.remove("qf-compact"); delete modele.dataset.filtre;
       z.appendChild(modele); brancherLignes();
+      const cle = b.dataset.ajouter === "ecran" ? "ecrans" : "donnees";
+      PAGE[cle] = 1e9; paginer(cle);
+      const champ = modele.querySelector("input.qf-champ"); if (champ) champ.focus();
     });
     f.onsubmit = async e => {
       e.preventDefault(); err("");
@@ -6564,5 +6853,27 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) redessiner(); });
   }
   connecterTempsReel();
+
+  /* Page du parcours : lier ou retirer une exigence Jira (epic, US). Une epic liée fait hériter le parcours à ses US. */
+  const majExigences = async (pid, cles) => {
+    try { await api("/api/discovery/cadrage", {method: "POST", body: {id: pid, exigences: cles}}); afficher(); }
+    catch (err) { alert(err.message); }
+  };
+  document.addEventListener("submit", e => {
+    const f = e.target.closest("#qf-pu-exigence");
+    if (!f) return;
+    e.preventDefault();
+    // plusieurs clés d'un coup : séparées par une virgule, un point-virgule, un espace ou un retour à la ligne
+    const cles = JSON.parse(f.dataset.exigences || "[]");
+    const nouvelles = [...new Set(f.cle.value.toUpperCase().split(/[\s,;]+/).filter(Boolean))].filter(k => !cles.includes(k));
+    if (nouvelles.length) majExigences(f.dataset.pid, [...cles, ...nouvelles]);
+  });
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-retirer-exigence]");
+    if (!b) return;
+    const f = $("#qf-pu-exigence");
+    if (!f || !confirm(`Retirer ${b.dataset.retirerExigence} de ce parcours ?`)) return;
+    majExigences(f.dataset.pid, JSON.parse(f.dataset.exigences || "[]").filter(k => k !== b.dataset.retirerExigence));
+  });
 
 })();

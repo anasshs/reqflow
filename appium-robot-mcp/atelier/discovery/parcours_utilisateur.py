@@ -111,10 +111,24 @@ def _app() -> str:
 
 # --------------------------------------------------------------------------- contrôle des champs
 def _exigences_locales() -> dict:
+    """Exigences Jira connues localement : la copie Xray / Jira, plus les US lues pour la conception des tests
+    (Concevoir › User Stories) et leurs epics — une epic se relie donc à un parcours sans synchronisation Xray."""
     from atelier.intelligence import patrimoine_xray
 
     pat = patrimoine_xray.charger() or {"exigences": []}
-    return {x["cle"]: x for x in pat.get("exigences", [])}
+    out = {x["cle"]: x for x in pat.get("exigences", [])}
+    try:
+        from atelier.intelligence import testabilite_us
+
+        for u in testabilite_us._us().values():
+            out.setdefault(u["cle"], {"cle": u["cle"], "type": "user_story", "resume": u.get("resume", ""), "statut": u.get("statut_jira", ""),
+                                      "description": u.get("description", "")})
+            ep = u.get("epic") or {}
+            if ep.get("cle"):
+                out.setdefault(ep["cle"], {"cle": ep["cle"], "type": "epic", "resume": ep.get("resume", ""), "statut": ""})
+    except Exception:  # noqa: BLE001 — US illisibles : la copie Xray suffit
+        pass
+    return out
 
 
 def _texte(champ: str, valeur) -> str:
@@ -340,14 +354,32 @@ def _donnees(p: dict) -> dict | None:
             "bloquees": [{"cle": x["cle"], "raison": x.get("raison", "")} for x in prep["bloquees"]]}
 
 
+def _us_filles() -> dict:
+    """{clé d'epic: [US connues de l'atelier, lues avec « Récupérer depuis Jira »]} : ce sont elles qui héritent du
+    parcours quand l'epic y est liée. Une US de l'epic jamais lue n'y figure pas."""
+    out: dict = {}
+    try:
+        from atelier.intelligence import testabilite_us
+
+        for u in testabilite_us._us().values():
+            ep = (u.get("epic") or {}).get("cle")
+            if ep:
+                out.setdefault(ep, []).append({"cle": u["cle"], "resume": u.get("resume", "")})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _exigences(p: dict) -> list[dict]:
     connues = _exigences_locales()
+    filles = _us_filles()
     out = []
     for k in p.get("exigences", []):
         x = connues.get(k)
         out.append({"cle": k, "type": x.get("type", ""), "resume": x.get("resume", ""), "statut": x.get("statut", ""),
                     "description": str(x.get("description") or "")[:1500], "criteres": list(x.get("criteres") or [])[:20],
-                    "absente": False} if x else {"cle": k, "type": "", "resume": "", "criteres": [], "absente": True})
+                    "absente": False, **({"us_filles": sorted(filles.get(k, []), key=lambda f: f["cle"])} if x.get("type") == "epic" else {})}
+                   if x else {"cle": k, "type": "", "resume": "", "criteres": [], "absente": True})
     return out
 
 

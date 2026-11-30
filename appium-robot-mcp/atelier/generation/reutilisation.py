@@ -144,7 +144,7 @@ def inventaire() -> dict:
     return _cache["inv"]
 
 
-_GENERIQUE = re.compile(r"«\s*l['’]\s*(élément|element|écran|ecran|champ|bouton|lien|texte)\s*»|\bl['’](élément|écran)\b", re.I)
+_GENERIQUE = re.compile(r"«\s*l['’]\s*(élément|element|écran|ecran|champ|bouton|lien|texte)\s*»|\b(touche|clique sur|appuie sur|tape sur)\s+l['’](élément|element|écran|ecran)\s*$", re.I)
 
 
 def generique(nom: str) -> bool:

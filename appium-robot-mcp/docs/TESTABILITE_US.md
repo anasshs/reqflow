@@ -53,3 +53,23 @@ si cette API est inaccessible, repli sur le JQL `sprint in openSprints()` (sans 
 - Lien de couverture : type `JIRA_LIEN_COUVERTURE` (défaut « Test »), sens « <test> tests <US> » ; les projets des
   squads doivent être déclarés comme projets d'exigences dans les réglages Xray pour que la couverture y soit comptée.
 - Droits du compte API : lire et commenter dans les projets des squads.
+
+## Sujet de l'US : module rattaché et connaissance jointe (2026-11-30)
+
+Quand l'agent conçoit les tests d'une US, il reçoit aussi la connaissance du module qu'elle touche (`intelligence/us_connaissance.py`) :
+écrans du module, règles, vérifications et ce qui reste à vérifier. Provenance déclarée : à confirmer, jamais recopiée telle quelle.
+
+Le module se trouve sans saisie, dans cet ordre :
+
+| Ordre | Source | Comment |
+|---|---|---|
+| 1 | Confirmé | La QA confirme ou corrige d'un clic dans la fiche de l'US (bloc « Sujet ») |
+| 2 | Appris par l'epic | Une autre US du même epic a son module confirmé : une confirmation vaut pour tout l'epic |
+| 3 | Deviné | Composant ou étiquette Jira égal à un module, sinon mots communs entre l'US (et son epic) et le module (nom, écrans, règles) |
+
+Jira : l'epic est lu dans `parent` (Jira Cloud) ; sur Jira Server, nommer le champ « Epic Link » par `JIRA_CHAMP_EPIC`.
+Le **parcours** de l'US se trouve de la même façon (confirmé, appris par l'epic, deviné : parcours qui traverse le module
+de l'US, puis mots communs avec son nom et son objectif). L'agent reçoit alors aussi le parcours : cadrage, règles et
+leur statut, observations des sessions, modèle MBT (états, transitions), scénarios déjà écrits (à ne pas dupliquer) et
+noms des données du profil. Fiche de l'US, bloc « Sujet » : module et parcours, chacun confirmé ou corrigé d'un clic.
+Sans module ni parcours trouvé, l'US part seule vers l'agent, comme avant. Limite : le rattachement deviné dépend de la connaissance décrite.

@@ -294,11 +294,11 @@ def detecter(jira=None, limite: int = 500, sprint: str = "", portee: str = "") -
     if not getattr(jira, "enabled", True):
         raise RuntimeError("Jira non configuré (Paramètres › Connexions).")
     champ_crit = os.environ.get("JIRA_CHAMP_CRITERES", "").strip()
-    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated"] + ([champ_crit] if champ_crit else [])
+    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated", "parent", "components", "labels"] + ([champ_crit] if champ_crit else []) + _champ_epic()
     d = _us()
     bilan = {"espaces": 0, "us": 0, "nouvelles": 0, "deja_couvertes": 0, "sprints": [], "retirees": 0, "messages": [],
              "portee": PORTEES.get(portee, "selon la politique de chaque espace")}
-    for e in [x for x in espaces() if x.get("actif")]:
+    for e in [x for x in espaces() if x.get("actif") and not x.get("fictif")]:
         bilan["espaces"] += 1
         for jql, sp in _cibles(e, jira, sprint, portee, bilan["messages"]):
             if sp:
@@ -321,6 +321,25 @@ def detecter(jira=None, limite: int = 500, sprint: str = "", portee: str = "") -
     return {**bilan, "file": file(sprint=sprint)}
 
 
+def _champ_epic() -> list[str]:
+    """Jira Server / ancien Jira Cloud : l'epic est un champ personnalisé (« Epic Link »), à nommer par JIRA_CHAMP_EPIC."""
+    c = os.environ.get("JIRA_CHAMP_EPIC", "").strip()
+    return [c] if c else []
+
+
+def _epic(f: dict) -> dict:
+    """Epic de l'US : son parent Jira (Jira Cloud), sinon le champ « Epic Link » ; {} si aucun."""
+    par = f.get("parent") or {}
+    if par.get("key"):
+        pf = par.get("fields") or {}
+        return {"cle": par["key"], "resume": pf.get("summary") or "", "type": (pf.get("issuetype") or {}).get("name", "")}
+    c = os.environ.get("JIRA_CHAMP_EPIC", "").strip()
+    v = f.get(c) if c else None
+    if isinstance(v, str) and v:
+        return {"cle": v, "resume": "", "type": "Epic"}
+    return {}
+
+
 def _integrer(d: dict, i: dict, e: dict, sp: dict | None, champ_crit: str, adf_vers_texte, bilan: dict):
     """Fusionne une US lue dans Jira dans l'état local (création, mise à jour, couverture existante, sprint)."""
     f = i.get("fields") or {}
@@ -330,7 +349,9 @@ def _integrer(d: dict, i: dict, e: dict, sp: dict | None, champ_crit: str, adf_v
     base = {"cle": i["key"], "espace": e["projet_jira"], "resume": f.get("summary") or "",
             "description": adf_vers_texte(f.get("description")), "criteres_jira": adf_vers_texte(crit) if crit else "",
             "statut_jira": (f.get("status") or {}).get("name", ""), "assigne": ((f.get("assignee") or {}).get("displayName") or ""),
-            "maj_jira": f.get("updated", ""), "tests_lies": tests_lies, "liens_ignores": ignores}
+            "maj_jira": f.get("updated", ""), "tests_lies": tests_lies, "liens_ignores": ignores,
+            "epic": _epic(f), "composants": [c.get("name", "") for c in f.get("components") or [] if c.get("name")],
+            "etiquettes": [str(x) for x in f.get("labels") or []]}
     if u is None:
         u = {**base, "statut": "", "historique": [], "constats": [], "questions": {}, "cas": []}
         _changer(u, "Couverte (existant)" if len(tests_lies) >= e["min_tests"] else "Détectée",
@@ -448,12 +469,13 @@ def relire(cle: str, jira=None) -> dict:
     from atelier.integrations.jira import JiraClient, adf_vers_texte
 
     d, u = _exiger(cle)
+    _refuser_fictive(u, "elle ne se relit pas dans Jira (réimporter le fichier)")
     e = next((x for x in tous_espaces() if x["projet_jira"] == u["espace"]), None)
     if not e:
         raise ValueError(f"La squad {u['espace']} de {cle} n'est plus réglée.")
     jira = jira or JiraClient()
     champ_crit = os.environ.get("JIRA_CHAMP_CRITERES", "").strip()
-    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated"] + ([champ_crit] if champ_crit else [])
+    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated", "parent", "components", "labels"] + ([champ_crit] if champ_crit else []) + _champ_epic()
     lues = jira.rechercher(f'key = "{u["cle"]}"', champs, 1)
     if not lues:
         raise KeyError(f"{cle} introuvable dans Jira.")
@@ -477,7 +499,7 @@ def suivre(cle: str, jira=None) -> dict:
         raise ValueError(f"{cle} n'appartient à aucune squad de l'application.")
     jira = jira or JiraClient()
     champ_crit = os.environ.get("JIRA_CHAMP_CRITERES", "").strip()
-    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated"] + ([champ_crit] if champ_crit else [])
+    champs = ["summary", "description", "status", "issuelinks", "issuetype", "assignee", "updated", "parent", "components", "labels"] + ([champ_crit] if champ_crit else []) + _champ_epic()
     lues = jira.rechercher(f'key = "{cle}"', champs, 1)
     if not lues:
         raise KeyError(f"{cle} introuvable dans Jira.")
@@ -593,8 +615,10 @@ def detail(cle: str) -> dict:
             "gherkin_publie": gherkin_du_cas(c), "format_publication": format_publication(c)[0]} for c in u.get("cas") or []]
     from atelier.intelligence import fournisseur_ia, granularite_tests
 
+    from atelier.intelligence import us_connaissance
+
     return {**u, "cas": cas, "politique": e, "journal": journal(cle, 50), "granularite": granularite_tests.indicateur(u),
-            "ia": fournisseur_ia.etat(), "ia_etat": etat_ia(u)}
+            "ia": fournisseur_ia.etat(), "ia_etat": etat_ia(u), "sujet": us_connaissance.contexte(u, _us())}
 
 
 # =========================================================================== deux formats d'un cas : BDD et étapes manuelles
@@ -893,9 +917,18 @@ def analyser_ia(cle: str, forcer: bool = False) -> dict:
     if not ia.configure():
         return {"disponible": False, "raison": f"IA « {ia.fournisseur()} » non disponible : analyse par règles uniquement."}
     u["ia_analyse"] = {**marque, "etat": "faite"}
+    from atelier.intelligence import us_connaissance
+
+    sujet = us_connaissance.contexte(u, _us())
+    connu = ("\n\nConnaissance du module « " + sujet["rattachement"]["module"] + " » (" + sujet["rattachement"]["source"]
+             + " ; déclarée : à confirmer, ne pas recopier telle quelle) :\n"
+             + json.dumps(sujet["connaissance"], ensure_ascii=False)[:6000]) if sujet.get("connaissance") else ""
+    connu += ("\n\nConnaissance du parcours « " + sujet["parcours"]["nom"] + " » (" + sujet["parcours"]["source"]
+              + " ; ne pas dupliquer ses scénarios existants) :\n"
+              + json.dumps(sujet["connaissance_parcours"], ensure_ascii=False)[:8000]) if sujet.get("connaissance_parcours") else ""
     envoye = _masque(f"US {u['cle']} : {u['resume']}\n\nDescription :\n{u.get('description', '')}\n\nCritères :\n{u.get('criteres_jira', '')}"
                      + ("\n\nRéponses de l'équipe :\n" + "\n".join(r["texte"] for r in (u.get("questions") or {}).get("reponses", []))
-                        if (u.get("questions") or {}).get("reponses") else ""))
+                        if (u.get("questions") or {}).get("reponses") else "") + connu)
     brut = ia.completer(SYSTEME_ANALYSE, envoye, 2500)
     try:
         prop = ia.extraire_json(brut)
@@ -945,6 +978,7 @@ def envoyer_questions(cle: str, jira=None) -> dict:
     from atelier.integrations.jira import JiraClient
 
     d, u = _exiger(cle)
+    _refuser_fictive(u, "aucune question n'est envoyée à Jira")
     texte = ((u.get("questions") or {}).get("brouillon") or "").strip()
     if not texte:
         raise ValueError("Aucune question à envoyer (analyser l'US ou rédiger les questions).")
@@ -1092,6 +1126,7 @@ def publier_cas(cle: str, xray=None, jira=None, ids: list[str] | None = None) ->
     from atelier.integrations.xray import XrayClient
 
     d, u = _exiger(cle)
+    _refuser_fictive(u, "rien n'est publié dans Xray")
     e = next((x for x in tous_espaces() if x["projet_jira"] == u["espace"]), None)
     if not e:
         raise ValueError(f"Espace {u['espace']} retiré de la politique.")
@@ -1180,10 +1215,105 @@ def non_testable(cle: str, justification: str) -> dict:
 
 
 def a_traiter(limite: int = 20) -> list[dict]:
-    """Pour l'agent Cursor (MCP) : US à analyser, avec leur texte masqué."""
+    """Pour l'agent (MCP) : US à analyser, avec leur texte masqué, leur epic, le module rattaché (confirmé, appris par
+    l'epic ou deviné) et la connaissance de ce module (écrans, règles, vérifications, ce qui reste à vérifier)."""
+    from atelier.intelligence import us_connaissance
+
     out = []
-    for u in _us().values():
+    toutes = _us()
+    for u in toutes.values():
         if u["statut"] in ("Détectée", "Analysée", "Réponses reçues"):
             out.append({"cle": u["cle"], "statut": u["statut"], "resume": u["resume"],
-                        "texte": _masque(_texte(u)), "reponses": [_masque(r["texte"]) for r in (u.get("questions") or {}).get("reponses", [])]})
+                        "texte": _masque(_texte(u)), "reponses": [_masque(r["texte"]) for r in (u.get("questions") or {}).get("reponses", [])],
+                        "epic": u.get("epic") or {}, **us_connaissance.contexte(u, toutes)})
     return out[:limite]
+
+
+def confirmer_parcours(cle: str, pid: str) -> dict:
+    """La QA confirme ou corrige le parcours de l'US (vide : aucun) ; vaut aussi pour les autres US du même epic."""
+    from atelier.intelligence import us_connaissance
+
+    d, u = _exiger(cle)
+    if pid:
+        from atelier.discovery import parcours_utilisateur as pu
+
+        pu._lire(pid)  # parcours inconnu : erreur explicite
+    m = us_connaissance.confirmer_parcours(u, pid, _auteur())
+    _sauver_us(d)
+    _journaliser("parcours_confirme", cle=cle, parcours=m["id"])
+    return detail(cle)
+
+
+def lier_epic_parcours(cle: str, pid: str) -> dict:
+    """Relie l'epic de l'US au parcours (exigence du parcours) : toutes les US de l'epic héritent du parcours."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    _, u = _exiger(cle)
+    ep = (u.get("epic") or {}).get("cle")
+    if not ep:
+        raise ValueError(f"{cle} n'a pas d'epic lue dans Jira : relire l'US depuis Jira, ou lier le parcours à l'US seule.")
+    p = pu._lire(pid)
+    if ep not in (p.get("exigences") or []):
+        pu.enregistrer(pid, {"exigences": list(p.get("exigences") or []) + [ep]})
+    _journaliser("epic_liee_parcours", cle=cle, epic=ep, parcours=pid)
+    return detail(cle)
+
+
+def confirmer_module(cle: str, module: str) -> dict:
+    """La QA confirme ou corrige le module de l'US (vide : aucun module) ; vaut aussi pour les autres US du même epic."""
+    from atelier.intelligence import us_connaissance
+
+    d, u = _exiger(cle)
+    m = us_connaissance.confirmer(u, module, _auteur())
+    _sauver_us(d)
+    _journaliser("module_confirme", cle=cle, module=m["nom"])
+    return detail(cle)
+
+
+def _refuser_fictive(u: dict, quoi: str):
+    if u.get("fictive"):
+        raise ValueError(f"{u['cle']} est une US importée d'un fichier (hors Jira) : {quoi}.")
+
+
+def importer_us(contenu: str) -> dict:
+    """US depuis un fichier JSON, pour un projet sans Jira (démonstration, validation, cahier hors ligne) :
+    {"squad": {"cle", "nom"}, "us": [{"cle", "resume", "description", "criteres", "epic": {"cle", "resume"},
+    "composants": [], "etiquettes": []}]}. Les US sont marquées « fictive » : rien ne part vers Jira ni Xray pour elles.
+    Réimporter met à jour les US du fichier (les cas et décisions déjà pris sont gardés)."""
+    try:
+        src = json.loads(contenu)
+    except ValueError as e:
+        raise ValueError(f"Fichier illisible (JSON attendu) : {e}") from None
+    sq = src.get("squad") or {}
+    cle_sq = str(sq.get("cle") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}", cle_sq):
+        raise ValueError("« squad.cle » attendue (ex. DEMO) : c'est le préfixe des clés des US du fichier.")
+    lues = [x for x in src.get("us") or [] if isinstance(x, dict)]
+    if not lues:
+        raise ValueError("Aucune US dans le fichier (liste « us »).")
+    for x in lues:
+        if not re.fullmatch(rf"{cle_sq}-\d+", str(x.get("cle") or "").strip().upper()) or not str(x.get("resume") or "").strip():
+            raise ValueError(f"Chaque US a une clé {cle_sq}-<numéro> et un résumé : « {x.get('cle')} » refusée.")
+    e = next((x for x in tous_espaces() if x["projet_jira"] == cle_sq), None)
+    if e and not e.get("fictif"):
+        raise ValueError(f"La squad {cle_sq} est une squad Jira réelle : choisir une autre clé pour des US importées d'un fichier.")
+    if not e:
+        e = {"projet_jira": cle_sq, "nom": str(sq.get("nom") or cle_sq).strip(), "actif": True, "fictif": True, "types_issue": ["Story"],
+             "statuts": [], "jql_complement": "", "projet_xray": "", "type_test": "Manual", "min_tests": 1, "portee": "statuts",
+             "application": _app_active()}
+        _ecrire("espaces.yaml", yaml.safe_dump({"espaces": tous_espaces() + [e]}, allow_unicode=True, sort_keys=False))
+    d = _us()
+    bilan = {"nouvelles": 0, "deja_couvertes": 0, "us": 0}
+    for x in lues:
+        cle = str(x["cle"]).strip().upper()
+        ep = x.get("epic") or {}
+        champs = {"summary": str(x["resume"]).strip(), "description": str(x.get("description") or ""), "criteres": str(x.get("criteres") or ""),
+                  "status": {"name": str(x.get("statut") or "Importée")}, "issuetype": {"name": "Story"}, "updated": str(x.get("maj") or ""),
+                  "components": [{"name": c} for c in x.get("composants") or []], "labels": list(x.get("etiquettes") or []),
+                  **({"parent": {"key": str(ep["cle"]).strip().upper(), "fields": {"summary": str(ep.get("resume") or ""), "issuetype": {"name": "Epic"}}}}
+                     if ep.get("cle") else {})}
+        _integrer(d, {"key": cle, "fields": champs}, e, None, "criteres", lambda t: t or "", bilan)
+        d[cle]["fictive"] = True
+    _sauver_us(d)
+    _journaliser("us_importees", squad=cle_sq, nombre=len(lues))
+    return {"squad": cle_sq, "importees": len(lues), "nouvelles": bilan["nouvelles"], "file": file()}

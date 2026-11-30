@@ -257,6 +257,7 @@ def test_keyword_generique_jamais_propose(depot):
     socle = depot / "resources" / "socle" / "commun.resource"
     socle.write_text(socle.read_text("utf-8") + "\nJe Touche L'élément\n    Click    ${LOC}\n", "utf-8")
     assert generique("je touche « l'élément »") and not generique("je touche « Register »")
+    assert generique("je touche l'écran") and not generique("l'écran fiche produit est affiché")   # un écran nommé n'est pas générique
     r = Rapprocheur()
     x = r.etape("je touche « soumettre l'inscription (bouton Register) »")
     assert x.get("keyword") != "Je Touche L'élément" and x["statut"] != "existant"

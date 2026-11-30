@@ -607,7 +607,14 @@ def automation_flow(cible: str = "") -> dict:
 
 @outil
 def testabilite_us_a_traiter(limite: int = 20) -> list:
-    """Testabilité des US : User Stories à analyser (texte masqué, réponses de l'équipe). Lire chaque US, repérer les
+    """Testabilité des US : User Stories à analyser (texte masqué, réponses de l'équipe, epic). Chaque US vient avec
+    « rattachement » (module de l'application : confirmé, appris par l'epic ou deviné) et, si un module est trouvé,
+    « connaissance » : écrans, règles, vérifications et ce qui reste à vérifier dans ce module. S'en servir pour
+    concevoir des cas réalistes (bons écrans, règles du module, cas d'erreur connus) ; c'est une connaissance déclarée :
+    ne jamais la recopier comme une vérité, et si le module deviné semble faux, le dire dans un constat. De même
+    « parcours » (parcours utilisateur rattaché) et « connaissance_parcours » : cadrage, règles et statut, observations
+    des sessions, modèle MBT (états, transitions), scénarios existants (ne pas les dupliquer : proposer ce qui manque),
+    données du profil (noms seulement). Repérer les
     ambiguïtés, formuler des questions et proposer des cas de test, puis les déposer avec testabilite_deposer_proposition.
     Aucune proposition n'est appliquée sans validation humaine dans l'atelier."""
     from atelier.intelligence import testabilite_us
