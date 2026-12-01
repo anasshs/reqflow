@@ -470,6 +470,7 @@ def analyser_avec_bdd(mid: str, strategie: str = "transitions", limites: dict | 
     except Exception:  # noqa: BLE001 — dépôt illisible : l'automatisation n'est pas affirmée
         tags = set()
     a["perimes"] = scenarios_perimes(m)
+    a["ecartes"] = [{"chemin": k, **{c: v.get(c, "") for c in ("motif", "par", "date")}} for k, v in (m.get("chemins_ecartes") or {}).items()]
     for c in a.get("chemins") or []:
         if c.get("genere"):  # où en est le scénario BDD créé depuis ce cas : brouillon, validé, automatisé
             sb = bdd.charger(c["genere"]) or {}

@@ -576,6 +576,11 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
     base = bdd._slug(cle or f"parcours_{titre}")
     cle, n = base, 2
     while bdd.charger(cle):
+        ancien = bdd.charger(cle) or {}
+        if not existant and (ancien.get("statut") or "brouillon") == "brouillon" and ancien.get("parcours") == parcours and str(ancien.get("source") or "").startswith("discovery"):
+            # même parcours déroulé de nouveau : le brouillon de la session précédente est remplacé, pas doublé (« _2 »)
+            avertissements.append(f"Le brouillon {cle} de la session précédente est remplacé par ce déroulé.")
+            break
         cle, n = f"{base}_{n}", n + 1
     m["cle"] = cle
     m = bdd.sauver(m, auteur="discovery")

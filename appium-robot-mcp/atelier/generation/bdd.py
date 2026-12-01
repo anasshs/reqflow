@@ -650,7 +650,11 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
                     proches[nom_kw] = x["proches"]
             if x.get("confirme"):
                 confirmes.add(nom_kw)
-            if x.get("lie") or x.get("correspondance") == "même étape (forme)":
+            # keyword existant reconnu sous un nom un peu différent (« que je renseigne… » pour « je renseigne… ») : Robot
+            # exige le nom exact, c'est donc le nom du dépôt qui est appelé (sauf keyword à arguments intégrés)
+            _nr = lambda t: re.sub(r"[\s_]+", "", str(t or "")).casefold()
+            autre_nom = x["statut"] == "existant" and x.get("keyword") and "${" not in x["keyword"] and _nr(x["keyword"]) != _nr(e["texte"])
+            if x.get("lie") or x.get("correspondance") == "même étape (forme)" or autre_nom:
                 # réutilisé sans réécrire (décision, ou même étape sous une autre forme : « je clique sur le lien X » =
                 # « je touche « X » ») : le libellé du scénario reste visible, c'est le keyword du dépôt qui est appelé
                 corps.append(f"    # Xray : {e['texte']}")

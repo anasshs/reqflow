@@ -885,6 +885,14 @@ def verifier(locator: str, mode: str = "texte", element: dict | None = None, att
     s, el, ecran = _session_et_element(locator, element)
     libelle = (nom or el.get("libelle") or el.get("key") or "élément").strip()
     constate = str(el.get("libelle") or "").strip()
+    if mode == "texte" and not constate:
+        # élément absent de la liste des composants de l'écran (un paragraphe de texte) : son texte est lu sur l'écran
+        try:
+            from atelier.discovery import session
+
+            constate = " ".join(str(session.check_locator(locator).get("texte") or "").split())
+        except Exception:  # noqa: BLE001 — illisible : le texte attendu donné fait foi, la conformité reste « non »
+            constate = ""
     entree = {"date": _maintenant(), "ecran": ecran, "locator": locator, "element": libelle, "mode": mode, "present": bool(el.get("locators"))}
     if mode == "texte":
         attendu = constate if attendu in (None, "") else str(attendu)
@@ -892,7 +900,7 @@ def verifier(locator: str, mode: str = "texte", element: dict | None = None, att
             raise ValueError("Aucun texte affiché par cet élément : vérifier plutôt qu'il est affiché, ou donner le texte attendu.")
         d = donnees.enregistrer_saisie((cle or donnees.cle_de_libelle(libelle, "ATTENDU")).upper(), attendu, nom=f"{libelle} (attendu)",
                                        parcours=s["config"].get("parcours", ""), role="assertion")
-        entree.update(variable=d["cle"], conforme=attendu == constate)
+        entree.update(variable=d["cle"], conforme=" ".join(attendu.split()) == " ".join(constate.split()))
     _consigner(s, "assertions", entree)
     # même date que la consigne : relie l'événement à sa version corrigée (ou retirée) lors de la génération du BDD
     _evenement(s["id"], {"date": entree["date"], "type": "assertion", "ecran": ecran, "locator": locator, "mode": mode,

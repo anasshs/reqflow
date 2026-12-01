@@ -2971,6 +2971,19 @@ def ecarter_chemin(mid: str, chemin: str, motif: str = "", auteur: str = "automa
     return {"ecarte": chemin, "modele": mid}
 
 
+def retablir_chemin(mid: str, chemin: str = "", auteur: str = "automaticien") -> dict:
+    """La QA revient sur un cas écarté (ou sur tous, sans identifiant) : il est de nouveau proposé. Tracé, versionné."""
+    m = cm.exiger(mid)
+    ecartes = m.get("chemins_ecartes") or {}
+    cibles = [chemin] if chemin else list(ecartes)
+    retablis = [c for c in cibles if ecartes.pop(c, None) is not None]
+    if retablis:
+        m["chemins_ecartes"] = ecartes
+        cm.sauver(m, f"cas rétabli(s) : {', '.join(retablis)}")
+        vider_cache()
+    return {"retablis": retablis, "modele": mid}
+
+
 def modele_du_parcours(noeud: str) -> dict | None:
     """Le modèle d'un parcours, lu directement (sans lister tous les modèles de l'application, coûteux)."""
     if not noeud:

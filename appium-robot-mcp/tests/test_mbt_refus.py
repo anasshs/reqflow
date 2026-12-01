@@ -69,3 +69,12 @@ def test_scenario_relie_aux_seules_us_qu_il_couvre():
     r = liens_us.us_couvertes("Champ obligatoire manquant : inscription refusée", ["je vide le champ <champ>"], us)
     assert [x["cle"] for x in r] == ["U-2"]
     assert liens_us.us_couvertes("Déconnexion depuis le compte", ["je touche « Log Out »"], us) == []
+
+
+def test_agent_arrete_par_quota_n_est_pas_une_demande_terminee():
+    """Un agent qui rend la main faute de quota n'a pas fini : la demande doit pouvoir être reprise."""
+    from atelier.integrations import boite_cursor
+
+    assert boite_cursor.arret_par_quota("Ta limite d'utilisation est atteinte : j'arrête la demande DC-1 à l'écran de départ.")
+    assert boite_cursor.arret_par_quota("Usage limit reached, stopping.")
+    assert not boite_cursor.arret_par_quota("Parcours déroulé : 3 écrans, message vérifié.")

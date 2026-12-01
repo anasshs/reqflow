@@ -1057,3 +1057,16 @@ body.qf-plein .qf-gt-fiche { max-height: 94vh; }
 /* Écran de l'agent : scénario corrigé proposé */
 .qf-bdd-propose { border-left: 3px solid var(--accent, #6c8cff); margin-bottom: 12px; }
 .qf-bdd-propose pre { max-height: 320px; overflow: auto; }
+
+/* Lisibilité (2026-12-01) : statut périmé, aide repliée dans une pastille « ? », une action principale par carte */
+.qf-perime { color: var(--texte-3); border-color: var(--texte-3); text-decoration: line-through; }
+.qf-aide { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%;
+  border: 1px solid var(--bord); color: var(--texte-3); font-size: 11px; cursor: help; flex: none; vertical-align: middle; }
+.qf-aide:hover, .qf-aide:focus { color: var(--texte); border-color: var(--accent, #6c8cff); outline: none; }
+.qf-perimes .qf-ligne { align-items: center; gap: 8px; }
+.qf-perimes .qf-tache-tete { gap: 8px; margin-bottom: 6px; }
+.qf-perimes .qf-tache-tete .qf-bouton { margin-left: auto; }
+.qf-sujet-ligne { margin: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#qf-us-sujet .qf-boutons { margin-top: 2px; }
+#qf-us-sujet .qf-boutons .qf-champ { max-width: 220px; }
+.qf-ecartes { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; }

@@ -1447,6 +1447,15 @@
 
   /* Sujet de l'US : le module de l'application qu'elle touche (confirmé, appris par l'epic ou deviné) et ce que l'agent
      reçoit sur ce module. Un clic pour confirmer, une liste pour corriger. */
+  // Statut d'un scénario ou d'un test : UN libellé et UNE couleur par statut, quel que soit l'écran.
+  const STATUTS = {"validé": ["Validé", "qf-ok"], "valide": ["Validé", "qf-ok"], "approuvé": ["Validé", "qf-ok"], "automatisé": ["Automatisé", "qf-ok"],
+    "brouillon": ["À valider", "qf-attente"], "à valider": ["À valider", "qf-attente"], "a valider": ["À valider", "qf-attente"], "à relire": ["À valider", "qf-attente"],
+    "périmé": ["Périmé", "qf-perime"], "écarté": ["Écarté", "qf-perime"], "rejeté": ["Écarté", "qf-perime"],
+    "échec": ["En échec", "qf-ko"], "échoué": ["En échec", "qf-ko"], "en cours": ["En cours", "qf-cours"]};
+  function pastille(statut) {
+    const [lib, cl] = STATUTS[String(statut || "brouillon").trim().toLowerCase()] || [String(statut || ""), ""];
+    return `<span class="qf-statut ${cl}">${esc(lib)}</span>`;
+  }
   const SOURCE_MODULE = {"confirmé": ["Confirmé", "qf-ok"], "lié": ["Lié au parcours", "qf-ok"], epic: ["Appris par l'epic", "qf-ok"], "deviné": ["Deviné", "qf-attente"], aucun: ["Aucun", ""]};
   function blocSujetUs(u) {
     const s = u.sujet || {}, r = s.rattachement || {module: "", source: "aucun", raison: "", candidats: []}, k = s.connaissance || {};
@@ -1454,9 +1463,9 @@
     const choix = [...new Set([r.module, ...(r.candidats || []).map(c => c.module)].filter(Boolean))];
     const epic = u.epic && u.epic.cle ? `Epic <span class="qf-mono">${esc(u.epic.cle)}</span>${u.epic.resume ? " · " + esc(u.epic.resume) : ""}` : "Aucun epic lu dans Jira";
     return `<section class="qf-carte" id="qf-us-sujet" aria-label="Sujet de l'US"><div class="qf-tache-tete"><h3 style="margin:0">Sujet</h3><small class="qf-vide">${epic}</small></div>
-      <p style="margin:6px 0">Module : <b>${esc(r.module || "—")}</b> <span class="qf-statut ${cl}">${esc(lib)}</span> <small class="qf-vide">${esc(r.raison || "")}</small></p>
-      ${r.module ? `<p class="qf-vide" style="margin:0 0 6px">L'agent reçoit avec l'US : ${(k.ecrans || []).length} écran(s), ${(k.regles || []).length} règle(s), ${(k.verifications || []).length} vérification(s), dont ${(k.a_verifier || []).length} à vérifier.</p>`
-        : '<p class="qf-vide" style="margin:0 0 6px">Sans module, l\u2019agent ne reçoit que l\u2019US.</p>'}
+      <p class="qf-sujet-ligne">Module : <b>${esc(r.module || "—")}</b> <span class="qf-statut ${cl}" title="${esc(r.raison || "")}">${esc(lib)}</span>
+        ${r.module ? `<small class="qf-vide">${(k.ecrans || []).length} écran(s) · ${(k.regles || []).length} règle(s) · ${(k.verifications || []).length} vérification(s)</small>` : ""}
+        <span class="qf-aide" tabindex="0" title="${r.module ? `L'agent reçoit avec l'US la connaissance de ce module, dont ${(k.a_verifier || []).length} vérification(s) à vérifier. ${esc(r.raison || "")}` : "Sans module, l'agent ne reçoit que l'US."}">?</span></p>
       <div class="qf-boutons">${r.module && r.source !== "confirmé" ? `<button type="button" class="qf-bouton qf-petit" data-us-module="${esc(r.module)}">Confirmer « ${esc(r.module)} »</button>` : ""}
         <select class="qf-champ" id="qf-us-module-choix" aria-label="Choisir le module"><option value="">Changer de module…</option>${choix.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}<option value="__autre">Autre…</option><option value="__aucun">Aucun module</option></select></div>
       ${blocParcoursUs(s)}${blocScenariosUs(u)}</section>`;
@@ -1465,20 +1474,19 @@
   function blocScenariosUs(u) {
     const l = u.scenarios_parcours || [];
     if (!l.length) return "";
-    return `<p style="margin:12px 0 4px">Scénarios du parcours qui couvrent cette US : <b>${l.length}</b></p>
-      <ul class="qf-liste-simple" style="margin:0 0 4px">${l.map(x => `<li><a class="qf-lien" href="#design/${encodeURIComponent(x.cle)}">${esc(x.titre || x.cle)}</a> <span class="qf-statut ${x.statut === "validé" ? "qf-ok" : "qf-attente"}">${esc(x.statut || "brouillon")}</span></li>`).join("")}</ul>
-      <p class="qf-vide" style="margin:0">Avant d'écrire un cas pour cette US, vérifie qu'un de ces scénarios ne le fait pas déjà.</p>`;
+    return `<p style="margin:12px 0 4px">Scénarios du parcours qui couvrent cette US : <b>${l.length}</b>
+        <span class="qf-aide" tabindex="0" title="Avant d'écrire un cas pour cette US, vérifie qu'un de ces scénarios ne le fait pas déjà.">?</span></p>
+      <ul class="qf-liste-simple" style="margin:0 0 4px">${l.map(x => `<li><a class="qf-lien" href="#design/${encodeURIComponent(x.cle)}">${esc(x.titre || x.cle)}</a> ${pastille(x.statut)}</li>`).join("")}</ul>`;
   }
   function blocParcoursUs(s) {
     const r = s.parcours || {parcours: "", nom: "", source: "aucun", raison: "", candidats: []}, k = s.connaissance_parcours || {};
     const [lib, cl] = SOURCE_MODULE[r.source] || [r.source, ""];
     const mm = k.modele_mbt || {};
     const tous = (S.parcoursUs || []).filter(p => p.id !== r.parcours);
-    return `<p style="margin:12px 0 6px">Parcours : <b>${r.parcours ? `<a class="qf-lien" href="#parcours/${encodeURIComponent(r.parcours)}">${esc(r.nom || r.parcours)}</a>` : "—"}</b>
-        <span class="qf-statut ${cl}">${esc(lib)}</span> <small class="qf-vide">${esc(r.raison || "")}</small></p>
-      ${r.parcours ? `<p class="qf-vide" style="margin:0 0 6px">L'agent reçoit aussi le parcours : cadrage, ${(k.regles || []).length} règle(s), ${(k.observations || []).length} observation(s),
-          modèle MBT (${(mm.etats || []).length} état(s), ${(mm.transitions || []).length} transition(s)), ${(k.scenarios_existants || []).length} scénario(s) déjà écrit(s) à ne pas dupliquer.</p>`
-        : '<p class="qf-vide" style="margin:0 0 6px">Sans parcours, l\u2019agent ne connaît ni le cadrage, ni le modèle MBT, ni les scénarios existants.</p>'}
+    return `<p class="qf-sujet-ligne" style="margin-top:12px">Parcours : <b>${r.parcours ? `<a class="qf-lien" href="#parcours/${encodeURIComponent(r.parcours)}">${esc(r.nom || r.parcours)}</a>` : "—"}</b>
+        <span class="qf-statut ${cl}" title="${esc(r.raison || "")}">${esc(lib)}</span>
+        ${r.parcours ? `<small class="qf-vide">${(k.regles || []).length} règle(s) · ${(k.observations || []).length} observation(s) · MBT ${(mm.etats || []).length} état(s) · ${(k.scenarios_existants || []).length} scénario(s)</small>` : ""}
+        <span class="qf-aide" tabindex="0" title="${r.parcours ? `L'agent reçoit aussi le parcours : cadrage, règles, observations, modèle MBT et scénarios déjà écrits (à ne pas dupliquer). ${esc(r.raison || "")}` : "Sans parcours, l'agent ne connaît ni le cadrage, ni le modèle MBT, ni les scénarios existants."}">?</span></p>
       <div class="qf-boutons">${r.parcours && !["confirmé", "lié"].includes(r.source) ? `<button type="button" class="qf-bouton qf-petit" data-us-parcours="${esc(r.parcours)}">Confirmer « ${esc(r.nom || r.parcours)} »</button>` : ""}
         ${r.parcours && r.source !== "lié" && S.usDetail && S.usDetail.epic && S.usDetail.epic.cle ? `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-us-lier-epic="${esc(r.parcours)}" title="Toutes les US de cette epic prendront ce parcours">Lier l'epic ${esc(S.usDetail.epic.cle)} à ce parcours</button>` : ""}
         <select class="qf-champ" id="qf-us-parcours-choix" aria-label="Choisir le parcours"><option value="">Changer de parcours…</option>${tous.map(p => `<option value="${esc(p.id)}">${esc(p.nom)}</option>`).join("")}<option value="__aucun">Aucun parcours</option></select></div>`;
@@ -2452,10 +2460,12 @@
         <button type="button" role="tab" data-vue-mbt="cas" aria-selected="${S.vueMbt === "cas"}">Cas proposés (${chemins.length})</button></div>
       <div data-vue="graphe" ${S.vueMbt === "cas" ? "hidden" : ""}>${ca ? carteMbt(ca) : vide("Graphe indisponible.")}</div>
       <div data-vue="cas" ${S.vueMbt === "cas" ? "" : "hidden"}>
-      ${((an && an.perimes) || []).length ? `<div class="qf-carte qf-perimes" role="status"><b>${an.perimes.length} scénario(s) partent de l'ancien point de départ</b>
-        <p class="qf-vide" style="margin:4px 0">Ils ont été créés avant le choix de l'état initial du modèle : ils ne commencent pas à l'ouverture de l'application. À écarter, ou à régénérer depuis les cas proposés ci-dessous.</p>
+      ${((an && an.perimes) || []).length ? `<div class="qf-carte qf-perimes" role="status"><div class="qf-tache-tete"><b>${an.perimes.length} scénario(s) périmé(s)</b>
+          <span class="qf-aide" tabindex="0" title="Créés avant le choix de l'état initial du modèle : ils ne commencent pas à l'ouverture de l'application. Écarte-les (corbeille), puis garde les cas proposés ci-dessous.">?</span>
+          <button type="button" class="qf-bouton qf-petit" id="qf-perimes-tous">Écarter tous</button></div>
         ${an.perimes.map(x => `<div class="qf-ligne"><span><a class="qf-lien" href="#design/${encodeURIComponent(x.cle)}">${esc(x.titre || x.cle)}</a>
-          <small class="qf-vide">part de « ${esc(x.depart)} » · ${esc(x.statut)}</small></span></div>`).join("")}</div>` : ""}
+          <small class="qf-vide">part de « ${esc(x.depart)} »</small> ${pastille(x.statut)}</span>
+          <button type="button" class="qf-bouton qf-petit qf-secondaire" data-perime="${esc(x.cle)}">Écarter</button></div>`).join("")}</div>` : ""}
       <div class="qf-carte qf-propositions"><div class="qf-tache-tete"><h3 style="margin:0">Propositions de scénarios (${chemins.length}) ${brouillons ? `<span class="qf-statut">${brouillons} brouillon(s)</span>` : ""}
             ${valides ? `<span class="qf-statut qf-ok">${valides} validé(s)</span>` : ""} ${automatises ? `<span class="qf-statut qf-ok">${automatises} automatisé(s)</span>` : ""}</h3>
           <div class="qf-ligne-form" style="margin:0">
@@ -2463,6 +2473,9 @@
             <label class="qf-vide">Filtrer <select class="qf-champ" id="qf-cas-filtre"><option value="tous">Tous</option><option value="nouveau">Nouveaux</option><option value="valider">À valider</option><option value="couvert">Déjà couverts</option></select></label>
             <input class="qf-champ" id="qf-cas-q" placeholder="Rechercher un scénario" aria-label="Rechercher un scénario"></div></div>
         <div id="qf-cas-liste"></div>
+        ${((an && an.ecartes) || []).length ? `<p class="qf-vide qf-ecartes">${an.ecartes.length} cas écarté(s), plus proposé(s)
+          <span class="qf-aide" tabindex="0" title="${esc(an.ecartes.map(x => `${x.chemin}${x.motif ? " : " + x.motif : ""}`).join(" · "))}">?</span>
+          <button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cas-retablir" data-mid="${esc(m.id)}">Les proposer de nouveau</button></p>` : ""}
         <p class="qf-erreur" id="qf-erreur" role="alert" hidden></p></div>
       <div class="qf-grille2" style="margin-top:14px">
         <div class="qf-carte"><h3>Couverture comportementale</h3>
@@ -2558,6 +2571,23 @@
   }
 
   function brancherCas() {
+    const ecarterPerimes = async cles => {  // scénarios périmés : à la corbeille (récupérables), jamais supprimés de Xray
+      if (!confirm(`Écarter ${cles.length} scénario(s) périmé(s) ? Ils partent à la corbeille.`)) return;
+      for (const c of cles) {
+        try { await api(`/api/qaflow/scenario/${encodeURIComponent(c)}/supprimer`, {method: "POST", body: {}}); }
+        catch (e) { alert(`${c} : ${e.message}`); }
+      }
+      afficher();
+    };
+    document.querySelectorAll("[data-perime]").forEach(b => b.onclick = () => ecarterPerimes([b.dataset.perime]));
+    const rb = $("#qf-cas-retablir");
+    if (rb) rb.onclick = async () => {
+      rb.disabled = true;
+      try { await api("/api/mbt/chemin/retablir", {method: "POST", body: {id: rb.dataset.mid, chemin: ""}}); afficher(); }
+      catch (e) { rb.disabled = false; alert(e.message); }
+    };
+    const pt = $("#qf-perimes-tous");
+    if (pt) pt.onclick = () => ecarterPerimes([...document.querySelectorAll("[data-perime]")].map(b => b.dataset.perime));
     document.querySelectorAll("[data-vue-mbt]").forEach(b => b.onclick = () => {  // Graphe du parcours / Cas proposés
       S.vueMbt = b.dataset.vueMbt;
       document.querySelectorAll("[data-vue-mbt]").forEach(x => x.setAttribute("aria-selected", String(x === b)));
@@ -6173,7 +6203,14 @@
         <p class="qf-vide" style="margin:4px 0"><a class="qf-lien" href="#design/${encodeURIComponent(b.cle)}">${esc(b.titre || b.cle)}</a> · ${b.etapes} étape(s).
           ${b.applique ? "Le scénario porte ces étapes : tu peux reprendre la demande." : "L'agent ne modifie jamais un scénario validé : relis sa version, applique-la, puis reprends la demande."}</p>
         <details ${b.applique ? "" : "open"}><summary>Voir le scénario proposé</summary><pre class="qf-gherkin">${esc(b.gherkin)}</pre></details></section>`).join("");
-    return `${confirmations}${proposes}<div class="qf-grille-agent">
+    const kj = r.keywords_juges || [];
+    const juges = kj.length ? `<section class="qf-carte qf-bdd-propose" aria-label="Keywords jugés par l'agent">
+        <div class="qf-tache-tete"><h3 style="margin:0">Keywords jugés par l'agent <span class="qf-statut qf-attente">${kj.length} à trancher</span></h3>
+          <button type="button" class="qf-bouton qf-petit" id="qf-agent-keywords">Accepter ses jugements</button></div>
+        <details><summary>Voir les ${kj.length} jugement(s)</summary>
+          ${kj.map(x => `<div class="qf-ligne"><span>« ${esc(x.texte)} » <small class="qf-vide">${esc(x.cle)}</small></span>
+            <span>${x.verdict === "réutiliser" ? `→ reprend <b>${esc(x.keyword)}</b>` : "→ nouveau keyword"}</span></div>`).join("")}</details></section>` : "";
+    return `${confirmations}${proposes}${juges}<div class="qf-grille-agent">
       <div>
         <div class="qf-carte"><div class="qf-tache-tete"><b>${esc(r.agent)} · ${esc(ETAT_DEMANDE[d.etat] || d.etat)}</b>${statut(ouvertes.length || confirmations ? "a_decider" : d.etat)}</div>
           <p class="qf-vide">${esc(d.id)} · déposée ${esc(date(d.cree))}${d.pris ? ` · prise ${esc(date(d.pris))}` : ""}${d.fini ? ` · finie ${esc(date(d.fini))}` : ""} · ${d.mode === "cli" ? "ligne de commande" : "boîte de demandes"}</p>
@@ -6296,6 +6333,12 @@
         }
       });
     });
+    const bk = $("#qf-agent-keywords");
+    if (bk) bk.onclick = async () => {
+      bk.disabled = true;
+      try { await api(`/api/automatisation/keywords-juges/${encodeURIComponent(did)}`, {method: "POST", body: {}}); majAgent(did); }
+      catch (e) { bk.disabled = false; alert(e.message); }
+    };
     document.querySelectorAll("[data-appliquer-bdd]").forEach(b => b.onclick = async () => {
       if (!confirm("Remplacer les étapes du scénario par la version proposée par l'agent ?")) return;
       b.disabled = true;

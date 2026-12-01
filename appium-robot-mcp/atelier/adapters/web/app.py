@@ -1814,6 +1814,10 @@ async def qaflow_travail_agent(did: str):
     from atelier.generation import perimetre as _perimetre
 
     r["bdd_proposes"] = await asyncio.to_thread(_call, _perimetre.bdd_proposes, did)  # scénarios corrigés proposés par l'agent
+    from atelier.generation import reutilisation as _reut
+
+    # keywords jugés par l'agent, à trancher par l'automaticien (en lot depuis cet écran)
+    r["keywords_juges"] = await asyncio.to_thread(_call, _reut.jugements_en_attente, [str(t.get("cle") if isinstance(t, dict) else t) for t in r.get("tests") or []])
     # action de l'agent qui attend une confirmation (Discovery assistée) : à trancher ici aussi, pas seulement sur l'écran de la session
     r["confirmations"] = []
     if r["demande"]["etat"] == "en_cours":
@@ -2520,6 +2524,13 @@ async def mbt_ecarter_chemin(req: Request):
     """La QA écarte un cas proposé par le MBT : il n'est plus reproposé."""
     b = await req.json()
     return await asyncio.to_thread(_call, lambda: _mbt().ecarter_chemin(b.get("id", ""), b.get("chemin", ""), b.get("motif", "")))
+
+
+@app.post("/api/mbt/chemin/retablir")
+async def mbt_retablir_chemin(req: Request):
+    """La QA revient sur un cas écarté (tous si « chemin » est vide) : il est de nouveau proposé."""
+    b = await req.json()
+    return await asyncio.to_thread(_call, lambda: _mbt().retablir_chemin(b.get("id", ""), b.get("chemin", "")))
 
 
 @app.get("/api/qaflow/parcours/{pid}/mbt/retour")
@@ -5362,6 +5373,17 @@ async def connaissance_lever(req: Request):
 
     b = await req.json()
     return await asyncio.to_thread(_call, cv.lever, str(b.get("regle") or ""))
+
+
+@app.post("/api/automatisation/keywords-juges/{did}")
+async def automatisation_accepter_keywords(did: str):
+    """L'automaticien accepte en lot les jugements de keywords de l'agent pour les tests de cette demande."""
+    from atelier.generation import reutilisation
+    from atelier.intelligence import qaflow
+
+    r = await asyncio.to_thread(_call, qaflow.travail_agent, did)
+    cles = [str(t.get("cle") if isinstance(t, dict) else t) for t in r.get("tests") or []]
+    return await asyncio.to_thread(_call, reutilisation.accepter_jugements, cles)
 
 
 @app.post("/api/automatisation/bdd-propose/{did}")

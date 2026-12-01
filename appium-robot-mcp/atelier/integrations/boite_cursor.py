@@ -499,7 +499,12 @@ def _executer_cli(did: str, texte: str, lanceur=None):
             # la sortie de la ligne de commande est gardée à côté
             _modifier(did, sortie_cli=sortie)
             return
-        if r.returncode == 0:
+        if r.returncode == 0 and arret_par_quota(sortie):
+            # l'agent a rendu la main sans finir (quota du fournisseur atteint) : ce n'est pas une demande terminée —
+            # elle se reprend quand le quota est revenu, et son travail partiel reste visible
+            _modifier(did, statut="échouée", fini=_maintenant(), resultat=sortie,
+                      erreur="L'agent s'est arrêté avant la fin : sa limite d'utilisation est atteinte. Reprends la demande quand le quota est revenu.")
+        elif r.returncode == 0:
             _modifier(did, statut="terminée", fini=_maintenant(), resultat=sortie)
         else:
             _modifier(did, statut="échouée", fini=_maintenant(), resultat=sortie,
@@ -509,6 +514,14 @@ def _executer_cli(did: str, texte: str, lanceur=None):
     except Exception as e:  # noqa: BLE001 — l'échec est rapporté sur la demande, jamais perdu dans un fil d'exécution
         if _statut(did) != "annulée":
             _modifier(did, statut="échouée", fini=_maintenant(), erreur=str(e)[:600])
+
+
+_QUOTA = re.compile(r"(?i)limite d.utilisation (est )?atteinte|usage limit (was |is )?reached|rate limit (exceeded|reached)|quota (atteint|exceeded|épuisé)")
+
+
+def arret_par_quota(sortie: str) -> bool:
+    """La sortie de l'agent dit qu'il s'arrête faute de quota (et non parce que le travail est fait)."""
+    return bool(_QUOTA.search(sortie or ""))
 
 
 def _statut(did: str) -> str:

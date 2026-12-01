@@ -315,6 +315,56 @@ def deposer_jugements_keywords(cle: str, jugements: list[dict], source: str = "C
     return {"cle": cle, "retenus": len(retenus), "refuses": refuses, **{k: retenus.count(k) for k in VERDICTS_KEYWORD.values()}}
 
 
+def jugements_en_attente(cles: list[str]) -> list[dict]:
+    """Jugements de keywords déposés par l'agent et pas encore tranchés par l'automaticien, pour ces scénarios :
+    [{cle, etape, texte, verdict, keyword, justification}] (une ligne par texte d'étape)."""
+    from atelier.generation import bdd
+
+    out = []
+    for cle in cles or []:
+        m = bdd.charger(cle) or {}
+        vus = set()
+        for e in _etapes(m) if m else []:
+            j = e.get("jugement_keyword")
+            if j and not e.get("keyword_lie") and not e.get("keyword_nouveau") and e["texte"] not in vus:
+                vus.add(e["texte"])
+                out.append({"cle": cle, "etape": e["id"], "texte": e["texte"], "verdict": j.get("verdict", ""),
+                            "keyword": j.get("keyword", ""), "justification": j.get("justification", "")})
+    return out
+
+
+def accepter_jugements(cles: list[str]) -> dict:
+    """L'automaticien accepte EN LOT les jugements de l'agent pour ces scénarios : « réutiliser » lie l'étape au keyword
+    existant (le texte du scénario ne change pas), « créer » confirme le nouveau keyword. Décision humaine, tracée."""
+    from atelier.domain import roles
+    from atelier.generation import bdd
+
+    roles.exiger("construire")
+    bilan = {"lies": 0, "nouveaux": 0, "refuses": [], "scenarios": []}
+    for cle in cles or []:
+        m = bdd.charger(cle) or {}
+        touche = False
+        for e in _etapes(m) if m else []:
+            j = e.get("jugement_keyword")
+            if not j or e.get("keyword_lie") or e.get("keyword_nouveau"):
+                continue
+            if j.get("verdict") == VERDICTS_KEYWORD["reutiliser"]:
+                try:
+                    e["keyword_lie"] = bdd.lien_keyword(j.get("keyword", ""))
+                    bilan["lies"] += 1
+                except Exception as ex:  # noqa: BLE001 — keyword disparu du dépôt depuis le jugement : à trancher à la main
+                    bilan["refuses"].append({"cle": cle, "etape": e["id"], "raison": str(ex)[:160]})
+                    continue
+            else:
+                e["keyword_nouveau"] = True
+                bilan["nouveaux"] += 1
+            touche = True
+        if touche:
+            bdd.sauver(m, auteur="automaticien")
+            bilan["scenarios"].append(cle)
+    return bilan
+
+
 def juger_keywords_ia(cle: str) -> dict:
     """Keywords jugés par le LLM interne ou Claude (appel direct, texte masqué), mêmes contrôles que pour Cursor."""
     from atelier.intelligence import jugement_ia
