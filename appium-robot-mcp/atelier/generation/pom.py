@@ -52,6 +52,17 @@ def racine_pages(inv: dict) -> str:
     return dossier_pages_existant(inv) or RACINE_DEFAUT
 
 
+def _page_existe(nom: str) -> bool:
+    """Une page <nom>.resource existe déjà dans le dépôt de code (sous resources/)."""
+    from atelier.domain import projet
+
+    try:
+        base = projet.racine_code() / "resources"
+        return base.is_dir() and any(base.rglob(f"{nom}.resource"))
+    except Exception:  # noqa: BLE001 — dépôt illisible : le nom se déduit de la carte
+        return False
+
+
 def nom_page(ref: str) -> str:
     """Nom de fichier de la page d'un écran (son nom métier dans la carte), « commun » si inconnu."""
     from atelier.discovery import carte
@@ -66,6 +77,8 @@ def nom_page(ref: str) -> str:
         return projet.slug(ref, 50, "commun")  # écran absent de la carte : la référence donnée est son nom
     # nom métier validé, sinon module, sinon le nom proposé pendant la Discovery ; jamais le titre de l'écran (il peut
     # contenir le nom du client connecté). Sans aucun nom : ecran_<id>, le même partout (page ET locators)
+    if not (e.get("nom") or e.get("module")) and _page_existe(f"ecran_{e.get('id') or ref}"):
+        return f"ecran_{e.get('id') or ref}"  # sa page existe déjà sous ce nom : jamais une deuxième page pour le même écran
     prop = next((p.get("nom") for p in e.get("propositions_nom") or [] if p.get("nom")), "")
     return projet.slug(e.get("nom") or e.get("module") or prop or f"ecran_{e.get('id') or ref}", 50, "commun")
 

@@ -84,3 +84,16 @@ def test_action_apres_un_resultat_ouvre_un_quand():
               _e("Alors", "l'écran « Compte » s'affiche"), _e("Et", "« Connexion automatique » est affiché")]
     mots = [e["mot"] for e in mbt_bdd.conditions_realisees(etapes)]
     assert mots == ["Étant donné", "Quand", "Alors", "Quand", "Et", "Quand", "Alors", "Et"]
+
+
+def test_nom_page_garde_la_page_deja_ecrite(monkeypatch):
+    """Écran sans nom métier dont la page existe déjà sous ecran_<id> : elle est gardée (pas de deuxième page au nom
+    proposé pendant la Discovery)."""
+    from atelier.discovery import carte
+
+    e2 = {"id": "e_2", "nom": "", "module": "", "propositions_nom": [{"nom": "confirmation_inscription"}]}
+    monkeypatch.setattr(carte, "ecran", lambda ref: e2)
+    monkeypatch.setattr(pom, "_page_existe", lambda nom: nom == "ecran_e_2")
+    assert pom.nom_page("e_2") == "ecran_e_2"
+    monkeypatch.setattr(pom, "_page_existe", lambda nom: False)
+    assert pom.nom_page("e_2") == "confirmation_inscription"
