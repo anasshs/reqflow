@@ -23,7 +23,8 @@ Conventions du projet :
   · socle commun (Initialiser Le Test, Localiser) : resources/common.resource, ou le socle déjà présent.
   studio_generer_depuis_bdd range déjà ainsi (« pages ») : écrire les keywords à implémenter dans la page indiquée.
   Test déjà généré (suite qui n'a que lui) : le régénérer avec remplacer=True (ancienne version sauvegardée) ;
-  ne jamais réécrire à la main une suite qui porte d'autres tests.
+  test déjà dans une suite partagée dont le scénario a changé (régénéré, ou modifié en maintenance) : remplacer=True
+  met à jour ses seuls cas, les autres tests restent intacts ; ne jamais réécrire à la main une suite qui porte d'autres tests.
 - Style Robot Framework professionnel (contrôlé à la revue, contrôle « style ») :
   · jamais de Sleep : attentes explicites (Browser : Wait For Elements State, assertions intégrées Get Text ==… ;
     Appium : Wait Until Element Is Visible / Wait Until Page Contains Element) ;

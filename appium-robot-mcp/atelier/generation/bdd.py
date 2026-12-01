@@ -731,7 +731,10 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
         try:
             a = suites_parcours.ajouter(projet.lire_fichier(cible), out["contenu"])
             out.update(ajout=True, ajoute=out["contenu"], contenu=a["contenu"], tests_ajoutes=a["tests"])
-        except (FileExistsError, ValueError, RuntimeError) as e:
+        except FileExistsError as e:  # déjà dans la suite : mise à jour d'après le scénario sur demande explicite
+            out["ajout_refuse"] = (f"{e} Pour le mettre à jour d'après son scénario BDD (les autres tests de la suite ne "
+                                   "sont pas touchés) : remplacer=True.")
+        except (ValueError, RuntimeError) as e:
             out["ajout_refuse"] = str(e)
     return out
 
@@ -742,9 +745,11 @@ def ecrire_generation(m: dict, g: dict, remplacer: bool = False, origine: str = 
 
     Une suite existante n'est jamais écrasée implicitement. Elle n'est remplacée que si l'appelant le demande
     (remplacer=True) ET qu'elle ne contient que ce test (régénération, ex. passage en Page Object Model) ; l'ancienne
-    version est alors sauvegardée dans studio/remplaces/. Si elle contient d'autres tests, elle n'est jamais remplacée."""
+    version est alors sauvegardée dans studio/remplaces/. Si elle contient d'autres tests, elle n'est jamais remplacée
+    en entier : avec remplacer=True, seuls les cas du test (ceux qui portent son tag) y sont mis à jour d'après son
+    scénario, les autres tests sont conservés ligne pour ligne ; refusé pour un scénario validé (maintenance)."""
     from atelier.execution import depot_robot
-    from atelier.generation import pom, studio
+    from atelier.generation import pom, studio, suites_parcours
 
     refuser_doublons(m)  # étape proche d'un keyword existant : à trancher avant d'écrire
     from atelier.generation import projet_robot  # installation et CI du projet (requirements.txt, .gitlab-ci.yml)
@@ -760,6 +765,30 @@ def ecrire_generation(m: dict, g: dict, remplacer: bool = False, origine: str = 
                          "associé : le script échouerait au run (« Variable '${JDD}' not found »). Associer un jeu de données au "
                          "test BDD (Tests BDD › le test › Jeu de données), puis régénérer.")
     cible = g["chemin"]
+    g["sauvegarde"] = ""
+    if g.get("ajout_refuse") and remplacer and projet.safe_path(cible).exists():
+        # le test est déjà dans la suite du parcours et son scénario a changé : seuls ses cas sont remplacés, les autres
+        # tests de la suite restent tels quels. Un test validé ne se régénère pas : il passe par la maintenance.
+        mt = m.get("maintenance") or {}
+        en_maintenance = mt.get("cause") == "test" and mt.get("etat") != "resolu"  # maintenance ouverte : elle met le code à jour
+        if m.get("statut") in ("validé", "valide") and not en_maintenance:
+            raise PermissionError(f"Le scénario {m['cle']} est validé : son test ne se régénère pas. Passer par une demande de "
+                                  "maintenance du test.")
+        # préparé de nouveau à l'écriture : les pages (Page Object Model) tiennent compte de ce qui existe maintenant
+        g = {**generer_robot(m, None, cible, g.get("type_app", "")), "structure": g.get("structure"),
+             **({"technologie": g["technologie"]} if g.get("technologie") else {})}
+        try:
+            r = suites_parcours.remplacer(projet.lire_fichier(cible), g.get("ajoute") or g["contenu"], g.get("tag") or m["cle"])
+        except ValueError:
+            r = None  # aucun cas ne porte son tag : régénération entière ci-dessous (contrôlée comme avant)
+        if r:
+            dossier = studio._dossier() / "remplaces"
+            dossier.mkdir(parents=True, exist_ok=True)
+            copie = dossier / f"{datetime.now():%Y%m%d-%H%M%S}__{cible.replace('/', '__')}"
+            copie.write_text(projet.lire_fichier(cible), "utf-8")
+            g = {**g, "contenu": r["contenu"], "ajout": True, "tests_remplaces": r["remplaces"], "tests_ajoutes": r["tests"],
+                 "sauvegarde": copie.relative_to(projet.PROJECT_DIR).as_posix()}
+            g.pop("ajout_refuse", None)
     if g.get("ajout_refuse") and remplacer:
         # suite du parcours qui porte déjà ce test : la régénérer en entier à son chemin ; le contrôle ci-dessous ne la
         # remplace que si elle ne contient que ce test (sinon refus, comme avant)
@@ -768,7 +797,6 @@ def ecrire_generation(m: dict, g: dict, remplacer: bool = False, origine: str = 
     elif g.get("ajout_refuse"):
         raise FileExistsError(g["ajout_refuse"])
     existe = projet.safe_path(cible).exists()
-    g["sauvegarde"] = ""
     if existe and not g.get("ajout"):
         inv = depot_robot.lire_depot()
         cles = {m["cle"], g.get("cle_xray") or ""} - {""}

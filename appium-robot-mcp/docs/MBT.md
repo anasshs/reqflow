@@ -209,3 +209,9 @@ Compléments issus de l'avis :
   le keyword générique ; données générées à ne jamais figer ; autres scénarios du même parcours à lire avant d'écrire un keyword.
 - **Écran de l'agent** : frise d'avancement (scénario et jeu → génération → contrôle → run réel → terminé), déduite des
   outils appelés ; l'étape qui attend une réponse est en orange.
+
+- **Scénario modifié d'un test déjà automatisé** : quand le test est déjà dans la suite partagée du parcours,
+  `studio_generer_depuis_bdd(remplacer=True)` met à jour ses seuls cas (ceux qui portent son tag : clé Xray ou identifiant
+  du scénario BDD) d'après le scénario actuel. Les autres tests de la suite sont conservés ligne pour ligne (contrôlé), les
+  imports et keywords à implémenter manquants sont ajoutés, l'ancienne version est sauvegardée dans `studio/remplaces/`.
+  Refusé pour un scénario validé : son test passe par la maintenance (`suites_parcours.remplacer`, `bdd.ecrire_generation`).

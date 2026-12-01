@@ -321,3 +321,58 @@ def test_suite_du_parcours_retrouvee_par_le_tag_bdd_sans_xray(monkeypatch):
                      "x.robot::B": {"fichier": "tests/autre/x.robot", "cles_xray": [], "tags": ["autre"]}}}
     p = {"id": "PU-panier", "nom": "Panier", "exigences": []}                                     # résumé sans « noeud »
     assert sp.suite_du_parcours(p, inv, sauf_cle="mbt_panier_2") == "tests/panier/p.robot"
+
+
+def test_remplacer_ne_change_que_les_cas_du_scenario():
+    """Scénario modifié, test déjà dans la suite partagée : seuls ses cas (son tag) sont remplacés, le reste est gardé."""
+    from atelier.generation import suites_parcours as sp
+
+    suite = SUITE.replace("*** Keywords ***", "Virement au plafond\n    [Tags]    DEMO-13\n    Given Ancienne Etape\n\n"
+                                               "Virement différé\n    [Tags]    DEMO-14\n    Given Se Connecter\n\n*** Keywords ***")
+    r = sp.remplacer(suite, GENERE, "DEMO-13")
+    c = r["contenu"]
+    assert r["remplaces"] == ["Virement au plafond"] and r["tests"] == ["Virement au plafond"] and r["keywords"] == ["Saisir Le Plafond"]
+    assert "Ancienne Etape" not in c and "When Saisir Le Plafond" in c and c.count("[Tags]    DEMO-13") == 1
+    assert c.index("Virement simple") < c.index("Virement au plafond") < c.index("Virement différé")   # à sa place
+    assert "Resource    ../../resources/socle/virement.resource" in c and c.count("*** Test Cases ***") == 1
+    with pytest.raises(ValueError, match="rien à remplacer"):
+        sp.remplacer(SUITE, GENERE, "DEMO-13")                                                         # absent : rien à remplacer
+    with pytest.raises(FileExistsError, match="autre scénario"):
+        sp.remplacer(suite, GENERE.replace("Virement au plafond\n", "Virement différé\n"), "DEMO-13")  # nom d'un autre test
+
+
+def test_un_test_deja_dans_la_suite_du_parcours_se_met_a_jour(banque):
+    """Le scénario d'un test déjà ajouté à la suite du parcours change : remplacer=True met à jour ses seuls cas, les
+    autres tests de la suite restent identiques ; l'ancienne version est sauvegardée ; un scénario validé est refusé."""
+    from atelier.adapters import facade
+    from atelier.domain import projet as pj
+    from atelier.generation import bdd
+
+    for cle, titre in (("DEMO-11", "Virement simple"), ("DEMO-13", "Virement au plafond")):
+        bdd.creer(cle, titre, depuis_xray={"gherkin": GHERKIN, "resume": titre})
+        facade.studio_generer_depuis_bdd(cle, ecrire=True)
+    g = facade.studio_generer_depuis_bdd("DEMO-13")
+    chemin = g["chemin"]
+    avant = pj.lire_fichier(chemin)
+    cas = avant[avant.index("*** Test Cases ***"):]
+    bloc_11 = cas[cas.index("\nVirement simple\n"):cas.index("\nVirement au plafond\n")]
+    assert "[Tags]    DEMO-11" in bloc_11
+
+    m = bdd.charger("DEMO-13")
+    m["scenarios"][0]["etapes"].append({**m["scenarios"][0]["etapes"][-1], "texte": "Contrôler Le Plafond"})
+    bdd.sauver(m)
+    assert "remplacer=True" in facade.studio_generer_depuis_bdd("DEMO-13")["ajout_refuse"]
+    with pytest.raises(FileExistsError):
+        facade.studio_generer_depuis_bdd("DEMO-13", ecrire=True)                                        # sans demande : rien
+    g = facade.studio_generer_depuis_bdd("DEMO-13", ecrire=True, remplacer=True)
+    apres = pj.lire_fichier(chemin)
+    assert g["tests_remplaces"] == ["Virement au plafond"] and g["sauvegarde"].startswith("studio/remplaces/")
+    assert bloc_11 in apres and "Contrôler Le Plafond" in apres and apres.count("Virement au plafond\n") == 1
+
+    apercu = facade.studio_generer_depuis_bdd("DEMO-13")
+    with pytest.raises(PermissionError, match="maintenance"):
+        bdd.ecrire_generation({**bdd.charger("DEMO-13"), "statut": "validé"}, apercu, remplacer=True)
+    assert pj.lire_fichier(chemin) == apres
+    # maintenance ouverte sur le test validé : la mise à jour du code n'est pas bloquée
+    en_maintenance = {**bdd.charger("DEMO-13"), "statut": "validé", "maintenance": {"cause": "test", "etat": "en_cours"}}
+    assert bdd.ecrire_generation(en_maintenance, apercu, remplacer=True)["tests_remplaces"] == ["Virement au plafond"]

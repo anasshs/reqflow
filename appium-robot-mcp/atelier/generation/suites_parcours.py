@@ -13,6 +13,9 @@ parcours déduit des US, suite propre.
 Ajouter n'est jamais réécrire : le contenu existant de la suite est conservé ligne pour ligne (contrôlé), seuls
 s'ajoutent les imports manquants, le ou les cas de test en fin de section et les keywords à implémenter. Un test déjà
 présent (même nom ou même clé Xray) est refusé. La suite complétée repasse en revue technique.
+
+Mettre à jour un test déjà présent, quand son scénario a changé (`remplacer`, demandé explicitement) : seuls les cas qui
+portent le tag du scénario sont remplacés ; les autres tests de la suite sont conservés ligne pour ligne (contrôlé).
 """
 from __future__ import annotations
 
@@ -198,6 +201,87 @@ def _fin(lignes: list[str]) -> list[str]:
     while lignes and not lignes[-1].strip():
         lignes = lignes[:-1]
     return lignes
+
+
+def _tags(bloc: list[str]) -> set[str]:
+    return {t for ligne in bloc for t in re.split(r"\s{2,}|\t", ligne.strip())[1:] if ligne.strip().startswith("[Tags]")}
+
+
+def remplacer(suite: str, genere: str, tag: str) -> dict:
+    """Met à jour dans une suite partagée les cas de test d'UN scénario (ceux qui portent son tag : clé Xray ou identifiant
+    du scénario BDD) d'après la suite générée, sans toucher au reste : les autres tests, réglages et keywords sont
+    conservés ligne pour ligne (contrôlé) ; les imports et keywords à implémenter manquants sont ajoutés comme par
+    `ajouter`. Les nouveaux cas prennent la place du premier ancien. Rend {"contenu", "tests", "remplaces", "imports",
+    "keywords"}. ValueError : aucun test de la suite ne porte ce tag (rien à remplacer)."""
+    cible_ = _sections(suite)
+    tests_c = next((l for n, l in cible_ if n == "tests"), None)
+    if tests_c is None:
+        raise ValueError("La suite existante n'a pas de section « *** Test Cases *** » : remplacement impossible.")
+    blocs = _blocs(tests_c[1:])
+    anciens = [n for n, b in blocs if tag in _tags(b)]
+    if not anciens:
+        raise ValueError(f"Aucun test de la suite ne porte le tag {tag} : rien à remplacer.")
+    nouveaux = _blocs((next((l for n, l in _sections(genere) if n == "tests"), None) or [])[1:])
+    if not nouveaux:
+        raise ValueError("Aucun cas de test dans la suite générée.")
+    from atelier.execution.depot_robot import normaliser
+
+    gardes = {normaliser(n) for n, b in blocs if tag not in _tags(b)}
+    collision = [n for n, _ in nouveaux if normaliser(n) in gardes]
+    if collision:
+        raise FileExistsError(f"Le test « {collision[0]} » existe dans la suite sous un autre scénario : rien n'est remplacé.")
+    # section des tests reconstruite : lignes d'avant le premier cas, puis les cas, ceux du scénario remplacés en bloc
+    debut = []
+    for ligne in tests_c[1:]:
+        if ligne.strip() and not ligne[0].isspace() and not ligne.startswith("#"):
+            break
+        debut.append(ligne)
+    corps, places = [tests_c[0], *debut], False
+    for n, b in blocs:
+        if tag in _tags(b):
+            if not places:
+                for k, (_, nb) in enumerate(nouveaux):
+                    corps += _fin(list(nb)) + [""]
+                places = True
+            continue
+        corps += list(b)
+    sections = [(n, corps if n == "tests" else l) for n, l in cible_]
+    base = "\n".join(x for _, l in sections for x in l)
+    a = ajouter_complements(base, genere)
+    # garde-fou : hors des cas remplacés, chaque ligne non vide de la suite d'origine est conservée, dans l'ordre
+    retires = {x.rstrip() for n, b in blocs if tag in _tags(b) for x in b}
+    it = iter(x.rstrip() for x in a["contenu"].splitlines())
+    perdues = [x for x in (y.rstrip() for y in suite.splitlines() if y.strip() and y.rstrip() not in retires) if not any(x == z for z in it)]
+    if perdues:
+        raise RuntimeError(f"Remplacement abandonné : {len(perdues)} ligne(s) de la suite d'origine ne seraient pas conservées.")
+    return {**a, "tests": [n for n, _ in nouveaux], "remplaces": anciens}
+
+
+def ajouter_complements(suite: str, genere: str) -> dict:
+    """Imports et keywords à implémenter de la suite générée qui manquent à la suite : ajoutés, rien d'autre ne change."""
+    from atelier.execution.depot_robot import normaliser
+
+    cible_, source = _sections(suite), _sections(genere)
+    sec = lambda sections, nom: next((l for n, l in sections if n == nom), None)  # noqa: E731
+    reglages_c = sec(cible_, "settings")
+    deja = {re.sub(r"\s+", " ", x.strip()) for x in (reglages_c or [])}
+    imports = [x for x in (sec(source, "settings") or [])[1:] if re.match(r"(?i)\s*(resource|library|variables)\s{2,}", x) and re.sub(r"\s+", " ", x.strip()) not in deja]
+    kw_c = sec(cible_, "keywords")
+    connus = {normaliser(n) for n, _ in _blocs((kw_c or [])[1:])}
+    keywords = [(n, b) for n, b in _blocs((sec(source, "keywords") or [])[1:]) if normaliser(n) not in connus]
+    sortie: list[str] = []
+    for nom, lignes in cible_:
+        lignes = list(lignes)
+        if nom == "settings" and imports:
+            lignes = _fin(lignes) + imports + [""]
+        elif nom == "keywords" and keywords:
+            lignes = _fin(lignes) + [x for _, bloc in keywords for x in ["", *_fin(list(bloc))]] + [""]
+        sortie += lignes
+    if imports and reglages_c is None:
+        sortie = ["*** Settings ***", *imports, "", *sortie]
+    if keywords and kw_c is None:
+        sortie = _fin(sortie) + ["", "*** Keywords ***"] + [x for n, (_, bloc) in enumerate(keywords) for x in ([""] if n else []) + _fin(list(bloc))]
+    return {"contenu": "\n".join(_fin(sortie)) + "\n", "imports": [x.strip() for x in imports], "keywords": [n for n, _ in keywords]}
 
 
 def ajouter(suite: str, genere: str) -> dict:

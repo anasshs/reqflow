@@ -1016,7 +1016,9 @@ def studio_generer_depuis_bdd(cle: str, ecrire: bool = False, chemin: str = "", 
     l'automaticien dans l'atelier. L'écriture est refusée tant qu'une étape proche d'un keyword existant n'est pas
     tranchée dans Test Design (reprendre le keyword, ou confirmer un nouveau keyword) : aucun doublon silencieux.
     remplacer=True : régénère un test déjà écrit (ex. passage en Page Object Model) quand sa suite ne contient que lui ;
-    l'ancienne version est sauvegardée (studio/remplaces/). Une suite qui porte d'autres tests n'est jamais remplacée.
+    l'ancienne version est sauvegardée (studio/remplaces/). Une suite qui porte d'autres tests n'est jamais remplacée en
+    entier : si le test y est déjà (suite du parcours) et que son scénario BDD a changé, remplacer=True met à jour ses
+    seuls cas (ceux qui portent son tag), les autres tests restant ligne pour ligne ; refusé si le scénario est validé.
     technologie : robot-appium, robot-web, robot-api (voir technologies_disponibles) ; vide = celle déduite de
     l'application active (comportement historique)."""
     from atelier.generation import bdd, structure_depot, studio, technologies
