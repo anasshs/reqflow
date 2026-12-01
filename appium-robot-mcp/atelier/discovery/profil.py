@@ -454,12 +454,25 @@ def modele(genre: str, actuel: bool = False, app: str | None = None) -> tuple[st
 
     texte = brut.decode("utf-8")
     lignes = texte.splitlines()
-    fin = [i for i, l in enumerate(lignes) if l.startswith("# ====")][:2]
-    guide = "\n".join(lignes[: fin[-1] + 1]) if len(fin) == 2 else ""
+    # le guide : tout l'en-tête commenté, jusqu'à la DERNIÈRE ligne « # ==== » avant le premier contenu
+    premier = next((i for i, l in enumerate(lignes) if l.strip() and not l.lstrip().startswith("#")), len(lignes))
+    fin = [i for i, l in enumerate(lignes[:premier]) if l.startswith("# ====")]
+    guide = "\n".join(lignes[: fin[-1] + 1]) if fin else ""
     p = lire(app)
+    from atelier.discovery import parcours_utilisateur as pu
+
+    parcours = []
+    for r in pu.lister():  # cadrage des parcours actifs : à compléter, l'import ne fait que créer ou compléter
+        brut = pu._lire(r["id"])
+        x = {"nom": brut.get("nom", ""), **{c: brut.get(c) for c in CHAMPS_PARCOURS if brut.get(c)}}
+        if brut.get("pilote"):
+            x["pilote"] = pu.pilote(brut)
+        if brut.get("exigences"):
+            x["exigences"] = list(brut["exigences"])
+        parcours.append(x)
     sections = {"ecrans": [{k: v for k, v in e.items() if v} for e in p["ecrans"]],
                 "donnees": [{k: v for k, v in d.items() if v not in ("", None) and not (k == "secret" and v is False)} for d in p["donnees"]],
-                "technique": p["technique"]}
+                "technique": p["technique"], "parcours": parcours}
     corps = yaml.safe_dump({k: v for k, v in sections.items() if v}, allow_unicode=True, sort_keys=False, width=120)
     nom_app = (carte.config_app(app) or {}).get("nom") or "application"
     entete = (f"\n# PROFIL ACTUEL de « {nom_app} » : complète-le puis réimporte-le.\n"
@@ -477,10 +490,58 @@ def importer(texte: str, app: str | None = None) -> dict:
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"Fichier illisible : {e}") from None
     if isinstance(d, dict) and isinstance(d.get("profil"), dict):
-        d = d["profil"]
-    if not isinstance(d, dict) or not any(k in d for k in SECTIONS):
-        raise ValueError("Aucune section reconnue : ecrans, donnees, regles, technique.")
-    return enregistrer({k: d[k] for k in SECTIONS if k in d}, app)
+        d = {**d["profil"], **({"parcours": d["parcours"]} if "parcours" in d else {})}
+    if not isinstance(d, dict) or not any(k in d for k in (*SECTIONS, "parcours")):
+        raise ValueError("Aucune section reconnue : ecrans, donnees, regles, technique, parcours.")
+    r = enregistrer({k: d[k] for k in SECTIONS if k in d}, app) if any(k in d for k in SECTIONS) else lire(app)
+    if "parcours" in d:  # les parcours ne sont pas une section du profil : créés ou complétés, jamais remplacés
+        r = {**r, "parcours_importes": importer_parcours(d["parcours"])}
+    return r
+
+
+CHAMPS_PARCOURS = ("objectif", "point_depart", "resultat_attendu", "plateforme", "pilote", "environnement", "profil_donnees")
+
+
+def importer_parcours(liste) -> dict:
+    """Cadrage des parcours venu du fichier, SANS RÉGRESSION : un parcours inconnu (par son nom) est créé ; un parcours
+    connu n'est que complété — un champ vide du fichier ne vide rien, une exigence n'est jamais retirée (ajout seulement),
+    le nom, les sessions, les écrans validés et le statut ne changent pas ; rien n'est supprimé ni archivé. Un parcours
+    identique au fichier n'est pas réécrit. Une erreur sur un parcours (exigence inconnue…) n'arrête pas les autres."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    if not isinstance(liste, list):
+        raise ValueError("« parcours » doit être une liste (un tiret « - » par parcours).")
+    connus = {p["nom"].strip().lower(): p for p in pu.lister()}  # parcours actifs (non archivés) de l'application
+    out: dict = {"crees": [], "completes": [], "inchanges": [], "erreurs": []}
+    for x in liste:
+        nom = str((x or {}).get("nom") or "").strip() if isinstance(x, dict) else ""
+        if not nom:
+            out["erreurs"].append("Un parcours sans nom est ignoré.")
+            continue
+        champs = {c: x[c] for c in CHAMPS_PARCOURS if str(x.get(c) or "").strip()}
+        exigences = [str(k).strip().upper() for k in (x.get("exigences") or []) if str(k).strip()]
+        try:
+            p = connus.get(nom.lower())
+            if not p:
+                p = pu.enregistrer("", {"nom": nom, **champs, **({"exigences": exigences} if exigences else {})})
+                connus[nom.lower()] = p
+                out["crees"].append(nom)
+                continue
+            actuel = pu._lire(p["id"])  # le parcours tel qu'enregistré (exigences = liste de clés)
+            actuel = {**actuel, "pilote": pu.pilote(actuel)}
+            a_changer = {c: v for c, v in champs.items() if str(actuel.get(c) or "") != str(v).strip()}
+            deja = [str(k).upper() for k in actuel.get("exigences") or []]
+            ajout = [k for k in exigences if k not in deja]
+            if ajout:
+                a_changer["exigences"] = [*deja, *ajout]  # ajout seulement : rien n'est retiré
+            if not a_changer:
+                out["inchanges"].append(nom)
+                continue
+            pu.enregistrer(p["id"], a_changer)
+            out["completes"].append(nom)
+        except (ValueError, KeyError, PermissionError) as e:
+            out["erreurs"].append(f"{nom} : {e}")
+    return out
 
 
 def appliquer_donnees(app: str | None = None) -> list[str]:

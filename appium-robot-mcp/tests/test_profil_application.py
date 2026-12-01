@@ -823,3 +823,53 @@ def test_modeles_a_remplir_hors_atelier(boutique):
     apres = profil.lire()
     assert apres["regles"] == avant["regles"] and apres["ecrans"] == avant["ecrans"]
     assert [d["cle"] for d in apres["donnees"]] == [d["cle"] for d in avant["donnees"]]
+
+
+def test_parcours_du_yaml_crees_ou_completes_sans_regression(boutique):
+    """Section « parcours » du YAML : un parcours inconnu est créé ; un parcours connu n'est que complété (champ vide sans
+    effet, exigence jamais retirée, nom / sessions / écrans / statut inchangés) ; rien n'est supprimé ; un import répété ne
+    réécrit rien ; un YAML sans parcours se comporte comme avant ; le profil actuel exporté reprend les parcours."""
+    import yaml
+
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.discovery import profil
+    from atelier.intelligence import patrimoine_xray
+
+    patrimoine_xray.enregistrer({"projet": "DEMO", "exigences": [{"cle": "DEMO-1", "type": "user_story", "resume": "Payer"},
+                                                                  {"cle": "DEMO-2", "type": "user_story", "resume": "Rembourser"}],
+                                 "tests": []}, "test")
+    existant = pu.enregistrer("", {"nom": "Payer son panier", "objectif": "Objectif d'origine", "resultat_attendu": "Commande confirmée",
+                                   "exigences": ["DEMO-1"]})
+    brut = pu._lire(existant["id"])
+    brut["sessions"], brut["ecrans"] = ["DS-1"], [{"id": "e_1", "lien": "validé"}]
+    pu._ecrire(brut)
+    autre = pu.enregistrer("", {"nom": "Parcours hors fichier"})
+
+    r = profil.importer(yaml.safe_dump({"parcours": [
+        {"nom": "payer son panier", "objectif": "", "point_depart": "Panier rempli", "exigences": ["DEMO-2"]},  # connu (casse)
+        {"nom": "Rembourser", "objectif": "Annuler une commande", "resultat_attendu": "Remboursement affiché"},  # nouveau
+        {"nom": "Exigence inconnue", "exigences": ["NOPE-9"]},                                                    # en erreur
+        {"objectif": "sans nom"}]}, allow_unicode=True))
+    pi = r["parcours_importes"]
+    assert pi["crees"] == ["Rembourser"] and pi["completes"] == ["payer son panier"] and len(pi["erreurs"]) == 2
+    p = pu._lire(existant["id"])
+    assert p["nom"] == "Payer son panier" and p["objectif"] == "Objectif d'origine"                # vide : rien n'est vidé
+    assert p["point_depart"] == "Panier rempli" and p["resultat_attendu"] == "Commande confirmée"
+    assert p["exigences"] == ["DEMO-1", "DEMO-2"]                                                 # ajout, jamais retrait
+    assert p["sessions"] == ["DS-1"] and p["ecrans"] == [{"id": "e_1", "lien": "validé"}]          # déroulés intacts
+    assert pu._lire(autre["id"])["nom"] == "Parcours hors fichier"                                # absent du fichier : gardé
+    assert "Exigence inconnue" not in {x["nom"] for x in pu.lister()}
+
+    r = profil.importer(yaml.safe_dump({"parcours": [{"nom": "Payer son panier", "point_depart": "Panier rempli"}]}, allow_unicode=True))
+    assert r["parcours_importes"]["inchanges"] == ["Payer son panier"]                            # identique : pas réécrit
+
+    profil.enregistrer(PROFIL)
+    avant = profil.lire()
+    r = profil.importer(yaml.safe_dump({"technique": "Autre technique"}, allow_unicode=True))      # sans parcours : comme avant
+    assert "parcours_importes" not in r and r["technique"] == "Autre technique" and r["ecrans"] == avant["ecrans"]
+
+    nom, brut_yaml, _ = profil.modele("profil", actuel=True)
+    exporte = yaml.safe_load(brut_yaml.decode("utf-8"))
+    assert {x["nom"] for x in exporte["parcours"]} >= {"Payer son panier", "Rembourser", "Parcours hors fichier"}
+    assert "OÙ METTRE CE FICHIER" in brut_yaml.decode("utf-8")                                   # le guide entier, plus coupé
+    assert profil.importer(brut_yaml.decode("utf-8"))["parcours_importes"]["crees"] == []         # réimport : rien de créé

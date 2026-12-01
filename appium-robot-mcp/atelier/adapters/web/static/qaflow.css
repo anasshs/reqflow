@@ -1112,3 +1112,13 @@ body.qf-plein .qf-gt-fiche { max-height: 94vh; }
 .qf-cn-table td { padding: 8px 6px; vertical-align: top; }
 .qf-cn-table .qf-cn-enonce { min-width: 260px; line-height: 1.45; }
 .qf-cn-table .qf-cn-propose-n { white-space: nowrap; }
+
+/* coller depuis un tableur : colonnes attendues, zone large en police fixe, aperçu en direct */
+.qf-cn-zone-coller { margin: 6px 0 8px; }
+.qf-cn-colonnes { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.qf-cn-colonnes span { font-size: 12px; padding: 3px 9px; border: 1px solid var(--bord-2); border-radius: 999px; color: var(--texte-2); white-space: nowrap; }
+.qf-cn-colonnes b { color: var(--accent-2); margin-right: 3px; }
+textarea.qf-cn-texte-coller { width: 100%; min-height: 170px; resize: vertical; box-sizing: border-box; tab-size: 18;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.55; white-space: pre; overflow-x: auto; }
+.qf-cn-apercu { margin: 4px 0 0; font-size: 12.5px; }
+.qf-cn-bilan { margin: 10px 0 0; font-size: 13px; }

@@ -3,8 +3,8 @@
 # ======================================================================================================================
 #
 #  À QUOI ÇA SERT
-#    Dire à l'atelier ce que tu sais déjà de l'application : ses écrans, les données de test à saisir, ses règles et
-#    ses particularités techniques. L'agent s'en sert pendant la Discovery (il nomme les écrans d'office, sait quoi
+#    Dire à l'atelier ce que tu sais déjà de l'application : ses écrans, les données de test à saisir, ses règles,
+#    ses particularités techniques et le cadrage des parcours à tester (section 5). L'agent s'en sert pendant la Discovery (il nomme les écrans d'office, sait quoi
 #    saisir, sait quoi vérifier), puis la Discovery confirme ou contredit ce que tu as déclaré.
 #    Tout est facultatif : remplis ce que tu sais, laisse le reste.
 #
@@ -23,6 +23,8 @@
 #        nouveau parcours à la liste, ne repars pas d'un fichier vide) ;
 #      - les règles propres à UN parcours vont plutôt dans le tableau Excel (modele_regles_parcours.xlsx), dont
 #        l'import AJOUTE les règles sans rien effacer : un tableau par parcours, c'est fait pour.
+#      - la section « parcours » (5) fait exception : elle ne remplace rien, elle crée les parcours qui manquent et
+#        complète ceux qui existent.
 #
 #  COMMENT REMPLIR (règles simples)
 #    - Garde l'indentation (2 espaces) et les tirets « - » : chaque tiret = une ligne de la liste.
@@ -110,3 +112,26 @@ technique: |
   Écran de chargement (spinner) après la connexion et à chaque ouverture de compte.
   Popup de mise à jour possible au lancement : la fermer.
   Code OTP par SMS pour les opérations : en recette, mode validation.
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# 5. PARCOURS À TESTER — le cadrage de chaque parcours (ce que l'agent doit dérouler, puis tester)
+#    L'import est SANS RISQUE pour l'existant : un parcours inconnu (par son nom) est créé ; un parcours qui existe déjà
+#    est seulement COMPLÉTÉ (un champ vide ici ne vide rien, une exigence n'est jamais retirée, son nom, ses sessions,
+#    ses écrans et son statut ne changent pas). Rien n'est supprimé. Retrouve-les dans QAFlow › Parcours.
+#    nom               nom du parcours (obligatoire) ; c'est lui qui retrouve un parcours existant
+#    objectif          ce que le parcours vérifie, en une ou deux phrases
+#    point_depart      où il commence (ex. « Écran Connexion, utilisateur non connecté »)
+#    resultat_attendu  LE PLUS IMPORTANT : ce qui prouve que le parcours a réussi ; c'est la condition d'arrêt de l'IA
+#    exigences         clés Jira (epic, US ou bug) déjà synchronisées dans l'atelier ; laisser vide sans Jira
+#    plateforme        android, ios ou web (une plateforme déclarée pour l'application)
+#    pilote            qui navigue pendant la Discovery : moi, ia_confirme (l'IA navigue, je confirme) ou ia
+# ----------------------------------------------------------------------------------------------------------------------
+parcours:
+  - nom: Consulter ses comptes
+    objectif: "Un client connecté voit la liste de ses comptes et le solde de chacun"
+    point_depart: "Écran Connexion, utilisateur non connecté"
+    resultat_attendu: "Le tableau de bord affiche au moins un compte avec son numéro masqué et son solde"
+    exigences: []
+    plateforme: android
+    pilote: ia_confirme

@@ -4592,12 +4592,43 @@
 
   /* Saisie en masse, côté interface : coller une liste d'écrans ou de règles (depuis un tableur), et reprendre les écrans
      déjà observés. Rien n'est enregistré sans « Enregistrer le profil » (écrans) ou sans l'import (règles). */
+  /* Zone « coller depuis un tableur » : les colonnes attendues en en-tête, une zone large en police fixe (les tabulations
+     d'Excel restent alignées), et l'aperçu en direct du nombre de lignes reconnues. */
+  function zoneColler(id, colonnes, exemple, quoi, libelle) {
+    return `<div class="qf-cn-zone-coller">
+      <p class="qf-vide">Copie les lignes dans Excel (sans la ligne de titres) et colle-les ici : une ligne par ${quoi}. Colonnes, dans cet ordre
+        (séparées par une tabulation, ou par « ; ») :</p>
+      <div class="qf-cn-colonnes">${colonnes.map((c, i) => `<span><b>${i + 1}</b> ${esc(c)}</span>`).join("")}</div>
+      <textarea id="${id}" class="qf-champ qf-cn-texte-coller" rows="8" spellcheck="false" placeholder="${esc(exemple)}" aria-label="${esc(libelle)}"
+        data-apercu-colonnes="${colonnes.length}" data-apercu-quoi="${esc(quoi)}"></textarea>
+      <p class="qf-vide qf-cn-apercu" data-apercu-de="${id}" role="status">Rien de collé pour l'instant.</p></div>`;
+  }
+  // Lignes collées depuis un tableur -> cellules. La ligne n'est PAS rognée avant le découpage : une première cellule vide
+  // (ligne qui commence par une tabulation) doit rester vide, sinon toutes les colonnes se décaleraient.
+  const decouperCollage = texte => String(texte || "").split(/\r?\n/).filter(l => l.trim())
+    .map(l => (l.includes("\t") ? l.split("\t") : l.split(";")).map(x => x.trim()));
+  function brancherApercus() {  // « 3 écrans reconnus · 1 ligne sans nom ignorée » pendant la saisie
+    document.querySelectorAll("[data-apercu-colonnes]").forEach(t => {
+      const sortie = document.querySelector(`[data-apercu-de="${t.id}"]`);
+      if (!sortie) return;
+      t.oninput = () => {
+        const cols = decouperCollage(t.value), lignes = cols;
+        if (!lignes.length) { sortie.textContent = "Rien de collé pour l'instant."; return; }
+        const quoi = t.dataset.apercuQuoi, max = +t.dataset.apercuColonnes;
+        const vides = cols.filter(c => !(quoi === "règle" ? c[3] : c[0])).length;  // sans nom (écran) ou sans énoncé (règle)
+        const trop = cols.filter(c => c.length > max).length;
+        sortie.textContent = `${lignes.length - vides} ${quoi}(s) ${quoi === "règle" ? "reconnue(s)" : "reconnu(s)"}`
+          + (vides ? ` · ${vides} ligne(s) sans ${quoi === "règle" ? "énoncé" : "nom"}, ignorée(s)` : "")
+          + (trop ? ` · ${trop} ligne(s) avec plus de ${max} colonnes : vérifie le séparateur` : "");
+      };
+    });
+  }
   function blocCollerEcrans(c) {
     const nv = (c && c.nouveaux) || [];
     S.observesCn = nv;
     return `<details class="qf-cn-coller"><summary>＋ Ajouter en masse : coller une liste d'écrans (depuis un tableur)</summary>
-      <p class="qf-vide">Une ligne par écran. Colonnes dans cet ordre : nom ; adresse ou activité ; repère visible ; titre attendu ; module. Séparées par une tabulation (copie depuis Excel) ou par « ; ».</p>
-      <textarea id="qf-cn-coller-ecrans" rows="4" placeholder="Panier ; /cart ; Mon panier ; Panier ; Achat" aria-label="Liste d'écrans à coller"></textarea>
+      ${zoneColler("qf-cn-coller-ecrans", ["Nom", "Adresse ou activité", "Repère visible", "Titre attendu", "Module"],
+        "Panier\t/cart\tMon panier\tPanier\tAchat\nPaiement\t/checkout\tPayer maintenant\tPaiement\tAchat", "écran", "Liste d'écrans à coller")}
       <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-coller-go">Ajouter ces écrans</button><span class="qf-vide" id="qf-cn-coller-ok" role="status"></span></div></details>
       ${nv.length ? `<details class="qf-cn-coller"><summary>＋ Écrans déjà observés, pas encore dans le profil <span class="qf-statut">${nv.length}</span></summary>
         <p class="qf-vide">Vus pendant une découverte : coche ceux qui sont des écrans attendus.</p>
@@ -4606,8 +4637,8 @@
   }
   function blocCollerRegles() {
     return `<details class="qf-cn-coller"><summary>＋ Ajouter en masse : coller des règles (depuis un tableur)</summary>
-      <p class="qf-vide">Une ligne par règle. Colonnes dans cet ordre : module ; écran ; type ; énoncé ; élément ou repère ; source. Séparées par une tabulation (copie depuis Excel) ou par « ; ».</p>
-      <textarea id="qf-cn-coller-regles" rows="4" placeholder="Panier ; Panier ; Vérification ; Le panier affiche le total ; total ; US-12" aria-label="Liste de règles à coller"></textarea>
+      ${zoneColler("qf-cn-coller-regles", ["Module", "Écran", "Type", "Énoncé", "Élément ou repère", "Source"],
+        "Panier\tPanier\trègle\tLe panier affiche le total\ttotal\tUS-12", "règle", "Liste de règles à coller")}
       <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-coller-regles-go">Importer ces règles</button><span class="qf-vide" id="qf-cn-coller-regles-ok" role="status"></span></div></details>`;
   }
   function brancherColler() {
@@ -4621,15 +4652,16 @@
       PAGE.ecrans = 1e9; paginer("ecrans");
       return lignes.length;
     };
+    brancherApercus();
     const go = document.getElementById("qf-cn-coller-go");
     if (go) go.onclick = () => {
-      const lignes = document.getElementById("qf-cn-coller-ecrans").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
-        const [nom = "", url = "", repere = "", titre = "", module = ""] = (l.includes("\t") ? l.split("\t") : l.split(";")).map(x => x.trim());
+      const lignes = decouperCollage(document.getElementById("qf-cn-coller-ecrans").value).map(c => {
+        const [nom = "", url = "", repere = "", titre = "", module = ""] = c;
         return {nom, url, repere, titre, module};
       }).filter(x => x.nom);
       const n = ajouter(lignes);
       dire("qf-cn-coller-ok", n ? `${n} écran(s) ajouté(s) : enregistre le profil pour les garder.` : "Rien à ajouter : une ligne par écran, avec au moins le nom.");
-      if (n) document.getElementById("qf-cn-coller-ecrans").value = "";
+      if (n) { const t = document.getElementById("qf-cn-coller-ecrans"); t.value = ""; t.dispatchEvent(new Event("input")); }
     };
     const obs = document.getElementById("qf-cn-ajouter-observes");
     if (obs) obs.onclick = () => {
@@ -4672,8 +4704,7 @@
     };
     const rgo = document.getElementById("qf-cn-coller-regles-go");
     if (rgo) rgo.onclick = async () => {
-      const lignes = document.getElementById("qf-cn-coller-regles").value.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-        .map(l => (l.includes("\t") ? l.split("\t") : l.split(";")).map(x => x.trim())).filter(c => (c[3] || "").length);
+      const lignes = decouperCollage(document.getElementById("qf-cn-coller-regles").value).filter(c => (c[3] || "").length);
       if (!lignes.length) return dire("qf-cn-coller-regles-ok", "Rien à importer : une ligne par règle, avec l'énoncé.");
       const q = v => `"${String(v || "").replace(/"/g, '""')}"`;
       const csv = ["module;écran;type;énoncé;élément ou repère;source", ...lignes.map(c => [c[0], c[1], c[2], c[3], c[4], c[5]].map(q).join(";"))].join("\n");
@@ -4769,7 +4800,7 @@
         <button type="button" class="qf-lien-bouton qf-danger" data-retirer-ligne title="Retirer">✕</button></div>`;
     const decrire = `<p class="qf-vide" style="margin-top:0">Ce que tu sais déjà de l'application. Tout est facultatif : l'agent s'en sert pendant la Discovery
         (écrans nommés d'office, données à saisir, règles à vérifier), et l'observation le confirme ou le contredit.</p>
-      ${encadreFichier("Remplir le profil hors de l'atelier", "Un seul fichier par application : à l'import, chaque section du fichier remplace celle de l'atelier. Complète-le parcours après parcours.",
+      ${encadreFichier("Remplir le profil hors de l'atelier", "Un seul fichier par application : écrans, données, technique (chaque section importée remplace celle de l'atelier) et cadrage des parcours (créés ou complétés, jamais effacés).",
         `<a class="qf-bouton qf-petit" href="/api/connaissance/modele/profil?actuel=true" download>Télécharger le profil actuel</a>
          <a class="qf-lien" href="/api/connaissance/modele/profil" download>ou le modèle vide</a>`,
         "Remplis-le dans ton éditeur : le guide est en tête du fichier (YAML).",
@@ -4924,8 +4955,17 @@
       const fichier = ev.target.files[0];
       if (!fichier) return;
       err("");
-      try { await api("/api/connaissance/importer", {method: "POST", body: {texte: await fichier.text()}}); afficher(); }
-      catch (e2) { err(e2.message); }
+      try {
+        const r = await api("/api/connaissance/importer", {method: "POST", body: {texte: await fichier.text()}});
+        await afficher();
+        const pi = r.parcours_importes;  // parcours : créés ou complétés, jamais remplacés — le bilan reste affiché
+        const bilan = [`Profil importé depuis « ${fichier.name} ».`,
+          pi ? `Parcours : ${pi.crees.length} créé(s), ${pi.completes.length} complété(s), ${pi.inchanges.length} inchangé(s).` : ""].filter(Boolean).join(" ");
+        const zone = document.querySelector(".qf-cn-fichiers");
+        if (zone) zone.insertAdjacentHTML("beforeend", `<p class="qf-cn-bilan" role="status">${esc(bilan)}
+          ${pi && pi.erreurs.length ? `<br><span class="qf-erreur">${pi.erreurs.map(esc).join("<br>")}</span>` : ""}
+          ${pi && (pi.crees.length || pi.completes.length) ? ` <a class="qf-lien" href="#parcours">Voir les parcours</a>` : ""}</p>`);
+      } catch (e2) { err(e2.message); }
     };
     const contredits = S.connaissance.confrontation.contredits || [];
     const aFiab = S.connaissance.tests.a_fiabiliser || [];
