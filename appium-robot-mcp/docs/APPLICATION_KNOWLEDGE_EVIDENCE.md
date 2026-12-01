@@ -465,3 +465,11 @@ Ce qui a été appris en faisant tourner SauceDemo et ParaBank jusqu'au bout, au
 - **Connaissance** : quatre onglets, « Versions et releases » en premier et ouvert par défaut.
 - **Masquage** : seule la valeur écrite après un signe (`password: …`, `token=…`) et le jeton `Bearer …` sont masqués. Les
   phrases de l'application (« Password is required. ») restent intactes. Décision de l'automaticien appliquée.
+
+### 23.3 Lancer les tests hors atelier : ce que l'automaticien trouve dans le dépôt (2026-12-01)
+
+L'atelier écrit, avec chaque suite, `LANCER_LES_TESTS.md` (installer, fournir les secrets, lancer depuis Visual Studio
+Code / RobotCode, la ligne de commande ou GitLab), `.env.exemple` (nom de chaque secret et `JDD_ENV`, jamais une
+valeur) et ajoute `.env` et `results/` au `.gitignore`. Le loader `resources/variables/jeux_de_donnees.py` lit le `.env`
+local (copie de `.env.exemple` remplie par l'automaticien) ; une variable déjà définie sur le poste ou dans GitLab prime.
+Fichiers marqués « généré par l'atelier » : mis à jour par l'atelier ; modifiés à la main, ils ne sont jamais écrasés.

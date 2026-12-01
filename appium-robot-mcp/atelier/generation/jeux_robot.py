@@ -18,7 +18,8 @@ MARQUE = "# généré par l'atelier (jeux de données des suites Robot) : mis à
 SOURCE = MARQUE + "\n" + r'''"""Jeux de données de la suite (data/jdd/<environnement>.yaml), pour un lancement HORS atelier : Visual Studio, GitLab,
 robot en ligne de commande. Aucune valeur sensible dans le dépôt.
 
-Configuration (variables d'environnement, à régler sur le poste ou dans les variables masquées de GitLab) :
+Sur le poste : copier .env.exemple en .env (jamais commité) et y mettre les valeurs ; voir LANCER_LES_TESTS.md.
+Configuration (variables d'environnement, fichier .env, ou variables masquées de GitLab) :
   JDD_ENV                       environnement lu : recette (défaut), puis tout autre data/jdd/<JDD_ENV>.yaml
   JDD_<JEU>__<CHAMP>            remplace une valeur du jeu pour ce lancement, ex.
                                 JDD_PARCOURS_INSCRIPTION_D_UN_CLIENT__FIRST_NAME=Marie
@@ -43,6 +44,27 @@ except ImportError:  # pas de PyYAML : aucun jeu lu ici, l'atelier (ou --variabl
     yaml = None
 
 RACINE = Path(__file__).resolve().parents[2]  # racine du projet de tests
+
+
+def _charger_env_local():
+    """Fichier .env à la racine du projet (copié de .env.exemple, jamais commité) : NOM=valeur par ligne, # pour un
+    commentaire. Une variable déjà définie sur le poste (ou dans GitLab) garde sa valeur."""
+    f = RACINE / ".env"
+    if not f.exists():
+        return
+    for ligne in f.read_text("utf-8", errors="replace").splitlines():
+        ligne = ligne.strip()
+        if not ligne or ligne.startswith("#") or "=" not in ligne:
+            continue
+        nom, _, valeur = ligne.partition("=")
+        nom, valeur = nom.strip().removeprefix("export ").strip(), valeur.strip()
+        if len(valeur) >= 2 and valeur[0] == valeur[-1] and valeur[0] in "'\"":
+            valeur = valeur[1:-1]
+        if nom and valeur and nom not in os.environ:
+            os.environ[nom] = valeur
+
+
+_charger_env_local()
 JETON = re.compile(r"\{\{\s*(env|date)\s*:\s*([^}]+?)\s*\}\}")
 GENERE = re.compile(r"\{\{\s*gen\s*:\s*([^}]+?)\s*\}\}")
 ENVIRONNEMENT = os.environ.get("JDD_ENV", "recette").strip().lower()
@@ -104,8 +126,8 @@ def get_variables() -> dict:
         decl = _declarations()
         lignes = [m + (f" — {decl[m.split(' (')[0]]}" if decl.get(m.split(" (")[0]) else "") for m in manquants]
         print("AVERTISSEMENT jeux de données : valeur(s) absente(s), laissées vides :\n  - " + "\n  - ".join(lignes)
-              + "\nLes régler : variable d'environnement du même nom (poste, ou variable masquée GitLab), ou lancer depuis l'atelier "
-              "(coffre QAFlow).", file=sys.stderr)
+              + "\nLes régler : dans le fichier .env du projet (copie de .env.exemple, voir LANCER_LES_TESTS.md), variable "
+              "d'environnement du même nom (poste, ou variable masquée GitLab), ou lancer depuis l'atelier (coffre QAFlow).", file=sys.stderr)
     return out
 
 
@@ -167,6 +189,7 @@ def assurer_secrets() -> str:
         lignes.append(f"{env}:")
         lignes += [f"  {nom}: {role}" for nom, role in secrets.items()]
     texte = "\n".join(lignes) + "\n" if tous else MARQUE_SECRETS + "\n{}\n"
+    assurer_env_exemple(tous)  # le modèle du .env suit les secrets déclarés, même si data/secrets.yaml n'a pas changé
     cible = projet.racine_code() / SECRETS
     if cible.exists():
         actuel = cible.read_text("utf-8")
@@ -175,5 +198,36 @@ def assurer_secrets() -> str:
         if not actuel.startswith(MARQUE_SECRETS):
             return "gardé à la main"
     cible.parent.mkdir(parents=True, exist_ok=True)
+    cible.write_text(texte, "utf-8", newline="")
+    return "écrit"
+
+
+ENV_EXEMPLE = ".env.exemple"
+MARQUE_ENV = "# généré par l'atelier : modèle du fichier .env (copie-le en .env, puis mets tes valeurs ; .env n'est jamais commité)"
+
+
+def assurer_env_exemple(tous: dict | None = None) -> str:
+    """Écrit .env.exemple : le nom de chaque secret à fournir (jamais une valeur) et l'environnement lu. Un fichier
+    modifié à la main est gardé. Rend « écrit », « à jour » ou « gardé à la main »."""
+    tous = secrets_du_projet() if tous is None else tous
+    lignes = [MARQUE_ENV, "# Liste complète des secrets et de leur rôle : data/secrets.yaml. Guide : LANCER_LES_TESTS.md.", "",
+              "# Environnement des jeux de données (data/jdd/<environnement>.yaml)", "JDD_ENV=recette", ""]
+    vus = set()
+    for env, secrets in tous.items():
+        nouveaux = [(n, r) for n, r in secrets.items() if n not in vus]
+        if nouveaux:
+            lignes.append(f"# Secrets de l'environnement « {env} »")
+            for nom, role in nouveaux:
+                lignes += [f"# {role}", f"{nom}="]
+                vus.add(nom)
+            lignes.append("")
+    texte = "\n".join(lignes).rstrip() + "\n"
+    cible = projet.racine_code() / ENV_EXEMPLE
+    if cible.exists():
+        actuel = cible.read_text("utf-8")
+        if actuel == texte:
+            return "à jour"
+        if not actuel.startswith(MARQUE_ENV):
+            return "gardé à la main"
     cible.write_text(texte, "utf-8", newline="")
     return "écrit"

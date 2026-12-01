@@ -288,7 +288,8 @@ def test_projet_robot_livre_requirements_et_ci(depot):
     assert "robotframework==7.5.1" in (depot / "requirements.txt").read_text("utf-8")
     assert "PyYAML==6.0.3" in (depot / "requirements.txt").read_text("utf-8")
     assert "JDD_ENV: recette" in (depot / ".gitlab-ci.yml").read_text("utf-8")
-    assert projet_robot.assurer() == {"requirements.txt": "à jour", ".gitlab-ci.yml": "à jour"}
+    assert projet_robot.assurer() == {"requirements.txt": "à jour", ".gitlab-ci.yml": "à jour", "LANCER_LES_TESTS.md": "à jour",
+                                      ".gitignore": "à jour"}
     (depot / "requirements.txt").write_text("robotframework\n", "utf-8")
     assert projet_robot.assurer()["requirements.txt"] == "gardé à la main"
 
@@ -375,3 +376,52 @@ def test_bdd_corrige_propose_par_l_agent_applique_par_l_automaticien(depot):
     assert perimetre.bdd_proposes("DC-abc12345")[0]["applique"] is True
     with pytest.raises(KeyError):
         perimetre.appliquer_bdd_propose("DC-abc12345", "DEMO-99")
+
+
+
+def test_guide_env_exemple_et_gitignore_pour_lancer_hors_atelier(depot):
+    """Une suite écrite livre le guide LANCER_LES_TESTS.md, le modèle .env.exemple (nom des secrets, jamais de valeur) et
+    met .env dans .gitignore sans toucher au reste du fichier."""
+    from atelier.generation import bdd, jeux_robot, projet_robot
+
+    (depot / ".gitignore").write_text("node_modules/\n", "utf-8")
+    (depot / "data" / "jdd").mkdir(parents=True, exist_ok=True)
+    (depot / "data" / "jdd" / "recette.yaml").write_text("CONNEXION:\n  donnees:\n    password: '{{env:PASSWORD}}'\n", "utf-8")
+    m = bdd.creer("DEMO-43", depuis_xray={"gherkin": GHERKIN}, jdd="VIREMENT_STANDARD")
+    bdd.ecrire_generation(m, bdd.generer_robot(m))
+    guide = (depot / "LANCER_LES_TESTS.md").read_text("utf-8")
+    assert ".env.exemple" in guide and "Ne commite jamais" in guide and "RobotCode" in guide
+    exemple = (depot / ".env.exemple").read_text("utf-8")
+    assert "PASSWORD=\n" in exemple and "JDD_ENV=recette" in exemple
+    ignore = (depot / ".gitignore").read_text("utf-8")
+    assert ignore.splitlines()[0] == "node_modules/" and ".env" in ignore.splitlines()
+    assert projet_robot.assurer()[".gitignore"] == "à jour"
+    (depot / ".env.exemple").write_text("PASSWORD=\n", "utf-8")
+    assert jeux_robot.assurer_env_exemple() == "gardé à la main"                  # modifié à la main : jamais écrasé
+
+
+def test_loader_lit_le_fichier_env_local(tmp_path, monkeypatch):
+    """Hors atelier : .env à la racine du projet fournit les secrets ; une variable déjà définie sur le poste prime."""
+    import importlib.util
+    import os
+
+    from atelier.generation import jeux_robot
+
+    f = tmp_path / "resources" / "variables" / "jeux_de_donnees.py"
+    f.parent.mkdir(parents=True)
+    f.write_text(jeux_robot.SOURCE, "utf-8")
+    (tmp_path / "data" / "jdd").mkdir(parents=True)
+    (tmp_path / "data" / "jdd" / "recette.yaml").write_text(
+        "CONNEXION:\n  donnees:\n    password: '{{env:SECRET_ENV_LOCAL}}'\n    login: '{{env:LOGIN_ENV_LOCAL}}'\n", "utf-8")
+    (tmp_path / ".env").write_text("# commentaire\nSECRET_ENV_LOCAL=\"valeur du .env\"\nLOGIN_ENV_LOCAL=depuis-le-fichier\n", "utf-8")
+    monkeypatch.delenv("SECRET_ENV_LOCAL", raising=False)
+    monkeypatch.setenv("LOGIN_ENV_LOCAL", "depuis-le-poste")
+    monkeypatch.delenv("JDD_ENV", raising=False)
+    spec = importlib.util.spec_from_file_location("jeux_de_donnees_env", f)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        v = mod.get_variables()["JDD_CONNEXION"]
+        assert v["password"] == "valeur du .env" and v["login"] == "depuis-le-poste"
+    finally:
+        os.environ.pop("SECRET_ENV_LOCAL", None)                                   # posé par le loader : ne pas fuir
