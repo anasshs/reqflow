@@ -33,6 +33,8 @@ bloquant empêche l'approbation. Avant d'écrire : studio_socle (keywords, locat
     Wait For Load State, assertions intégrées (Get Text <loc> == …, Get Element Count <loc> == 1). Une assertion
     intégrée ne relance que 1 s par défaut : après une navigation (site Next.js, page lourde), attendre l'état avec un
     délai explicite : Wait For Condition    Url    $=    /fr/tarifs    timeout=15s (même syntaxe que Get Url) ;
+    l'étape « l'écran « X » s'affiche » qui suit une navigation attend d'abord la fin du chargement (Wait For Load
+    State    load    timeout=15s) : un champ visible avant peut perdre la saisie qui suit (prénom vide à l'envoi) ;
   · SeleniumLibrary : Wait Until Element Is Visible / Enabled, Wait Until Page Contains Element, timeouts explicites,
     jamais Set Selenium Speed ni attente implicite longue ;
   · AppiumLibrary : Wait Until Element Is Visible, Wait Until Page Contains Element, Wait Until Page Does Not Contain

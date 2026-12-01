@@ -202,7 +202,7 @@ def conditions_realisees(etapes: list[dict]) -> list[dict]:
     """Une condition du modèle (« Étant donné que formulaire complet… ») suivie des saisies qui la réalisent n'est pas une
     étape : elle deviendrait un keyword sans action. Elle disparaît ; la première saisie prend « Quand » (une action après
     un résultat). Une condition que rien ne réalise reste, à préciser par l'automaticien."""
-    out = []
+    out, bloc = [], ""
     for i, e in enumerate(etapes):
         cond = e.pop("_condition", False)
         suiv = etapes[i + 1] if i + 1 < len(etapes) else {}
@@ -210,10 +210,17 @@ def conditions_realisees(etapes: list[dict]) -> list[dict]:
             if suiv.get("mot") in ("Et", "Étant donné") and out:
                 suiv["mot"] = "Quand"
             continue
+        if bloc == "Alors" and e.get("mot") in ("Et", "Étant donné") and _ACTION_JE.match(e.get("texte") or ""):
+            e["mot"] = "Quand"  # une action après un résultat ouvre un nouveau « Quand » (pas « Et », qui la lirait comme un résultat)
         if e.get("mot") == "Quand" and out and out[-1].get("mot") == "Quand":
             e["mot"] = "Et"  # deux actions de suite : « Quand … Et … »
+        if e.get("mot") in ("Étant donné", "Quand", "Alors"):
+            bloc = e["mot"]
         out.append(e)
     return out
+
+
+_ACTION_JE = re.compile(r"(?i)^(que )?je\b")
 
 
 def _variables_generees() -> set:
@@ -312,7 +319,23 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
 
     def etapes_verifs(eid):  # en arrivant sur un écran : ce qui y a été vérifié pendant les sessions
         out = []
+        # un élément vérifié plusieurs fois pendant les sessions (présence, texte, « … visible ») : UNE vérification, celle
+        # du texte attendu si elle existe (elle prouve aussi la présence)
+        def cles(x) -> set:  # même locator, ou même nom (« … visible » compris)
+            nom = re.sub(r"(?i)[\s_]+visibles?$", "", (x.get("element") or "").strip()).lower()
+            return {c for c in ("loc:" + (x.get("locator") or "") if x.get("locator") else "", "nom:" + nom if nom else "") if c}
+
+        texte = lambda x: x.get("mode") == "texte" and x.get("variable")  # noqa: E731
+        par_texte = set().union(*[cles(x) for x in verifs.get(id_carte(eid), []) if texte(x)])
+        vus: set = set()
+        uniques = []
         for x in verifs.get(id_carte(eid), []):
+            k = cles(x)
+            if k & vus or (k & par_texte and not texte(x)):
+                continue
+            vus |= k
+            uniques.append(x)
+        for x in uniques:
             lib = (x.get("element") or "l'élément").strip()
             if re.match(r"^[A-Z0-9]+(_[A-Z0-9]+)+$", lib):  # nom de donnée (« CHAMPS_CARTE_VISIBLES ») : en mots, entre guillemets
                 lib = "« " + lib.replace("_", " ").capitalize() + " »"

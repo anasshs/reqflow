@@ -65,3 +65,22 @@ def test_reperes_pour_l_agent(monkeypatch):
     t = perimetre.reperes_pour_l_agent(["T1"])
     assert "NEW_USERNAME" in t and "PASSWORD" not in t and "consomme_donnee" in t
     assert "T2" in t and "T3" not in t and "T1 «" not in t
+
+
+def test_ecran_affiche_attend_la_fin_du_chargement_en_web():
+    """Web : « l'écran « X » s'affiche » attend la fin du chargement avant le repère ; mobile et autres vérifications : inchangé."""
+    e = {"texte": "l'écran « Customer Login » s'affiche"}
+    web = pom.corps_etape(e, "ECRAN_TITRE", "web")
+    assert web == ["    Wait For Load State    load    timeout=15s", "    Wait For Elements State    ${ECRAN_TITRE}    visible    timeout=15s"]
+    assert pom.corps_etape(e, "ECRAN_TITRE", "mobile") == ["    Wait Until Element Is Visible    ${ECRAN_TITRE}    15s"]
+    msg = pom.corps_etape({"texte": "le message « Merci » s'affiche"}, "MSG", "web")
+    assert msg == ["    Wait For Elements State    ${MSG}    visible    timeout=15s"]
+
+
+def test_action_apres_un_resultat_ouvre_un_quand():
+    etapes = [_e("Étant donné", "que je suis sur l'écran Home"), _e("Quand", "je touche « Register »"),
+              _e("Alors", "l'écran « Inscription » s'affiche"), _e("Et", "je renseigne prénom avec la donnée FIRST_NAME"),
+              _e("Et", "je renseigne nom avec la donnée LAST_NAME"), _e("Quand", "je valide le formulaire"),
+              _e("Alors", "l'écran « Compte » s'affiche"), _e("Et", "« Connexion automatique » est affiché")]
+    mots = [e["mot"] for e in mbt_bdd.conditions_realisees(etapes)]
+    assert mots == ["Étant donné", "Quand", "Alors", "Quand", "Et", "Quand", "Alors", "Et"]

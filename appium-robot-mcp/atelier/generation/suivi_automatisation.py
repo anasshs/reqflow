@@ -99,7 +99,8 @@ def suivi(did: str) -> dict:
     return {**{k: s.get(k) for k in ("id", "entree", "reference", "technologie", "executer", "cree")},
             "libelle": perimetre.ENTREES.get(s["entree"], s["entree"]), "titre": d.get("titre", ""),
             "agent": {"statut": statut, "etat": _AGENT.get(statut, "en_attente"), "pris": d.get("pris", ""), "fini": d.get("fini", ""),
-                      "compte_rendu": d.get("resultat") or d.get("erreur") or "", "mode": d.get("mode", "")},
+                      "compte_rendu": d.get("resultat") or d.get("erreur") or "", "mode": d.get("mode", ""),
+                      "suspendue": bool(d.get("suspendue")), "reprises": int(d.get("reprises") or 0), "mesure": d.get("mesure") or {}},
             "tests": tests, "termine": statut in ("terminée", "échouée", "annulée")}
 
 

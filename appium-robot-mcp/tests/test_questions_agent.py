@@ -132,3 +132,48 @@ def test_le_delai_de_l_agent_ne_court_pas_pendant_une_confirmation(demande, monk
     monkeypatch.setattr(boite_cursor, "_attend_une_confirmation", lambda: True)
     r = boite_cursor._lancer_agent(did, [sys.executable, "-c", "import time; time.sleep(7); print('fini')"], delai=2)
     assert r.returncode == 0 and "fini" in r.stdout
+
+
+def test_agent_arrete_en_attente_puis_relance_par_la_reponse(projet, monkeypatch):
+    """L'agent lancé par l'atelier s'arrête au lieu d'attendre longtemps : la demande reste suspendue (pas « terminée »),
+    sa question n'expire pas, et la réponse de l'automaticien relance la MÊME demande avec la réponse."""
+    import subprocess
+    import time
+
+    from atelier.adapters import facade
+    from atelier.integrations import boite_cursor, questions_agent
+
+    monkeypatch.setattr(boite_cursor, "cli", lambda: {"trouvee": True, "valide": True, "connecte": True, "delai_s": 60})
+    monkeypatch.setattr(boite_cursor, "_ligne", lambda texte, did="": ["agent", texte])
+    appels = []
+
+    def agent(did, ligne, delai):
+        appels.append(ligne[1])
+        if len(appels) == 1:  # premier passage : pose sa question, puis s'arrête sans clore
+            questions_agent.poser("Ajouter le tag consomme_donnee ?", "validation", ["Oui", "Non"], demande=did)
+            return subprocess.CompletedProcess(ligne, 0, "Arrêté : j'attends la réponse.", "")
+        facade.atelier_demande_terminee(did, "Tag ajouté, tests vérifiés.")
+        return subprocess.CompletedProcess(ligne, 0, "fini", "")
+
+    monkeypatch.setattr(boite_cursor, "_lancer_agent", agent)
+    d = boite_cursor.deposer("Automatiser", "Automatise les tests.", mode="cli", attendre=True)
+    assert d["statut"] == "prise" and d["suspendue"]                              # ni terminée, ni échouée
+    q = questions_agent.lister(d["id"])[0]
+
+    # attente longue : la consigne dit de s'arrêter (agent lancé par l'atelier) ; la question n'expire pas
+    monkeypatch.setattr(questions_agent, "PAUSE_S", -1)
+    monkeypatch.setattr(questions_agent, "EXPIRATION_S", -1)
+    r = facade.atelier_reponse(q["id"], 0)
+    assert r["statut"] == "ouverte" and "SANS appeler atelier_demande_terminee" in r["consigne"]
+
+    rep = questions_agent.repondre(q["id"], choix="Oui")
+    assert rep["demande_relancee"]
+    for _ in range(100):
+        s = next(x for x in boite_cursor._lire() if x["id"] == d["id"])
+        if s["statut"] == "terminée":
+            break
+        time.sleep(0.05)
+    assert s["statut"] == "terminée" and s["reprises"] == 1 and not s["suspendue"]
+    assert "REPRISE" in appels[1] and "Oui" in appels[1]                          # la réponse est dans la consigne
+    assert len(boite_cursor._lire()) == 1                                         # aucune nouvelle demande
+    assert boite_cursor.reprendre(d["id"]) is False                                # terminée : rien à relancer

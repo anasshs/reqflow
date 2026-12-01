@@ -305,7 +305,7 @@ def test_claude_code_en_ligne_de_commande(boite, projet, monkeypatch, tmp_path):
     assert d["mode"] == "cli" and d["statut"] == "terminée"                # lancé sans attendre un agent à l'écoute
     args = d["resultat"].split("ARGS=")[1].splitlines()[0].split("|")
     assert args[0] == "-p" and _un_argument(d, "ARGS=-p|Construis le test DEMO-1.", "|--output-format")
-    assert args[2:] == ["--output-format", "text", "--mcp-config", ".mcp.json", "--allowedTools", "mcp__appium-robot"]
+    assert args[2:] == ["--output-format", "json", "--mcp-config", ".mcp.json", "--allowedTools", "mcp__appium-robot"]
     assert d["resultat"].split("CWD=")[1].strip().endswith(projet.name)       # lancé dans le projet de tests
 
 
@@ -498,3 +498,31 @@ def test_modele_de_claude_code_et_boite_partagee_entre_processus(boite, monkeypa
     # réponses d'outils : deux résultats identiques qui se suivent restent deux résultats
     assert optimiseur.alleger([{"statut": "PASS"}, {"statut": "PASS"}, {"statut": "FAIL", "vide": ""}]) == \
         [{"statut": "PASS"}, {"statut": "PASS"}, {"statut": "FAIL"}]
+
+
+def test_mesure_de_la_demande_tokens_duree_tours(projet, monkeypatch):
+    """Sortie JSON de Claude Code : la réponse est le compte rendu, la durée, les tours et les tokens sont gardés sur la
+    demande et cumulés sur ses passages ; une sortie texte ne donne que la durée mesurée par l'atelier."""
+    import json
+    import subprocess
+
+    from atelier.integrations import boite_cursor
+
+    assert "--output-format json" in boite_cursor.ARGS_CLAUDE
+    sortie = json.dumps({"type": "result", "result": "Fait : 3 tests.", "duration_ms": 61000, "num_turns": 42,
+                         "usage": {"input_tokens": 1200, "output_tokens": 3400, "cache_read_input_tokens": 90000,
+                                   "cache_creation_input_tokens": 8000}})
+    texte, m = boite_cursor._sortie(sortie, 70)
+    assert texte == "Fait : 3 tests." and (m["duree_s"], m["tours"], m["tokens_sortie"], m["tokens_cache_lus"]) == (61.0, 42, 3400, 90000)
+    texte, m = boite_cursor._sortie("Compte rendu en texte", 12.34)
+    assert texte == "Compte rendu en texte" and m["duree_s"] == 12.3 and "tokens_sortie" not in m
+
+    monkeypatch.setattr(boite_cursor, "cli", lambda: {"trouvee": True, "valide": True, "connecte": True, "delai_s": 60})
+    monkeypatch.setattr(boite_cursor, "_ligne", lambda texte, did="": ["agent", texte])
+    monkeypatch.setattr(boite_cursor, "_lancer_agent", lambda did, ligne, delai: subprocess.CompletedProcess(ligne, 0, sortie, ""))
+    d = boite_cursor.deposer("Automatiser", "Automatise.", mode="cli", attendre=True)
+    assert d["statut"] == "terminée" and d["resultat"] == "Fait : 3 tests."            # le JSON brut n'est pas le compte rendu
+    assert d["mesure"]["tokens_sortie"] == 3400 and d["mesure"]["passages"] == 1 and d["mesure"]["mesure_tokens"]
+    boite_cursor._mesurer(d["id"], {"duree_s": 30, "tours": 8, "tokens_sortie": 600})
+    t = next(x for x in boite_cursor._lire() if x["id"] == d["id"])["mesure"]
+    assert (t["passages"], t["duree_s"], t["tours"], t["tokens_sortie"]) == (2, 91.0, 50, 4000)

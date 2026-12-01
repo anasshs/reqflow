@@ -77,8 +77,27 @@ def _expiree(q: dict) -> bool:
     return q["statut"] == "ouverte" and time.time() - t > EXPIRATION_S
 
 
+PAUSE_S = 300               # agent lancé par l'atelier : au-delà, il s'arrête et la réponse le relancera (reprendre)
+
+
+def _demande(did: str) -> dict:
+    from atelier.integrations import boite_cursor
+
+    return next((x for x in boite_cursor._lire() if x["id"] == did), {}) if did else {}
+
+
+def a_suspendre(q: dict) -> bool:
+    """La question attend depuis plus de PAUSE_S et la demande a été lancée par l'atelier (ligne de commande) : l'agent
+    peut s'arrêter sans perdre la demande, la réponse la relancera. Un agent qui écoute la boîte (chat) continue d'attendre."""
+    try:
+        age = time.time() - datetime.fromisoformat(q["cree"]).timestamp()
+    except (KeyError, ValueError):
+        return False
+    return q.get("statut") == "ouverte" and age > PAUSE_S and _demande(q.get("demande", "")).get("mode") == "cli"
+
+
 def _vue(q: dict) -> dict:
-    if _expiree(q):
+    if _expiree(q) and not _demande(q.get("demande", "")).get("suspendue"):  # demande suspendue : la question attend sa réponse
         q = {**q, "statut": "expirée"}
     return q
 
@@ -165,6 +184,12 @@ def repondre(qid: str, reponse: str = "", choix: str = "", par: str = "") -> dic
         raise PermissionError("Pas de secret dans une réponse : donner la référence d'environnement, ex. {{env:MOT_DE_PASSE_VALIDE}}.")
     q.update(statut="répondue", reponse=reponse, choix=choix, repondu=_maintenant(), par=par or "automaticien")
     _ecrire(q)
+    try:  # l'agent s'était arrêté en attendant cette réponse : la demande repart d'elle-même
+        from atelier.integrations import boite_cursor
+
+        q["demande_relancee"] = boite_cursor.reprendre(q.get("demande", ""))
+    except Exception:  # noqa: BLE001 — la réponse est enregistrée ; la reprise se fait aussi depuis le suivi
+        q["demande_relancee"] = False
     return q
 
 
@@ -203,7 +228,8 @@ def ouvertes(demande: str) -> bool:
 CONSIGNE = (" — Identifiant de cette demande : {did}. S'il te manque une information pour avancer (jeu de données, règle "
             "métier, choix entre deux options, validation d'une hypothèse, module où ranger le test…), NE T'ARRÊTE PAS : "
             "pose la question avec atelier_question(question, nature, options, contexte, proposition, demande=\"{did}\"), "
-            "puis attends la réponse (atelier_reponse(id) tant qu'elle est « ouverte ») et continue avec elle. Une question à la "
+            "puis attends la réponse (atelier_reponse(id) tant qu'elle est « ouverte ») et continue avec elle ; si la "
+            "consigne d'atelier_reponse te dit de t'arrêter, arrête-toi sans clôturer : la réponse te relancera. Une question à la "
             "fois : « question » = UNE phrase courte (20 mots au plus), fermée, en termes métier, sans chemin de fichier ni "
             "paramètre technique ; « proposition » = ce que tu feras si on te dit oui, en une phrase ; « contexte » = les "
             "détails techniques (fichiers, keywords, erreurs), lus seulement si besoin. Termine en échec seulement si la "

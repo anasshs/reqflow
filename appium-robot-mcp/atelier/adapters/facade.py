@@ -1539,7 +1539,15 @@ def atelier_reponse(id: str, attente_s: int = 50) -> dict:
 
 
 def _reponse_agent(q: dict) -> dict:
-    suite = {"ouverte": "Pas encore de réponse : rappelle atelier_reponse(id) (ne termine pas la demande).",
+    from atelier.integrations import questions_agent
+
+    ouverte = "Pas encore de réponse : rappelle atelier_reponse(id) (ne termine pas la demande)."
+    if q["statut"] == "ouverte" and questions_agent.a_suspendre(q):
+        # agent lancé par l'atelier : il ne consomme pas son temps à attendre, la réponse le relancera
+        ouverte = ("Toujours sans réponse après quelques minutes : arrête-toi ici, SANS appeler atelier_demande_terminee, "
+                   "en résumant en une phrase où tu en es. L'atelier te relancera sur cette demande dès la réponse, avec "
+                   "ce que tu as déjà fait.")
+    suite = {"ouverte": ouverte,
              "répondue": "Continue la demande avec cette réponse.",
              "annulée": "L'automaticien ne répond pas à cette question : fais sans si c'est sûr, sinon termine en la citant.",
              "expirée": "Sans réponse depuis 30 minutes : termine la demande en citant la question dans ton compte rendu."}

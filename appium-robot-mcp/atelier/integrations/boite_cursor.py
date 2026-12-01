@@ -55,7 +55,8 @@ AGENTS = {"cursor": "Cursor", "claude_code": "Claude Code"}  # agent qui traite 
 ENVOIS_CURSOR_SEUL = ("lien",)  # lien profond : propre à Cursor ; la ligne de commande vaut pour Cursor (agent) et Claude Code (claude -p)
 # Claude Code sans fenêtre : le MCP de l'atelier déclaré dans .mcp.json du projet de tests, et ses seuls outils autorisés
 # (pas de commande du poste, pas d'écriture hors des outils de l'atelier).
-ARGS_CLAUDE = "-p {demande} --output-format text --mcp-config .mcp.json --allowedTools mcp__appium-robot"
+# sortie JSON : la réponse de l'agent, plus sa durée, ses tours et ses tokens (mesure de chaque demande, lue par _sortie)
+ARGS_CLAUDE = "-p {demande} --output-format json --mcp-config .mcp.json --allowedTools mcp__appium-robot"
 PHRASE_ECOUTE = "Traite les demandes de l'atelier"
 ATTENTE_MAX_S = 40          # un outil MCP qui ne répond pas est coupé par le client : on rend la main avant
 ARGS_DEFAUT = "-p {demande} --output-format text --approve-mcps --trust"
@@ -477,6 +478,39 @@ def _lancer_agent(did: str, ligne: list[str], delai: int) -> subprocess.Complete
     return subprocess.CompletedProcess(ligne, p.returncode, out, err)
 
 
+def _sortie(stdout: str, duree_s: float) -> tuple[str, dict]:
+    """(texte de la réponse, mesure du passage). Sortie JSON de Claude Code (--output-format json) : réponse dans
+    « result », durée, tours et tokens comptés par l'agent. Sortie texte (Cursor, réglage local) : seule la durée
+    mesurée par l'atelier est connue."""
+    brut = (stdout or "").strip()
+    mesure = {"date": _maintenant(), "duree_s": round(duree_s, 1)}
+    try:
+        j = json.loads(brut)
+    except (ValueError, TypeError):
+        return brut, mesure
+    if isinstance(j, list):  # certaines versions rendent la liste des messages : le dernier porte le résultat
+        j = next((x for x in reversed(j) if isinstance(x, dict) and x.get("type") == "result"), {})
+    if not isinstance(j, dict) or "result" not in j:
+        return brut, mesure
+    u = j.get("usage") or {}
+    mesure.update(duree_s=round(float(j.get("duration_ms") or duree_s * 1000) / 1000, 1), tours=int(j.get("num_turns") or 0),
+                  tokens_entree=int(u.get("input_tokens") or 0), tokens_sortie=int(u.get("output_tokens") or 0),
+                  tokens_cache_lus=int(u.get("cache_read_input_tokens") or 0),
+                  tokens_cache_ecrits=int(u.get("cache_creation_input_tokens") or 0))
+    return str(j.get("result") or ""), mesure
+
+
+def _mesurer(did: str, m: dict) -> None:
+    """Ajoute la mesure d'un passage de l'agent à la demande (une demande reprise en a plusieurs) et tient le total."""
+    d = next((x for x in _lire() if x["id"] == did), {}) or {}
+    passages = [*(d.get("mesures") or []), m][-10:]
+    cles = ("duree_s", "tours", "tokens_entree", "tokens_sortie", "tokens_cache_lus", "tokens_cache_ecrits")
+    total = {k: round(sum(float(p.get(k) or 0) for p in passages), 1) for k in cles}
+    total["passages"] = len(passages)
+    total["mesure_tokens"] = any("tokens_sortie" in p for p in passages)
+    _modifier(did, mesures=passages, mesure=total)
+
+
 def _executer_cli(did: str, texte: str, lanceur=None):
     """Lance l'agent sans fenêtre dans le projet de tests (ses règles et son mcp.json) ; garde la fin de sa réponse."""
     from atelier.execution.echecs import masquer_texte
@@ -486,18 +520,26 @@ def _executer_cli(did: str, texte: str, lanceur=None):
     try:
         ligne = _ligne(texte + questions_agent.CONSIGNE.format(did=did), did)  # demander au lieu de s'arrêter
         _modifier(did, statut="prise", pris=_maintenant())
+        t0 = time.time()
         if lanceur:
             r = lanceur(ligne, cwd=str(projet.PROJECT_DIR), capture_output=True, text=True, encoding="utf-8",
                         errors="replace", timeout=cli()["delai_s"], stdin=subprocess.DEVNULL)
         else:
             r = _lancer_agent(did, ligne, cli()["delai_s"])
+        reponse, mesure = _sortie(r.stdout or "", time.time() - t0)
+        _mesurer(did, mesure)
         if _statut(did) == "annulée":
             return  # arrêtée par l'utilisateur pendant qu'elle tournait : le compte rendu d'arrêt reste
-        sortie = masquer_texte((r.stdout or "").strip()[-4000:], [])
+        sortie = masquer_texte(reponse.strip()[-4000:], [])
         if _statut(did) in ("terminée", "échouée"):
             # l'agent a rendu compte par atelier_demande_terminee (réussite OU échec déclaré) : son verdict fait foi ;
             # la sortie de la ligne de commande est gardée à côté
             _modifier(did, sortie_cli=sortie)
+            return
+        if r.returncode == 0 and not arret_par_quota(sortie) and questions_agent.ouvertes(did):
+            # l'agent s'est arrêté en attendant une réponse : la demande reste en cours, suspendue ; la réponse de
+            # l'automaticien la relance (reprendre), sans nouvelle demande ni travail refait
+            _modifier(did, suspendue=True, suspendue_le=_maintenant(), resultat=sortie)
             return
         if r.returncode == 0 and arret_par_quota(sortie):
             # l'agent a rendu la main sans finir (quota du fournisseur atteint) : ce n'est pas une demande terminée —
@@ -584,6 +626,31 @@ def relancer(did: str, lanceur=None) -> bool:
         return False
     _modifier(did, mode="cli")
     threading.Thread(target=_executer_cli, args=(did, d["texte"], lanceur), daemon=True).start()
+    return True
+
+
+def reprendre(did: str, lanceur=None, attendre: bool = False) -> bool:
+    """Relance une demande suspendue (l'agent s'est arrêté en attendant une réponse) dès que la réponse est donnée :
+    même demande, même suivi ; l'agent reçoit les réponses et reprend à la première étape non faite. Rend True si elle
+    est repartie. Une demande qui n'est pas suspendue, ou dont une autre question attend encore, ne part pas."""
+    from atelier.integrations import questions_agent
+
+    d = next((x for x in _lire() if x["id"] == did), None)
+    if not d or d.get("statut") != "prise" or not d.get("suspendue") or questions_agent.ouvertes(did):
+        return False
+    if _PROCESSUS.get(did) and _PROCESSUS[did].poll() is None:
+        return False  # l'agent tourne encore
+    try:
+        from atelier.generation import perimetre
+
+        suite = perimetre.consigne_reprise(did)
+    except Exception:  # noqa: BLE001 — reprise sans le résumé : les réponses restent lisibles par l'agent (atelier_reponse)
+        suite = f" REPRISE de la demande {did} : reprends là où tu t'es arrêté, avec les réponses à tes questions."
+    _modifier(did, suspendue=False, reprises=int(d.get("reprises") or 0) + 1, repris_le=_maintenant())
+    fil = threading.Thread(target=_executer_cli, args=(did, d["texte"] + suite, lanceur), daemon=True)
+    fil.start()
+    if attendre:
+        fil.join()
     return True
 
 

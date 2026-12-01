@@ -1692,8 +1692,14 @@
     if (!did) { location.hash = "#automatiser"; return ""; }
     const s = await api(`/api/automatisation/suivis/${encodeURIComponent(did)}`);
     const a = s.agent;
-    const etatAgent = {en_attente: "Déposée : l'agent ne l'a pas encore prise.", en_cours: "L'agent y travaille.", termine: "L'agent a terminé.",
-      echec: "L'agent n'a pas pu terminer.", annule: "Demande annulée."}[a.etat] || "";
+    const etatAgent = a.suspendue ? "L'agent attend ta réponse : il reprendra de lui-même dès que tu auras répondu."
+      : ({en_attente: "Déposée : l'agent ne l'a pas encore prise.", en_cours: "L'agent y travaille.", termine: "L'agent a terminé.",
+      echec: "L'agent n'a pas pu terminer.", annule: "Demande annulée."}[a.etat] || "");
+    const m = a.mesure || {};
+    const nb = n => Math.round(n || 0).toLocaleString("fr-FR");
+    const mesure = m.passages ? `<p class="qf-vide">Travail de l'agent : ${Math.max(1, Math.round((m.duree_s || 0) / 60))} min${m.passages > 1 ? ` en ${m.passages} passages` : ""}`
+      + (m.mesure_tokens ? ` · ${nb(m.tours)} tours · ${nb(m.tokens_entree + m.tokens_cache_lus + m.tokens_cache_ecrits)} tokens lus (dont ${nb(m.tokens_cache_lus)} en cache) · ${nb(m.tokens_sortie)} écrits` : "")
+      + `</p>` : "";
     const tests = s.tests.length ? s.tests.map(t => `<div class="qf-scenario"><div class="qf-tache-tete"><b>${esc(t.titre || t.cle)}</b><span class="qf-mono qf-vide">${esc(t.cle)}</span></div>
         <ol class="qf-progression">${t.etapes.map(e => `<li class="${e.fait ? "qf-fait" : ""}">${e.fait ? "✓" : "○"} ${esc(e.libelle)}</li>`).join("")}</ol>
         ${notions(t.notions)}
@@ -1704,7 +1710,7 @@
     return `<a class="qf-retour" href="#automatiser">← Automatiser</a>
       <div class="qf-tete-ecran"><div><h1 class="qf-titre-parcours">${s.termine ? "Automatisation terminée" : "Automatisation en cours"} ${statut(a.etat)}</h1>
         <p class="qf-sous">${esc(s.libelle)} · ${esc(s.reference)} · ${esc(s.technologie)}${s.executer ? " · exécution après génération" : ""} · ${esc(date(s.cree))}</p></div></div>
-      <div class="qf-carte" style="margin-bottom:14px"><h3>Agent (MCP)</h3><p>${esc(etatAgent)}</p>
+      <div class="qf-carte" style="margin-bottom:14px"><h3>Agent (MCP)</h3><p>${esc(etatAgent)}</p>${mesure}
         ${a.compte_rendu ? `<div class="qf-vide">Compte rendu de l'agent :</div>${compteRendu(a.compte_rendu)}` : ""}
         <p class="qf-vide">Les étapes ci-dessous sont lues dans l'atelier (scénario, script, run réel, validation), jamais déduites du compte rendu.</p>
         <div class="qf-boutons"><a class="qf-bouton qf-petit qf-secondaire" href="#agent/${encodeURIComponent(s.id)}">${s.termine ? "Travail de l'agent et ses questions" : "Automation Studio en direct (écran, outils, questions)"}</a></div></div>

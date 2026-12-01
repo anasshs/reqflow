@@ -111,6 +111,7 @@ ACTION = re.compile(r"(?i)^(que )?je (touche|clique|ouvre|choisis|sélectionne|s
                     r"réinitialise|reinitialise|masque|réaffiche|reaffiche|filtre|active|désactive|lance|continue)\b")
 SAISIE = re.compile(r"(?i)^je (renseigne|saisis|remplis|tape|entre)\b")
 RETOUR = re.compile(r"(?i)^je reviens en arrière")
+ECRAN_AFFICHE = re.compile(r"(?i)^(que )?l[’']écran\b.*\bs[’']affiche")
 SECRET = re.compile(r"(?i)(password|passwd|mot_?de_?passe|mdp|secret|token|pin|cvv|otp)")
 
 
@@ -166,8 +167,12 @@ def corps_etape(etape: dict | None, var: str, type_app: str) -> list[str]:
         return [f"    Fill Text    {loc}    ${{JDD}}[{champ}]"]
     if ACTION.match(texte):
         return ([f"    Wait Until Element Is Visible    {loc}    15s", f"    Click Element    {loc}"] if mobile else [f"    Click    {loc}"])
-    return ([f"    Wait Until Element Is Visible    {loc}    15s"] if mobile
-            else [f"    Wait For Elements State    {loc}    visible    timeout=15s"])
+    if mobile:
+        return [f"    Wait Until Element Is Visible    {loc}    15s"]
+    # web : l'écran d'arrivée n'est prêt qu'une fois la page chargée ; un champ visible plus tôt peut perdre la saisie
+    # suivante (vu sur un formulaire d'inscription : prénom saisi 150 ms après l'affichage, vide à l'envoi)
+    attente = ["    Wait For Load State    load    timeout=15s"] if ECRAN_AFFICHE.match(texte) else []
+    return [*attente, f"    Wait For Elements State    {loc}    visible    timeout=15s"]
 
 
 def _bloc(nom: str, doc: str, args: list[str], corps: list[str] | None = None) -> list[str]:
