@@ -2556,10 +2556,19 @@
     l = [...l].sort(st.tri === "nouveaux" ? (a, b) => (etatCas(a)[0] !== "NOUVEAU CAS") - (etatCas(b)[0] !== "NOUVEAU CAS")
       : st.tri === "confirmer" ? (a, b) => conf(a) - conf(b) : (a, b) => (PRIO_CAS[a.priorite] || PRIO_CAS.normale)[2] - (PRIO_CAS[b.priorite] || PRIO_CAS.normale)[2]);
     const sel = l.find(c => c.id === st.sel) || l[0];
-    const autres = l.filter(c => c !== sel), vis = st.tousCas ? autres : autres.slice(0, 3);
-    z.innerHTML = !l.length ? vide("Aucun cas ne correspond.") : casOuvert(sel)
-      + vis.map(c => `<article class="qf-cas-petit" data-cas="${esc(c.id)}">${teteCas(c, false)}</article>`).join("")
-      + (autres.length > vis.length ? `<p style="text-align:center;margin:8px 0 0"><button type="button" class="qf-lien-bouton" data-cas-plus>Voir les ${autres.length - vis.length} autres scénarios ▾</button></p>` : "");
+    const autres = l.filter(c => c !== sel);
+    // les autres cas, groupés par nature (nominal, variantes, erreurs) : trois par groupe, le reste sur demande
+    const nature = c => NATURE_CAS[c.type] ? c.type : "alternatif";
+    const groupes = Object.keys(NATURE_CAS).map(t => [t, autres.filter(c => nature(c) === t)]).filter(([, g]) => g.length);
+    let caches = 0;
+    const html = groupes.map(([t, g]) => {
+      const vis = st.tousCas ? g : g.slice(0, 3);
+      caches += g.length - vis.length;
+      return `<h4 class="qf-cas-groupe"><span class="qf-nature ${NATURE_CAS[t][1]}">${NATURE_CAS[t][0]}</span> <small class="qf-vide">${g.length}</small></h4>`
+        + vis.map(c => `<article class="qf-cas-petit" data-cas="${esc(c.id)}">${teteCas(c, false)}</article>`).join("");
+    }).join("");
+    z.innerHTML = !l.length ? vide("Aucun cas ne correspond.") : casOuvert(sel) + html
+      + (caches ? `<p style="text-align:center;margin:8px 0 0"><button type="button" class="qf-lien-bouton" data-cas-plus>Voir les ${caches} autres scénarios ▾</button></p>` : "");
   }
   async function rechargerCas() {
     const st = S.mbtCas;
@@ -6187,6 +6196,29 @@
     rendreDecisionsKeywords(z, l, "Une fois tranchées, réponds « Fait » à la question de l'agent ci-dessous : il relance l'écriture.", () => majKeywordsAgent(did));
   }
 
+  /* Frise de la demande : où en est l'agent, d'un coup d'œil (étapes déduites des outils qu'il a appelés). */
+  const ETAPES_AGENT = {
+    automatisation: [["Scénario et jeu", /studio_plan_automatisation|check_jdd|studio_socle|test_design|bdd/i], ["Génération", /studio_generer_depuis_bdd|write_file|ecrire/i],
+      ["Contrôle", /dry/i], ["Run réel", /run_tests|lancer_run/i]],
+    discovery: [["Session", /discovery_(demarrer|session|parcours_cadre)|open_web|ouvrir/i], ["Actions", /discovery_(agir|action|saisir|toucher)|goto_screen|tap|click|fill/i],
+      ["Vérification", /discovery_verifier|verifier/i], ["Propositions", /proposer|propose/i]],
+    mbt: [["Lecture", /knowledge|connaissance|mbt_(lire|modele)/i], ["Modèle", /mbt_/i], ["Propositions", /proposer|propose/i]]};
+  function friseAgent(r) {
+    const t = (r.demande.titre || "").toLowerCase();
+    const genre = /automatis/.test(t) ? "automatisation" : /discovery|déroul|parcours/.test(t) && !/mbt/.test(t) ? "discovery" : /mbt|modèle/.test(t) ? "mbt" : "";
+    if (!genre) return "";
+    const outils = (r.fil || []).map(e => e.outil || "").join(" ");
+    const etapes = [...ETAPES_AGENT[genre].map(([lib, re]) => [lib, re.test(outils)]), ["Terminé", r.demande.etat === "termine"]];
+    const dernier = etapes.map(x => x[1]).lastIndexOf(true);
+    const attend = (r.questions || []).some(q => q.statut === "ouverte") || (r.confirmations || []).length;
+    const echec = ["echec", "annule"].includes(r.demande.etat);
+    return `<ol class="qf-frise-agent" aria-label="Avancement de la demande">${etapes.map(([lib, fait], i) => {
+      const cl = i <= dernier ? "qf-fa-fait" : i === dernier + 1 ? (echec ? "qf-fa-ko" : attend ? "qf-fa-attente" : r.demande.etat === "termine" ? "" : "qf-fa-cours") : "";
+      const note = cl === "qf-fa-attente" ? "attend ta réponse" : cl === "qf-fa-ko" ? ETAT_DEMANDE[r.demande.etat] : cl === "qf-fa-cours" ? "en cours" : "";
+      return `<li class="${cl}"><span>${i <= dernier ? "✓" : i + 1}</span><b>${esc(lib)}</b>${note ? `<small>${esc(note)}</small>` : ""}</li>`;
+    }).join("")}</ol>`;
+  }
+
   function corpsAgent(r) {
     S.agentTests = r.tests || [];
     S.agentImpactes = r.impactes || [];
@@ -6210,7 +6242,7 @@
         <details><summary>Voir les ${kj.length} jugement(s)</summary>
           ${kj.map(x => `<div class="qf-ligne"><span>« ${esc(x.texte)} » <small class="qf-vide">${esc(x.cle)}</small></span>
             <span>${x.verdict === "réutiliser" ? `→ reprend <b>${esc(x.keyword)}</b>` : "→ nouveau keyword"}</span></div>`).join("")}</details></section>` : "";
-    return `${confirmations}${proposes}${juges}<div class="qf-grille-agent">
+    return `${friseAgent(r)}${confirmations}${proposes}${juges}<div class="qf-grille-agent">
       <div>
         <div class="qf-carte"><div class="qf-tache-tete"><b>${esc(r.agent)} · ${esc(ETAT_DEMANDE[d.etat] || d.etat)}</b>${statut(ouvertes.length || confirmations ? "a_decider" : d.etat)}</div>
           <p class="qf-vide">${esc(d.id)} · déposée ${esc(date(d.cree))}${d.pris ? ` · prise ${esc(date(d.pris))}` : ""}${d.fini ? ` · finie ${esc(date(d.fini))}` : ""} · ${d.mode === "cli" ? "ligne de commande" : "boîte de demandes"}</p>

@@ -193,3 +193,19 @@ Compléments issus de l'avis :
 - **US du parcours** : un scénario issu du modèle porte les seules US qu'il couvre (message de leurs critères vérifié, ou sujet
   propre) : `generation/liens_us.py`. La fiche de l'US liste ces scénarios. Les critères des US d'un epic lié ne sont pas
   injectés dans le modèle (ils y créaient des états en double).
+
+## Cas générés et code produit (2026-12-01, suite)
+
+- **Nature d'un cas** : un chemin qui passe par un refus puis aboutit (« refusée, puis acceptée après correction ») est une
+  *variante* (`alternatif`), plus un cas nominal. QAFlow groupe les cas proposés par nature : nominal, variantes, erreurs.
+- **consomme_donnee** : un cas qui saisit une donnée générée à chaque run (source « générateur », ex. un identifiant
+  d'inscription) et finit sur un écran accepté crée une donnée réelle : il est tagué `consomme_donnee` dès la génération.
+- **Conditions réalisées** : une condition du modèle (« formulaire complet… ») suivie des saisies qui la réalisent n'est plus
+  une étape « Étant donné que … » (elle donnait un keyword sans action) ; la première saisie prend « Quand ». Une condition
+  que rien ne réalise reste, à préciser.
+- **Pages** : une étape sans écran va dans la page de l'écran de l'étape précédente, sinon dans celle du module ou du
+  parcours, jamais dans une page nommée d'après le test ; un écran sans nom métier prend le nom proposé pendant la Discovery.
+- **Consigne de l'agent d'automatisation** : une page par écran, un seul fichier de locators par écran, message vérifié par
+  le keyword générique ; données générées à ne jamais figer ; autres scénarios du même parcours à lire avant d'écrire un keyword.
+- **Écran de l'agent** : frise d'avancement (scénario et jeu → génération → contrôle → run réel → terminé), déduite des
+  outils appelés ; l'étape qui attend une réponse est en orange.

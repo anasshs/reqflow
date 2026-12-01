@@ -43,6 +43,43 @@ CONSIGNE = ("Automatise avec le MCP de l'atelier, technologie « {techno} », le
             "vérifié / à concevoir / bloqué (raison).")
 
 
+REGLES_CODE = (" Organisation du code : une page par ÉCRAN (resources/pages/<application>/<écran>.resource), jamais nommée "
+                "d'après un test ; les locators d'un écran vont dans le fichier que sa page importe déjà "
+                "(resources/locators/<écran>.resource), jamais dans un second fichier pour le même écran ; une étape sans écran "
+                "va dans la page de l'écran où elle se passe ; un message attendu se vérifie par le keyword générique "
+                "(« le message « ${message} » s'affiche »), pas par un keyword par message.")
+
+
+def reperes_pour_l_agent(cles: list[str]) -> str:
+    """Ce que l'agent doit savoir du jeu de données et de l'existant pour ces tests : les données générées à chaque run
+    (à ne jamais figer) et les autres scénarios de leurs parcours (leurs keywords sont à réutiliser, pas à dupliquer)."""
+    from atelier.generation import bdd
+
+    morceaux, parcours, vars_ = [], set(), set()
+    for c in cles:
+        m = bdd.charger(c) or {}
+        parcours.add(m.get("parcours") or "")
+        for s in m.get("scenarios") or []:
+            vars_ |= {e.get("variable") for e in s.get("etapes") or [] if e.get("variable")}
+    try:
+        from atelier.discovery import donnees
+
+        gen = sorted(v["cle"] for v in donnees.variables()
+                     if v["cle"] in vars_ and (v.get("source") or {}).get("type") == "generateur")
+    except Exception:  # noqa: BLE001
+        gen = []
+    if gen:
+        morceaux.append(f" Données générées : {', '.join(gen)} prennent une valeur neuve à chaque test ({{{{gen:…}}}} du jeu, "
+                        "renouvelée par l'initialisation) : ne les fige jamais, ne les recrée pas dans le test ; un test qui "
+                        "les envoie avec succès crée une donnée réelle et porte le tag consomme_donnee.")
+    parcours.discard("")
+    autres = [b for b in bdd.lister() if b.get("parcours") in parcours and b["cle"] not in cles]
+    if autres:
+        morceaux.append(" Autres scénarios du même parcours (lis-les avant d'écrire un keyword, réutilise leurs étapes) : "
+                        + " ; ".join(f"{b['cle']} « {b['titre'][:80]} » ({b['statut']})" for b in autres[:8]) + ".")
+    return "".join(morceaux)
+
+
 def _bdd_par_cle_xray() -> dict[str, str]:
     """Clé Xray -> clé du scénario BDD (identiques pour un dépôt adopté ; sinon clé Xray retenue à la publication)."""
     from atelier.generation import bdd, conception
@@ -298,6 +335,11 @@ def automatiser(entree: str, reference: str, technologie: str = "", tests: list[
             texte = texte.replace("5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; ", "")
         titre = f"Automatiser ({techno}) : {p['libelle']} {reference if entree != 'libre' else ''} — {len(choisis)} test(s)".replace("  ", " ")
     cles = [t["cle"] for t in choisis]
+    if cles:
+        try:
+            texte += REGLES_CODE + reperes_pour_l_agent(cles)
+        except Exception:  # noqa: BLE001 — repères indisponibles : la consigne reste valable
+            texte += REGLES_CODE
     if reprise:  # reprise d'une automatisation échouée ou interrompue, depuis son écran de suivi
         texte += consigne_reprise(reprise)
         titre = f"Reprise · {titre}"

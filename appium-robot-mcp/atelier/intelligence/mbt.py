@@ -1802,7 +1802,8 @@ def _decrire(m, etats, trans, st, p: list[str], justification: str, strategie: s
     manquant += [f"Condition « {c['libelle']} » : {c['niveau']}." for c in conds if c["niveau"] not in cm.ETABLIS]
     fin = etats[sts[-1]] if sts else {}
     type_ = "negatif" if fin.get("type") in ("erreur", "systeme") and not cm.etabli(fin) or fin.get("type") == "erreur" else \
-        "alternatif" if any(trans[t].get("alternative") for t in p) else "principal"
+        "alternatif" if any(trans[t].get("alternative") for t in p) \
+        or any(etats[s].get("type") == "erreur" for s in sts[:-1]) else "principal"  # refusé puis corrigé : une variante
     prio = max((POIDS_PRIORITE.get(trans[t].get("priorite"), 1) for t in p), default=1)
     existants = sorted({s for s, ts in conception["par_scenario"].items() if set(p) <= set(ts)})
     apport = apport or set()

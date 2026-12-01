@@ -59,12 +59,15 @@ def nom_page(ref: str) -> str:
 
     if not ref:
         return "commun"
+    ref = ref.split(":", 1)[-1]  # « ecran:e_… » et « e_… » : le même écran, la même page
     try:
         e = carte.ecran(ref)
-        # nom métier validé, sinon module ; jamais le titre de l'écran (il peut contenir le nom du client connecté)
-        return projet.slug(e.get("nom") or e.get("module") or f"ecran_{e.get('id') or ref}", 50, "commun")
     except (KeyError, ValueError, RuntimeError):
-        return projet.slug(ref, 50, "commun")
+        return projet.slug(ref, 50, "commun")  # écran absent de la carte : la référence donnée est son nom
+    # nom métier validé, sinon module, sinon le nom proposé pendant la Discovery ; jamais le titre de l'écran (il peut
+    # contenir le nom du client connecté). Sans aucun nom : ecran_<id>, le même partout (page ET locators)
+    prop = next((p.get("nom") for p in e.get("propositions_nom") or [] if p.get("nom")), "")
+    return projet.slug(e.get("nom") or e.get("module") or prop or f"ecran_{e.get('id') or ref}", 50, "commun")
 
 
 def application() -> str:

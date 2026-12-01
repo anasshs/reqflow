@@ -195,6 +195,48 @@ def declencheur_erreur(etat: str, nominales: dict, par_variable: dict, verifs: l
     return out if (out["saisies"] or out["vider"] or out["message"]) else {}
 
 
+_SAISIE = re.compile(r"^(que )?je (renseigne|laisse|vide)\b", re.I)
+
+
+def conditions_realisees(etapes: list[dict]) -> list[dict]:
+    """Une condition du modèle (« Étant donné que formulaire complet… ») suivie des saisies qui la réalisent n'est pas une
+    étape : elle deviendrait un keyword sans action. Elle disparaît ; la première saisie prend « Quand » (une action après
+    un résultat). Une condition que rien ne réalise reste, à préciser par l'automaticien."""
+    out = []
+    for i, e in enumerate(etapes):
+        cond = e.pop("_condition", False)
+        suiv = etapes[i + 1] if i + 1 < len(etapes) else {}
+        if cond and _SAISIE.match(suiv.get("texte") or ""):
+            if suiv.get("mot") in ("Et", "Étant donné") and out:
+                suiv["mot"] = "Quand"
+            continue
+        if e.get("mot") == "Quand" and out and out[-1].get("mot") == "Quand":
+            e["mot"] = "Et"  # deux actions de suite : « Quand … Et … »
+        out.append(e)
+    return out
+
+
+def _variables_generees() -> set:
+    """Données dont la valeur est générée à chaque run (identifiant unique, e-mail) : un envoi accepté avec l'une d'elles
+    crée une donnée réelle dans l'application."""
+    try:
+        from atelier.discovery import donnees
+
+        return {v["cle"] for v in donnees.variables() if (v.get("source") or {}).get("type") == "generateur"}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def cree_donnee(etapes: list[dict], chemin: dict, m: dict) -> bool:
+    """Le scénario crée-t-il une donnée réelle à chaque run ? Il saisit une donnée générée (unique par run) et finit sur
+    un écran accepté (pas un refus) : le test doit être tagué consomme_donnee."""
+    fin = (m.get("etats") or {}).get((chemin.get("etats") or [""])[-1], {})
+    if fin.get("type") == "erreur" or not chemin.get("transitions"):
+        return False
+    generees = _variables_generees()
+    return any(e.get("variable") in generees for e in etapes if e.get("variable"))
+
+
 def _noms_variables() -> dict:
     try:
         from atelier.discovery import donnees
@@ -295,7 +337,8 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
         tr = T.get(x.get("transition") or "", {})
         if x.get("condition"):
             tr = next((T[k] for k in chemin["transitions"] if T[k].get("garde") == x["condition"]), {})
-            etapes.append({**bdd._etape(x.get("mot") or "Et", x["texte"], ecran=ecran(tr["de"]) if tr else ""), "a_confirmer": not x["sur"]})
+            etapes.append({**bdd._etape(x.get("mot") or "Et", x["texte"], ecran=ecran(tr["de"]) if tr else ""), "a_confirmer": not x["sur"],
+                           "_condition": True})
             continue
         if x["mot"] == "Quand":
             a = A.get(tr.get("action"), {})
@@ -352,6 +395,7 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
             etapes.append(bdd._etape("Et", tr["attendu_exigence"], ecran=ecran(tr["vers"]), resultat_attendu=tr["attendu_exigence"]))
         if cible.get("type") == "ecran" and tr.get("de") != tr.get("vers"):
             etapes += etapes_verifs(tr["vers"])  # ce que l'automaticien a vérifié sur cet écran
+    etapes = conditions_realisees(etapes)
     arrivee = m.get("arrivee") or ""
     if attendu and chemin.get("atteint_final") and chemin.get("type") == "principal" and chemin["transitions"] \
             and (not _plusieurs_fins(m) or chemin["etats"][-1] == arrivee):
@@ -384,7 +428,8 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
                                                                                           "chemin_complet": chemin.get("chemin_complet", "")},
             "scenarios": [{"id": bdd._id(), "nom": titre, "documentation": " ".join(chemin.get("documentation") or []),
                            "type": chemin["type"] if chemin["type"] in bdd.TYPES_SCENARIO else "principal",
-                           "tags": ["mbt"] + (["a_confirmer"] if chemin["manquant"] else []), "depuis": "", "etapes": etapes, **plan}]}
+                           "tags": ["mbt"] + (["a_confirmer"] if chemin["manquant"] else [])
+                           + (["consomme_donnee"] if cree_donnee(etapes, chemin, m) else []), "depuis": "", "etapes": etapes, **plan}]}
     if per.get("type") == "parcours":  # les US du parcours que CE scénario couvre (message de leurs critères, même sujet)
         from atelier.generation import liens_us
 

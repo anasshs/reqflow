@@ -634,7 +634,9 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
         # intégré par étape (« je vide le champ ${champ} »), jamais un keyword par valeur
         lignes_ex = lignes_des_exemples(s)
         corps = []
+        ecran_courant = ""  # une étape sans écran se passe sur l'écran de l'étape précédente : sa page la reçoit
         for e in s["etapes"]:
+            ecran_courant = e.get("ecran") or ecran_courant
             prefixe = MOTS_EN[e["type"]]
             x = rapprochement[e["id"]]
             nom_kw = re.sub(r"<(\w+)>", r"${\1}", e["texte"]) if lignes_ex else e["texte"]
@@ -643,7 +645,7 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
                 resources.add(kws[x["id"]]["fichier"])
             elif nom_kw not in a_creer:
                 a_creer.append(nom_kw)
-                ecran_de[nom_kw] = e.get("ecran") or ""
+                ecran_de[nom_kw] = e.get("ecran") or ecran_courant
                 etape_de[nom_kw] = {"type": e["type"], "locator": e.get("locator") or "", "jdd": e.get("jdd") or "",
                                     "texte": nom_kw, **({"predefinie": e["predefinie"]} if e.get("predefinie") else {})}
                 if x["proches"]:
@@ -700,7 +702,9 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
         resources.add(fin["fichier"])
     socle = (kws.get("initialiserletest") or kws.get("localiser") or {}).get("fichier", "")
     prep = pom.preparer(a_ecrire, inv, cible, socle if str(socle).endswith(".resource") else "",
-                        projet.slug(m.get("module") or m.get("titre") or m["cle"], 50, "general"), type_app=type_app)
+                        # étape sans écran : page du module, sinon du parcours — jamais nommée d'après le test
+                        projet.slug(m.get("module") or (m.get("parcours") or "").split(":", 1)[-1] or m.get("titre") or m["cle"], 50, "general"),
+                        type_app=type_app)
     imports = [f"Resource    {Path(os.path.relpath(projet.PROJECT_DIR / r, (projet.PROJECT_DIR / cible).parent)).as_posix()}"
                for r in sorted(resources | set(prep["imports"])) if r.endswith(".resource")]
     from atelier.generation import jeux_robot
