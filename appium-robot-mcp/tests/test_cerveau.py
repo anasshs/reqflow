@@ -12,7 +12,8 @@ DEMO = Path(__file__).resolve().parents[1] / "demo" / "banque_connexion"
 @pytest.fixture
 def demo(tmp_path, monkeypatch):
     d = tmp_path / "demo"
-    shutil.copytree(DEMO, d, ignore=shutil.ignore_patterns("results", "studio", "executions"))
+    # copie datée d'aujourd'hui (shutil.copy, pas copy2) : la fraîcheur du dépôt ne dépend pas de l'âge de la démo
+    shutil.copytree(DEMO, d, ignore=shutil.ignore_patterns("results", "studio", "executions"), copy_function=shutil.copy)
     pointer_projet(d, monkeypatch)
     monkeypatch.setenv("IA_FOURNISSEUR", "aucun")
     return d
