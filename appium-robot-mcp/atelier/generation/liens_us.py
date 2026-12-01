@@ -76,6 +76,8 @@ def scenarios_de_l_us(cle: str) -> list[dict]:
     for b in bdd.lister():
         m = bdd.charger(b["cle"]) or {}
         liees = set(m.get("us") or []) | set((m.get("mbt") or {}).get("related_user_story_ids") or [])
+        if not liees and m.get("parcours"):  # scénario écrit avant ce rapprochement : le lien est calculé à la lecture
+            liees = set(us_du_scenario(m, m["parcours"]))
         if cle in liees or f"user_story:{cle}" in liees:
             out.append({"cle": b["cle"], "titre": m.get("titre") or b.get("titre") or "", "statut": m.get("statut") or ""})
     return out
