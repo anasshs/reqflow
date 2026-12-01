@@ -442,8 +442,15 @@ def modele(genre: str, actuel: bool = False, app: str | None = None) -> tuple[st
     à compléter ; sans la section des règles, qui l'écraserait à l'import (elles se gèrent dans leur tableau)."""
     from pathlib import Path
 
+    if genre == "classeur":  # tout dans un classeur Excel (Écrans, Données, Parcours, Règles) : le plus simple hors atelier
+        from atelier.discovery import carte, classeur
+
+        nom_app = (carte.config_app(app) or {}).get("nom") or "application" if actuel else ""
+        suffixe = re.sub(r"[^a-z0-9]+", "_", nom_app.lower()).strip("_") if actuel else "modele"
+        return (f"connaissance_{suffixe or 'application'}.xlsx", classeur.exporter(actuel, app),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     if genre not in MODELES:
-        raise KeyError(f"Modèle inconnu : {genre} (profil, regles, regles-csv).")
+        raise KeyError(f"Modèle inconnu : {genre} (classeur, profil, regles, regles-csv).")
     nom, type_ = MODELES[genre]
     brut = (Path(__file__).resolve().parent / "modeles" / nom).read_bytes()
     if not (actuel and genre == "profil"):

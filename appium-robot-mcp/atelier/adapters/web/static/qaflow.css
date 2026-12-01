@@ -1122,3 +1122,13 @@ textarea.qf-cn-texte-coller { width: 100%; min-height: 170px; resize: vertical; 
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.55; white-space: pre; overflow-x: auto; }
 .qf-cn-apercu { margin: 4px 0 0; font-size: 12.5px; }
 .qf-cn-bilan { margin: 10px 0 0; font-size: 13px; }
+
+/* fichier hors ligne : replié, la saisie directe passe devant ; accès direct aux parcours */
+details.qf-cn-fichiers > summary { cursor: pointer; list-style: none; margin: 0; }
+details.qf-cn-fichiers > summary::-webkit-details-marker { display: none; }
+details.qf-cn-fichiers > summary::before { content: "▸ "; color: var(--accent-2); }
+details.qf-cn-fichiers[open] > summary::before { content: "▾ "; }
+details.qf-cn-fichiers:not([open]) { padding: 9px 14px; }
+.qf-cn-parcours-lien { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 4px 0 12px; padding: 10px 14px;
+  border: 1px solid var(--bord); border-radius: var(--rayon); }
+.qf-cn-parcours-lien > span { margin-right: auto; }

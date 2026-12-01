@@ -4443,13 +4443,15 @@
      d'origine est affiché tel quel. Écarts en tête. Une ligne s'ajoute ou s'importe (.csv, .xlsx) au même format. */
   const STATUT_CN = {"prouvé": "qf-ok", "observé": "qf-info", "attendu": "", "supposé": "qf-attente"};
   // Encadré « remplir hors de l'atelier » : télécharger le modèle → le remplir → l'importer (profil et règles)
-  const encadreFichier = (titre, aide, telecharger, remplir, importer) => `<div class="qf-cn-fichiers">
-      <div class="qf-cn-fichiers-tete"><b>${esc(titre)}</b><span class="qf-vide">${esc(aide)}</span></div>
+  // replié par défaut : la saisie directe dans QAFlow reste le chemin principal, le fichier est une option
+  const encadreFichier = (titre, aide, telecharger, remplir, importer) => `<details class="qf-cn-fichiers">
+      <summary class="qf-cn-fichiers-tete"><b>${esc(titre)}</b> <span class="qf-vide">(optionnel)</span></summary>
+      <p class="qf-vide" style="margin:8px 0 10px">${esc(aide)}</p>
       <ol class="qf-cn-pas">
         <li><span class="qf-cn-pas-n">1</span><span class="qf-cn-pas-c">${telecharger}</span></li>
         <li><span class="qf-cn-pas-n">2</span><span class="qf-cn-pas-c">${esc(remplir)}</span></li>
         <li><span class="qf-cn-pas-n">3</span><span class="qf-cn-pas-c">${importer}</span></li>
-      </ol></div>`;
+      </ol></details>`;
   const CN_FILTRE = {q: "", module: "", statut: "", type: ""};
   function tableRegles(R) {
     const l = R.regles || [];
@@ -4771,8 +4773,10 @@
   }
 
   async function ecranConnaissance() {
-    const [v, R, VV, RL] = await Promise.all([api("/api/connaissance"), api("/api/connaissance/regles").catch(() => ({regles: [], compte: {}})),
-      api("/api/connaissance/versions").catch(() => ({versions: [], a_revoir: []})), api("/api/releases").catch(() => [])]);
+    const [v, R, VV, RL, PL] = await Promise.all([api("/api/connaissance"), api("/api/connaissance/regles").catch(() => ({regles: [], compte: {}})),
+      api("/api/connaissance/versions").catch(() => ({versions: [], a_revoir: []})), api("/api/releases").catch(() => []),
+      api("/api/qaflow/parcours").catch(() => null)]);
+    S.cnNbParcours = PL == null ? "?" : (Array.isArray(PL) ? PL : (PL.parcours || [])).length;
     S.connaissance = v;
     S.versionsConnaissance = VV;
     S.releasesCn = Array.isArray(RL) ? RL : (RL.releases || []);
@@ -4800,11 +4804,14 @@
         <button type="button" class="qf-lien-bouton qf-danger" data-retirer-ligne title="Retirer">✕</button></div>`;
     const decrire = `<p class="qf-vide" style="margin-top:0">Ce que tu sais déjà de l'application. Tout est facultatif : l'agent s'en sert pendant la Discovery
         (écrans nommés d'office, données à saisir, règles à vérifier), et l'observation le confirme ou le contredit.</p>
-      ${encadreFichier("Remplir le profil hors de l'atelier", "Un seul fichier par application : écrans, données, technique (chaque section importée remplace celle de l'atelier) et cadrage des parcours (créés ou complétés, jamais effacés).",
-        `<a class="qf-bouton qf-petit" href="/api/connaissance/modele/profil?actuel=true" download>Télécharger le profil actuel</a>
-         <a class="qf-lien" href="/api/connaissance/modele/profil" download>ou le modèle vide</a>`,
-        "Remplis-le dans ton éditeur : le guide est en tête du fichier (YAML).",
-        `<label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer">Importer le fichier<input type="file" id="qf-cn-fichier" accept=".yaml,.yml,.json" hidden></label>`)}
+      <div class="qf-cn-parcours-lien"><span>Parcours à tester : <b>${S.cnNbParcours ?? "…"}</b></span>
+        <a class="qf-bouton qf-petit" href="#ajouter">⊕ Préparer un parcours</a><a class="qf-lien" href="#parcours">Voir les parcours</a></div>
+      ${encadreFichier("Préparer hors ligne avec un fichier Excel", "Un seul classeur pour toute l'application : onglets Écrans, Données, Parcours et Règles, avec un onglet Guide. L'import ajoute ou complète : rien n'est supprimé, une cellule vide ne vide rien, aucune valeur de secret n'est lue.",
+        `<a class="qf-bouton qf-petit" href="/api/connaissance/modele/classeur?actuel=true" download>Télécharger la connaissance actuelle</a>
+         <a class="qf-lien" href="/api/connaissance/modele/classeur" download>ou le modèle vide</a>`,
+        "Remplis les onglets dans Excel (l'onglet « Guide » explique chaque colonne).",
+        `<label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer">Importer le fichier<input type="file" id="qf-cn-fichier" accept=".xlsx,.yaml,.yml,.json" hidden></label>
+         <small class="qf-vide">Avancé : <a class="qf-lien" href="/api/connaissance/modele/profil?actuel=true" download>profil en YAML</a></small>`)}
       <form id="qf-cn-form">
         <h4>Écrans attendus <small class="qf-vide">— un écran observé à cette adresse (web), cette activité ou avec ce repère visible (mobile) prend ce nom et ce module</small></h4>
         ${blocCollerEcrans(c)}
@@ -4956,12 +4963,25 @@
       if (!fichier) return;
       err("");
       try {
-        const r = await api("/api/connaissance/importer", {method: "POST", body: {texte: await fichier.text()}});
+        let r;
+        if (/\.xlsx$/i.test(fichier.name)) {  // classeur Excel : envoyé tel quel (base64), l'atelier lit ses onglets
+          const octets = new Uint8Array(await fichier.arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < octets.length; i += 0x8000) bin += String.fromCharCode(...octets.subarray(i, i + 0x8000));
+          r = await api("/api/connaissance/importer", {method: "POST", body: {nom: fichier.name, base64: btoa(bin)}});
+        } else {
+          r = await api("/api/connaissance/importer", {method: "POST", body: {texte: await fichier.text()}});
+        }
         await afficher();
-        const pi = r.parcours_importes;  // parcours : créés ou complétés, jamais remplacés — le bilan reste affiché
-        const bilan = [`Profil importé depuis « ${fichier.name} ».`,
+        const cl = r.classeur || {};
+        const pi = r.parcours_importes || cl.parcours;  // parcours : créés ou complétés, jamais remplacés — le bilan reste affiché
+        const bilan = [`Importé depuis « ${fichier.name} ».`,
+          cl.ecrans ? `Écrans : ${cl.ecrans.ajoutes} ajouté(s), ${cl.ecrans.completes} complété(s).` : "",
+          cl.donnees ? `Données : ${cl.donnees.ajoutees} ajoutée(s), ${cl.donnees.completees} complétée(s)${(cl.donnees.secrets_ignores || []).length ? ` (valeur de secret ignorée : ${cl.donnees.secrets_ignores.join(", ")})` : ""}.` : "",
+          cl.regles ? `Règles : ${cl.regles.ajoutees} ajoutée(s), ${cl.regles.ignorees} déjà présente(s).` : "",
           pi ? `Parcours : ${pi.crees.length} créé(s), ${pi.completes.length} complété(s), ${pi.inchanges.length} inchangé(s).` : ""].filter(Boolean).join(" ");
         const zone = document.querySelector(".qf-cn-fichiers");
+        if (zone) zone.open = true;  // redessiné replié : rouvert pour montrer le bilan
         if (zone) zone.insertAdjacentHTML("beforeend", `<p class="qf-cn-bilan" role="status">${esc(bilan)}
           ${pi && pi.erreurs.length ? `<br><span class="qf-erreur">${pi.erreurs.map(esc).join("<br>")}</span>` : ""}
           ${pi && (pi.crees.length || pi.completes.length) ? ` <a class="qf-lien" href="#parcours">Voir les parcours</a>` : ""}</p>`);

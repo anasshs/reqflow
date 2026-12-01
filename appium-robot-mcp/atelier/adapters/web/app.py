@@ -1767,7 +1767,12 @@ async def connaissance_importer(req: Request):
     b = await req.json()
     nom = str(b.get("nom") or "")
     if nom.lower().endswith((".csv", ".xlsx")):
-        return await asyncio.to_thread(_call, profil.importer_tableau, nom, base64.b64decode(str(b.get("base64") or "")))
+        brut = base64.b64decode(str(b.get("base64") or ""))
+        from atelier.discovery import classeur
+
+        if nom.lower().endswith(".xlsx") and classeur.est_classeur_connaissance(brut):  # classeur complet : ajoute ou complète
+            return {"classeur": await asyncio.to_thread(_call, classeur.importer, brut)}
+        return await asyncio.to_thread(_call, profil.importer_tableau, nom, brut)
     return await asyncio.to_thread(_call, profil.importer, str(b.get("texte") or ""))
 
 
