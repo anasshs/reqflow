@@ -1811,6 +1811,9 @@ async def qaflow_travail_agent(did: str):
                 t["action_en_cours"] = e.get("intention") or e.get("phrase") or e.get("nom") or ""
                 break
     r["actif"] = time.time() - (state.get("dernier_mcp") or 0) < 120
+    from atelier.generation import perimetre as _perimetre
+
+    r["bdd_proposes"] = await asyncio.to_thread(_call, _perimetre.bdd_proposes, did)  # scénarios corrigés proposés par l'agent
     # action de l'agent qui attend une confirmation (Discovery assistée) : à trancher ici aussi, pas seulement sur l'écran de la session
     r["confirmations"] = []
     if r["demande"]["etat"] == "en_cours":
@@ -5312,6 +5315,14 @@ async def automatisation_suivis():
     return await asyncio.to_thread(_call, suivi_automatisation.lister)
 
 
+@app.post("/api/connaissance/liens/proposer")
+async def connaissance_liens_proposer():
+    """Propose les liens scénario ↔ vérification pour tous les scénarios (à confirmer par le QA ; rien n'est prouvé ici)."""
+    from atelier.generation import liens_verifications
+
+    return await asyncio.to_thread(_call, liens_verifications.proposer)
+
+
 @app.get("/api/connaissance/versions")
 async def connaissance_versions():
     """Connaissance par version de l'application (instantanés) et règles à revérifier après une release."""
@@ -5351,6 +5362,15 @@ async def connaissance_lever(req: Request):
 
     b = await req.json()
     return await asyncio.to_thread(_call, cv.lever, str(b.get("regle") or ""))
+
+
+@app.post("/api/automatisation/bdd-propose/{did}")
+async def automatisation_appliquer_bdd(did: str, req: Request):
+    """L'automaticien applique le scénario BDD corrigé que l'agent a proposé pour cette demande."""
+    from atelier.generation import perimetre
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, perimetre.appliquer_bdd_propose, did, str(b.get("cle") or ""))
 
 
 @app.post("/api/automatisation/reprendre/{did}")

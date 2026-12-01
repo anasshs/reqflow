@@ -211,6 +211,19 @@ def _us_perimetre(g, type_: str, nid: str) -> list[str]:
     return []
 
 
+def us_du_parcours(nid: str, g=None) -> list[str]:
+    """Clés des US que couvre un parcours : celles qui lui sont liées, et les US filles des epics qui lui sont liés (lier
+    l'epic vaut pour toutes ses US). Sert à la traçabilité scénario ↔ US ; le modèle, lui, n'en reçoit pas les critères."""
+    g = g or _graphe()
+    N = g.noeuds
+    if nid not in N:
+        return []
+    directes = {r.de for r in g.entrants(nid) if r.type == "associe_a" and N[r.de].type == "user_story"}
+    epics = [r.de for r in g.entrants(nid) if r.type == "associe_a" and N[r.de].type == "epic"]
+    filles = {r.vers for e in epics for r in g.sortants(e) if r.type == "contient" and N[r.vers].type == "user_story"}
+    return sorted(u.split(":", 1)[1] for u in directes | filles)
+
+
 def _criteres_us(g, us_id: str) -> list[str]:
     from atelier.discovery.intelligence_app import criteres
 
@@ -940,6 +953,15 @@ def _actifs(m: dict, mode: str) -> tuple[dict, dict]:
         if t.get("garde") and not trans[g].get("garde"):
             trans[g] = {**trans[g], "garde": t["garde"], "issue": t.get("issue") or "vraie"}
         trans.pop(k)
+    # boucle sur l'écran (« le formulaire reste affiché ») qui double un refus modélisé comme état d'erreur : même
+    # départ, même action, même condition. Le refus garde l'état d'erreur (son message, sa correction) ; la boucle
+    # proposerait le même test une seconde fois, sans résultat attendu.
+    def _sign(t):
+        a = m["actions"].get(t.get("action") or "", {})
+        return (t["de"], cm.slug(str(a.get("cle") or a.get("libelle") or t.get("action") or ""), 80), t.get("garde") or "", t.get("issue") or "")
+
+    refus = {_sign(t) for t in trans.values() if etats[t["vers"]].get("type") == "erreur" and t.get("garde")}
+    trans = {k: t for k, t in trans.items() if not (t["de"] == t["vers"] and t.get("garde") and _sign(t) in refus)}
     # écran d'arrivée choisi pour le parcours : le parcours s'arrête là, rien n'est proposé au-delà
     arrivee = m.get("arrivee") or ""
     if arrivee in etats:
@@ -1369,6 +1391,14 @@ def _nom_dans_locator(a: dict) -> str:
     return ""
 
 
+# Libellés d'éléments en « -er » qui ne sont pas des verbes français : « Register » n'est pas « je registe »
+_PAS_UN_VERBE = frozenset("""register order filter transfer customer user footer header banner number other enter answer offer partner
+    manager browser server power cover master never under after later member letter center computer newsletter folder reminder
+    consumer provider helper viewer player owner seller buyer reader writer loader checker picker slider poster trigger buffer
+    counter printer scanner router carrier courier cashier dossier panier papier premier dernier fichier clavier calendrier
+    courrier atelier particulier financier""".split())
+
+
 def _je(verbe_phrase: str) -> str:
     """« saisir la référence puis valider » -> « je saisis la référence puis je valide »."""
     morceaux = []
@@ -1377,7 +1407,7 @@ def _je(verbe_phrase: str) -> str:
         v = mots[0].lower()
         if v in _VERBES_IR:
             c = _VERBES_IR[v]
-        elif v.endswith("er") and len(v) > 3:
+        elif v.endswith("er") and len(v) > 3 and v not in _PAS_UN_VERBE:
             c = v[:-2] + "e"
         else:
             morceaux.append(bout)
@@ -1527,7 +1557,8 @@ def action_lisible(a: dict, evenement: str = "", m: dict | None = None) -> str:
     return "je touche l'écran" if lib == "Toucher l'écran" else f"je touche « {lib} »"
 
 
-_NOMS_DE_GESTE = {"retrait": "je retire", "modification": "je modifie", "suppression": "je supprime", "ajout": "j'ajoute",
+_NOMS_DE_GESTE = {"envoi": "j'envoie", "soumission": "je soumets", "correction": "je corrige", "ouverture": "j'ouvre",
+                   "retrait": "je retire", "modification": "je modifie", "suppression": "je supprime", "ajout": "j'ajoute",
                    "validation": "je valide", "sélection": "je sélectionne", "selection": "je sélectionne", "annulation": "j'annule",
                    "confirmation": "je confirme", "fermeture": "je ferme", "choix": "je choisis", "activation": "j'active",
                    "désactivation": "je désactive", "consultation": "je consulte", "recherche": "je recherche"}
@@ -1550,6 +1581,17 @@ def _geste_nomme(bas: str) -> str:
     m = re.match(r"^retour (au |aux |à la |à l'|à |en |vers )(.+)$", b)
     if m:
         return f"je reviens {m.group(1)}{m.group(2)}"
+    m = re.match(r"^nouvel(?:le)? (.+)$", b)
+    if m:  # « nouvel envoi du formulaire » -> « j'envoie de nouveau le formulaire »
+        suite = m.group(1)
+        g = next((v + suite[len(d):] for d, v in (("saisie de la ", "je saisis la "), ("saisie du ", "je saisis le "), ("saisie des ", "je saisis les "),
+                                                   ("saisie de ", "je saisis ")) if suite.startswith(d)), "") or _geste_nomme(suite)
+        if g:
+            mots = g.split(" ", 2) if g.startswith("je ") else [""] + g.split(" ", 1)
+            verbe, reste = (f"je {mots[1]}" if g.startswith("je ") else mots[1]), (mots[2] if len(mots) > 2 else "")
+            return f"{verbe} de nouveau {reste}".rstrip()
+    if b.startswith("saisie "):  # « saisie d'un nouvel identifiant, du mot de passe… » : laissé aux règles « saisie de … »
+        return ""
     mot, _, reste = b.partition(" ")
     verbe = _NOMS_DE_GESTE.get(mot)
     if not verbe or not reste:
@@ -1574,6 +1616,24 @@ def titre_metier(m: dict, sts: list[str], p: list[str], conds: list[dict], appor
     etats, trans = m["etats"], m["transitions"]
     if not sts:
         return "Parcours vide"
+    erreurs = [x for x in sts if etats[x].get("type") == "erreur"]
+    if erreurs:  # le cas existe pour CE refus : c'est lui qui le nomme (trois refus = trois titres distincts dès le début)
+        noms = [nom_lisible(etats[x]) for x in erreurs]  # « Inscription refusée : identifiant déjà utilisé »
+        tete = noms[-1].split(" : ", 1)[0] if " : " in noms[-1] else "Refus"
+        motifs = [n.split(" : ", 1)[1] if " : " in n else n for n in noms]
+        if len(motifs) == 1:
+            titre = f"{motifs[0][:1].upper() + motifs[0][1:]} : {tete[:1].lower() + tete[1:]}"
+        elif len(set(motifs)) == 1:  # le même refus deux fois : le nouvel envoi est encore refusé
+            titre = f"{motifs[0][:1].upper() + motifs[0][1:]} : {tete[:1].lower() + tete[1:]}, puis de nouveau au nouvel envoi"
+        else:  # un refus, puis un autre : les deux motifs, dans l'ordre
+            suite = [x for i, x in enumerate(motifs) if i == 0 or x != motifs[i - 1]]
+            titre = f"{suite[0][:1].upper() + suite[0][1:]}, puis {', puis '.join(suite[1:])} : {tete[:1].lower() + tete[1:]} à chaque envoi"
+        return (titre if sts[-1] == erreurs[-1] else f"{titre}, puis acceptée après correction")[:160]
+    fin0 = etats[sts[-1]]
+    if fin0.get("type") == "metier" and len(sts) > 1:  # parcours qui aboutit à un état métier : son objectif
+        base = re.sub(r"^(Parcours|Module|Fonctionnalité)\s+", "", str(m.get("nom") or "")).strip()
+        nf = nom_lisible(fin0)
+        return (f"{base} : {nf[:1].lower() + nf[1:]}" if base else nf)[:160]
     nouvelles = [x for x in p if apport and x in apport]
     if nouvelles and len(p) > 1:  # le cas existe pour CETTE transition jamais testée : c'est elle qui le nomme
         tn = trans[nouvelles[-1]]  # la plus proche de la fin : la plus distinctive
@@ -1602,6 +1662,37 @@ def titre_metier(m: dict, sts: list[str], p: list[str], conds: list[dict], appor
     if cond:
         titre += f" — si « {cond['libelle'][:60]} » {'n’est pas vrai' if cond['issue'] == 'fausse' else ''}".rstrip()
     return titre[:160]
+
+
+def documentation_cas(m: dict, sts: list[str], p: list[str], conds: list[dict]) -> list[str]:
+    """Ce que fait le test, en quelques lignes lisibles par un non-automaticien : ce qu'il vérifie, d'où il part, son
+    déroulé (gestes clés) et le résultat attendu. Tiré du modèle seulement : rien n'est inventé."""
+    E, T, A = m["etats"], m["transitions"], m["actions"]
+    if not sts:
+        return []
+    fin = nom_lisible(E[sts[-1]])
+    erreurs = [x for x in sts if E[x].get("type") == "erreur"]
+    if erreurs:
+        refus = " puis « ".join(dict.fromkeys(nom_lisible(E[x]) for x in erreurs)).replace(" puis « ", " », puis « ")
+        repete = len(erreurs) > 1 and len({nom_lisible(E[x]) for x in erreurs}) == 1
+        lignes = [f"Vérifie le refus « {refus} »" + (" (encore refusé au nouvel envoi)" if repete else "")
+                  + (", puis que la correction est acceptée." if sts[-1] != erreurs[-1] else ".")]
+    else:
+        lignes = [f"Vérifie que le parcours aboutit à « {fin} »."]
+    lignes.append(f"Départ : {nom_lisible(E[sts[0]])}.")
+    gestes = []
+    for t in p:
+        g = libelle_action(m, A.get(T[t].get("action"), {}) or {}, T[t].get("evenement") or "").strip()
+        if g and (not gestes or gestes[-1] != g):
+            gestes.append(g)
+    if gestes:
+        lignes.append("Déroulé : " + " → ".join(gestes[:6]) + (" → …" if len(gestes) > 6 else "") + ".")
+    situations = [c["libelle"][:160] + (" (non remplie)" if c.get("issue") == "fausse" else "") for c in conds if c.get("libelle")]
+    if situations:
+        lignes.append("Situation : " + " ; ".join(dict.fromkeys(situations)) + ".")
+    post = str(T[p[-1]].get("postconditions") or "").strip() if p else ""
+    lignes.append(f"Résultat attendu : {post or fin}".rstrip(".") + ".")
+    return lignes
 
 
 def etapes_lisibles(m: dict, sts: list[str], p: list[str]) -> list[dict]:
@@ -1738,6 +1829,7 @@ def _decrire(m, etats, trans, st, p: list[str], justification: str, strategie: s
     titre = " → ".join(court) + (f" (si « {cond_finale['libelle'][:70]} » {'non remplie' if cond_finale['issue'] == 'fausse' else 'remplie'})"
                                  if cond_finale else "")
     return {"id": pid, "titre": titre_metier(m, sts, p, conds, apport), "titre_chemin": titre, "chemin_complet": " → ".join(noms),
+            "documentation": documentation_cas(m, sts, p, conds),
             "etapes": etapes_lisibles(m, sts, p), "points": points_a_confirmer(m, sts, p),
             "pas": [{"libelle": (lambda x: x[:1].upper() + x[1:])(libelle_action(m, m["actions"].get(trans[t].get("action"), {}) or {},
                                                                                 trans[t].get("evenement") or "")) or "Étape",
@@ -2831,17 +2923,23 @@ def _pre_post(m: dict, auth: set) -> None:
         t["preconditions_liste"], t["postconditions_liste"] = pre, post
 
 
+_NON_CONNECTE = re.compile(r"(?i)non connect|non authentifi|d[ée]connect|visiteur|anonyme|logged out")
+
+
 def _apres_authentification(m: dict) -> set:
     """États atteints APRÈS un écran d'authentification (connexion, login) : ils supposent un utilisateur authentifié."""
     succ: dict = {}
     for t in m["transitions"].values():
         succ.setdefault(t["de"], set()).add(t["vers"])
+    # l'état initial est celui de l'ouverture de l'application : il n'exige jamais d'être authentifié, même si un cycle
+    # (déconnexion → accueil) y ramène depuis un écran de connexion
+    initiaux = {k for k, e in m["etats"].items() if e.get("initial")}
     vus, file = set(), [k for k, e in m["etats"].items() if AUTH.search(e.get("nom", "")) and e.get("type") == "ecran"]
     file = [y for x in file for y in succ.get(x, ())]
     while file:
         x = file.pop()
-        if x in vus or AUTH.search(m["etats"].get(x, {}).get("nom", "")):
-            continue
+        if x in vus or x in initiaux or AUTH.search(m["etats"].get(x, {}).get("nom", "")) or _NON_CONNECTE.search(m["etats"].get(x, {}).get("nom", "")):
+            continue  # « Visiteur non connecté », « Déconnecté » : l'état dit lui-même qu'on n'est pas authentifié
         vus.add(x)
         file += list(succ.get(x, ()))
     return vus

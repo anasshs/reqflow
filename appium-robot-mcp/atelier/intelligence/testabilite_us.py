@@ -617,7 +617,13 @@ def detail(cle: str) -> dict:
 
     from atelier.intelligence import us_connaissance
 
-    return {**u, "cas": cas, "politique": e, "journal": journal(cle, 50), "granularite": granularite_tests.indicateur(u),
+    try:  # scénarios du parcours (issus du modèle) qui couvrent cette US : à rapprocher de ses cas de test
+        from atelier.generation import liens_us
+
+        scenarios = liens_us.scenarios_de_l_us(cle)
+    except Exception:  # noqa: BLE001 — la fiche s'affiche même sans le dépôt des scénarios
+        scenarios = []
+    return {**u, "scenarios_parcours": scenarios, "cas": cas, "politique": e, "journal": journal(cle, 50), "granularite": granularite_tests.indicateur(u),
             "ia": fournisseur_ia.etat(), "ia_etat": etat_ia(u), "sujet": us_connaissance.contexte(u, _us())}
 
 

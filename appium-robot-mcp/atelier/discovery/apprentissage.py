@@ -76,10 +76,11 @@ def proposer(nature: str, libelle: str, ecran: str = "", description: str = "", 
         from atelier.intelligence import patrimoine_xray
 
         cle = (exigence or libelle).strip().upper()
-        pat = patrimoine_xray.charger() or {"exigences": []}
-        x = next((x for x in pat.get("exigences", []) if x["cle"] == cle), None)
+        from atelier.discovery import parcours_utilisateur
+
+        x = parcours_utilisateur._exigences_locales().get(cle)
         if not x:
-            raise KeyError(f"Exigence {cle} absente de la copie locale Jira : synchroniser d'abord.")
+            raise KeyError(f"Exigence {cle} absente de la copie locale Jira et des US suivies : synchroniser ou récupérer l'US d'abord.")
         r = declarations.ajouter_relation(f"{x['type']}:{cle}", nid_ecran, "impacte", auteur="ia", source=source)
         out.update(id=r["id"])
     else:

@@ -216,6 +216,7 @@ def _verification(regle_id: str, x: dict, cles_bdd: set | None = None) -> dict |
             "texte": texte, "statut": statut, "preuve": preuve,
             "scenarios": scen,                                                         # liens CONFIRMÉS par le QA : comptent pour la preuve
             "proposes": [c for c in dict.fromkeys(prop) if c not in scen][:20],        # liens proposés par l'agent : à confirmer
+            "ecartes": [str(c) for c in dict.fromkeys(x.get("ecartes") or []) if str(c).strip()][:40],  # liens refusés par le QA
             "ecart": " ".join(str(x.get("ecart") or "").split())[:300], "source": str(x.get("source") or "")[:60],
             "donnees": [re.sub(r"[^A-Z0-9_]", "", str(d).upper())[:60] for d in x.get("donnees") or [] if str(d).strip()][:10]}
 
@@ -244,7 +245,9 @@ def deposer_verifications(regle_id: str, verifications: list, source: str = "", 
         ancien = actuelles.get(v["id"])
         if ancien:
             v["scenarios"] = list(dict.fromkeys((ancien.get("scenarios") or []) + v["scenarios"]))
-            v["proposes"] = [c for c in dict.fromkeys((ancien.get("proposes") or []) + v["proposes"]) if c not in v["scenarios"]]
+            v["ecartes"] = list(dict.fromkeys((ancien.get("ecartes") or []) + (v.get("ecartes") or [])))
+            v["proposes"] = [c for c in dict.fromkeys((ancien.get("proposes") or []) + v["proposes"])
+                             if c not in v["scenarios"] and c not in v["ecartes"]]
             if ancien.get("statut") == "observé" and v["statut"] == "supposé":
                 v.update(statut="observé", preuve=ancien.get("preuve", ""))
         actuelles[v["id"]] = v
@@ -383,8 +386,31 @@ def lier_scenario(regle_id: str, verification_id: str, cle: str, lier: bool = Tr
     l = [c for c in v.get("scenarios") or [] if c != cle]
     v["scenarios"] = l + ([cle] if lier else [])
     v["proposes"] = [c for c in v.get("proposes") or [] if c != cle]  # confirmé ou écarté : n'est plus une proposition
+    v["ecartes"] = [c for c in v.get("ecartes") or [] if c != cle] + ([] if lier else [cle])  # écarté : jamais reproposé
     _ecrire_verifications(p["verifications"], app)
     return v
+
+
+def proposer_liens(liens: list[dict], app: str | None = None) -> dict:
+    """Liens scénario ↔ vérification PROPOSÉS par l'atelier (generation/liens_verifications.py) : à confirmer par le QA,
+    ils ne comptent jamais pour la preuve. Un lien déjà confirmé ou écarté par le QA n'est pas reproposé."""
+    p = lire(app)
+    bilan = {"proposes": 0, "deja": 0, "ecartes": 0}
+    for x in liens or []:
+        v = next((y for y in p["verifications"].get(x.get("regle"), []) if y["id"] == x.get("verification")), None)
+        cle = str(x.get("scenario") or "")
+        if not v or not cle:
+            continue
+        if cle in (v.get("ecartes") or []):
+            bilan["ecartes"] += 1
+        elif cle in (v.get("scenarios") or []) or cle in (v.get("proposes") or []):
+            bilan["deja"] += 1
+        else:
+            v["proposes"] = (v.get("proposes") or []) + [cle]
+            bilan["proposes"] += 1
+    if bilan["proposes"]:
+        _ecrire_verifications(p["verifications"], app)
+    return bilan
 
 
 def _ecrire_verifications(verifs: dict, app: str | None = None):

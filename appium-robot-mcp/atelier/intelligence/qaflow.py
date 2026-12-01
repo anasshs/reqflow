@@ -781,7 +781,7 @@ def _regles_du_graphe(app: str) -> list[dict]:
         vus.add(cle)
         out.append({"id": i, "texte": texte, "module": module, "ecran": ecran, "type": "message" if observe else "règle", "statut": statut,
                     "source": source, "element": "", "cible": ecran or module, "origine": "graphe",
-                    "detail": desc[:300] if desc and desc != texte else ""})
+                    "detail": desc[:600] if desc and desc != texte else ""})
     return out
 
 
@@ -852,19 +852,41 @@ def observations_du_parcours(pid: str) -> list[str]:
         for r in regles_du_parcours(pid):
             if r.get("origine") == "graphe" and r["statut"] == "observé":
                 out.append(f"message observé sur « {r['ecran'] or '?'} » : « {r['texte'][:160]} »")
+            elif r.get("origine") == "graphe" and r.get("detail") and "bserv" in r["detail"]:
+                # constat rédigé par l'agent pendant une Discovery (proposition à valider) : ce qu'il a vu, mot pour mot
+                out.append(f"constat de la Discovery sur « {r['ecran'] or '?'} » (proposé par l'agent, à valider par la QA) : "
+                           f"{r['texte'][:140]} — {r['detail'][:300]}")
     except Exception:  # noqa: BLE001
         pass
     try:  # ce que l'agent a constaté pendant les dernières sessions de CE parcours (déroulé, exploration) : compte rendu
         from atelier.integrations import boite_cursor
 
         nom = pu._lire(pid).get("nom") or ""
-        faites = [d for d in boite_cursor._lire() if d.get("statut") == "terminée" and d.get("resultat")
-                  and str(d.get("titre") or "") in (f"Dérouler le parcours · {nom}", f"Explorer ce qui reste à vérifier · {nom}")]
+        def _de_ce_parcours(d: dict) -> bool:
+            if str(d.get("titre") or "") in (f"Dérouler le parcours · {nom}", f"Explorer ce qui reste à vérifier · {nom}"):
+                return True
+            discovery = any("discovery" in str(a) for a in d.get("attendus") or [])
+            return discovery and (str(d.get("ecran") or "").rstrip("/").endswith(f"parcours/{pid}") or pid in str(d.get("texte") or ""))
+
+        faites = [d for d in boite_cursor._lire() if d.get("statut") == "terminée" and d.get("resultat") and _de_ce_parcours(d)]
         for d in faites[-2:]:
             out.append(f"compte rendu de la session « {d['titre']} » ({str(d.get('fini') or '')[:16]}) :\n{str(d['resultat'])[:3500]}")
     except Exception:  # noqa: BLE001
         pass
     return out[:42]
+
+
+def _ecrans_observes_du_parcours(pid: str) -> set:
+    """Noms (normalisés) des écrans que les sessions du parcours ont réellement traversés, lus dans la carte : ce que la
+    Discovery y a observé (messages, règles proposées par l'agent) concerne le parcours, même si le profil ne déclare
+    aucun écran attendu."""
+    from atelier.discovery import carte, parcours_utilisateur as pu, profil
+
+    try:
+        ids = set(pu._lire(pid).get("ecrans") or [])
+        return {profil._norm(e.get("nom") or e.get("titre") or "") for e in carte.ecrans() if e.get("id") in ids} - {""}
+    except Exception:  # noqa: BLE001 — carte illisible : seuls les écrans du profil comptent
+        return set()
 
 
 def regles_du_parcours(pid: str) -> list[dict]:
@@ -876,6 +898,7 @@ def regles_du_parcours(pid: str) -> list[dict]:
     ecrans = {profil._norm(e) for e in x.get("ecrans_attendus") or []}
     modules = {profil._norm(m) for m in (x.get("perimetre") or {}).get("modules") or []}
     lignes = {profil._norm(l) for l in x.get("regles") or []}
+    ecrans |= _ecrans_observes_du_parcours(pid)
     out = []
     for r in regles_connaissance()["regles"]:
         if profil._norm(profil.ligne_regle(r)) in lignes or (r["ecran"] and profil._norm(r["ecran"]) in ecrans) \

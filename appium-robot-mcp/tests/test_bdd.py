@@ -186,3 +186,37 @@ def test_generation_sans_jeu_de_donnees_garde_le_bloc_initialisation(depot):
     g = bdd.generer_robot(m)
     assert "\n    [Tags]    DEMO-18\n    Initialiser Le Test\n    Given Se Connecter" in g["contenu"]
     assert "Initialiser Le Test" not in g["keywords_a_creer"]  # celui du socle est importé
+
+
+def test_plan_de_scenario_a_colonnes_de_valeurs_un_test_par_ligne_un_seul_keyword(depot):
+    """Plan du scénario « champ obligatoire manquant » (colonnes champ / message) : un test Robot par ligne, les valeurs de
+    la ligne dans les étapes, et UN keyword à argument intégré par étape (jamais un keyword par champ)."""
+    from atelier.generation import bdd
+
+    gherkin = """# language: fr
+Fonctionnalité: Inscription
+  Plan du scénario: Champ obligatoire manquant
+    Étant donné Se Connecter
+    Quand je vide le champ <champ>
+    Alors le message « <message> » s'affiche
+
+    Exemples:
+      | champ | message |
+      | prénom | Le prénom est obligatoire. |
+      | ville | La ville est obligatoire. |
+"""
+    m = bdd.creer("DEMO-31", depuis_xray={"gherkin": gherkin})
+    assert bdd.lignes_des_exemples(m["scenarios"][0]) == [{"champ": "prénom", "message": "Le prénom est obligatoire."},
+                                                          {"champ": "ville", "message": "La ville est obligatoire."}]
+    g = bdd.generer_robot(m)
+    assert "Champ obligatoire manquant — prénom" in g["contenu"] and "Champ obligatoire manquant — ville" in g["contenu"]
+    assert "When je vide le champ prénom" in g["contenu"] and "Then le message « La ville est obligatoire. » s'affiche" in g["contenu"]
+    assert "<champ>" not in g["contenu"].split("*** Keywords ***")[0]
+    assert "je vide le champ ${champ}" in g["keywords_a_creer"] and "le message « ${message} » s'affiche" in g["keywords_a_creer"]
+    assert not [k for k in g["keywords_a_creer"] if "prénom" in k or "ville" in k]
+
+
+def test_tableau_d_exemples_de_jeux_n_est_pas_un_tableau_de_valeurs():
+    from atelier.generation import bdd
+
+    assert bdd.lignes_des_exemples({"exemples": ["| jeu |", "| client_a |"]}) == []

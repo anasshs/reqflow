@@ -1047,3 +1047,13 @@ body.qf-plein .qf-gt-fiche { max-height: 94vh; }
 .qf-cn-ligne[hidden], tbody[data-cn-regle][hidden] { display: none !important; }
 .qf-pager { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; }
 .qf-cn-coller > summary { cursor: pointer; color: var(--accent, #6c8cff); margin: 6px 0; }
+
+/* MBT : documentation d'un cas proposé (ce que fait le test) */
+.qf-cas-doc { margin: 4px 0 6px; color: var(--texte-2); font-size: 13px; line-height: 1.45; }
+
+/* MBT : scénarios créés avant le choix du point de départ */
+.qf-perimes { border-left: 3px solid var(--orange, #f59e0b); margin-bottom: 10px; }
+
+/* Écran de l'agent : scénario corrigé proposé */
+.qf-bdd-propose { border-left: 3px solid var(--accent, #6c8cff); margin-bottom: 12px; }
+.qf-bdd-propose pre { max-height: 320px; overflow: auto; }

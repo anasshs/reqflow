@@ -1124,7 +1124,11 @@
     const base = `#parcours/${encodeURIComponent(p.id)}`;
     const contenu = {
       apercu: () => `<div class="qf-grille2"><div class="qf-carte"><h3>Cadrage</h3>
-          <dl class="qf-dl"><dt>Objectif</dt><dd>${esc(p.objectif || "—")}</dd><dt>Point de départ</dt><dd>${esc(p.point_depart || "—")}${(p.acces_depart || {}).ecran ? `<br><small class="qf-vide">${(p.acces_depart.trouve && p.acces_depart.etapes.length)
+          <dl class="qf-dl"><dt>Objectif</dt><dd>${esc(p.objectif || "—")}</dd><dt>Point de départ</dt><dd>${esc(p.point_depart || "—")}${p.ecrans.filter(e => e.connu).length ? `<br>
+            <select class="qf-champ" id="qf-pu-depart" data-pid="${esc(p.id)}" aria-label="Écran de départ du parcours" title="L'écran où le parcours commence : c'est l'état initial du modèle (MBT) et le début des scénarios">
+              <option value="">${p.point_depart_ecran ? "— retirer l'écran de départ —" : "Choisir l'écran de départ…"}</option>
+              ${p.ecrans.filter(e => e.connu).map(e => `<option value="${esc(e.id)}" ${e.id === p.point_depart_ecran ? "selected" : ""}>${esc(e.nom || e.titre || e.id)}${e.titre && e.titre !== e.nom ? " · " + esc(e.titre) : ""}</option>`).join("")}</select>
+            ${p.point_depart_ecran ? "" : '<br><small class="qf-vide">Sans écran de départ, le modèle (MBT) n\u2019a pas d\u2019état initial : les scénarios partent de la fin de la dernière session.</small>'}` : ""}${(p.acces_depart || {}).ecran ? `<br><small class="qf-vide">${(p.acces_depart.trouve && p.acces_depart.etapes.length)
             ? "L'IA y va par : " + esc([p.acces_depart.depuis, ...p.acces_depart.etapes.map(x => x.vers)].join(" → ")) : esc(p.acces_depart.note || "")}</small>` : ""}</dd>
           <dt>Résultat attendu (arrêt)</dt><dd>${esc(p.resultat_attendu || "—")}</dd><dt>Qui navigue</dt><dd>${esc((p.pilotes || {})[p.pilote] || p.pilote || "—")}</dd><dt>Cible</dt><dd>${esc([p.plateforme, p.environnement].filter(Boolean).join(" · ") || "—")}</dd>
           <dt>Profil de données</dt><dd>${esc(p.profil_donnees || "—")}</dd></dl>
@@ -1455,7 +1459,15 @@
         : '<p class="qf-vide" style="margin:0 0 6px">Sans module, l\u2019agent ne reçoit que l\u2019US.</p>'}
       <div class="qf-boutons">${r.module && r.source !== "confirmé" ? `<button type="button" class="qf-bouton qf-petit" data-us-module="${esc(r.module)}">Confirmer « ${esc(r.module)} »</button>` : ""}
         <select class="qf-champ" id="qf-us-module-choix" aria-label="Choisir le module"><option value="">Changer de module…</option>${choix.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}<option value="__autre">Autre…</option><option value="__aucun">Aucun module</option></select></div>
-      ${blocParcoursUs(s)}</section>`;
+      ${blocParcoursUs(s)}${blocScenariosUs(u)}</section>`;
+  }
+  // Scénarios du parcours (issus du modèle) qui couvrent déjà cette US : à rapprocher de ses cas de test, pour ne pas écrire deux fois le même.
+  function blocScenariosUs(u) {
+    const l = u.scenarios_parcours || [];
+    if (!l.length) return "";
+    return `<p style="margin:12px 0 4px">Scénarios du parcours qui couvrent cette US : <b>${l.length}</b></p>
+      <ul class="qf-liste-simple" style="margin:0 0 4px">${l.map(x => `<li><a class="qf-lien" href="#design/${encodeURIComponent(x.cle)}">${esc(x.titre || x.cle)}</a> <span class="qf-statut ${x.statut === "validé" ? "qf-ok" : "qf-attente"}">${esc(x.statut || "brouillon")}</span></li>`).join("")}</ul>
+      <p class="qf-vide" style="margin:0">Avant d'écrire un cas pour cette US, vérifie qu'un de ces scénarios ne le fait pas déjà.</p>`;
   }
   function blocParcoursUs(s) {
     const r = s.parcours || {parcours: "", nom: "", source: "aucun", raison: "", candidats: []}, k = s.connaissance_parcours || {};
@@ -2440,6 +2452,10 @@
         <button type="button" role="tab" data-vue-mbt="cas" aria-selected="${S.vueMbt === "cas"}">Cas proposés (${chemins.length})</button></div>
       <div data-vue="graphe" ${S.vueMbt === "cas" ? "hidden" : ""}>${ca ? carteMbt(ca) : vide("Graphe indisponible.")}</div>
       <div data-vue="cas" ${S.vueMbt === "cas" ? "" : "hidden"}>
+      ${((an && an.perimes) || []).length ? `<div class="qf-carte qf-perimes" role="status"><b>${an.perimes.length} scénario(s) partent de l'ancien point de départ</b>
+        <p class="qf-vide" style="margin:4px 0">Ils ont été créés avant le choix de l'état initial du modèle : ils ne commencent pas à l'ouverture de l'application. À écarter, ou à régénérer depuis les cas proposés ci-dessous.</p>
+        ${an.perimes.map(x => `<div class="qf-ligne"><span><a class="qf-lien" href="#design/${encodeURIComponent(x.cle)}">${esc(x.titre || x.cle)}</a>
+          <small class="qf-vide">part de « ${esc(x.depart)} » · ${esc(x.statut)}</small></span></div>`).join("")}</div>` : ""}
       <div class="qf-carte qf-propositions"><div class="qf-tache-tete"><h3 style="margin:0">Propositions de scénarios (${chemins.length}) ${brouillons ? `<span class="qf-statut">${brouillons} brouillon(s)</span>` : ""}
             ${valides ? `<span class="qf-statut qf-ok">${valides} validé(s)</span>` : ""} ${automatises ? `<span class="qf-statut qf-ok">${automatises} automatisé(s)</span>` : ""}</h3>
           <div class="qf-ligne-form" style="margin:0">
@@ -2489,6 +2505,7 @@
     const sures = (c.etapes || []).filter(e => e.sur).length, conf = (c.etapes || []).length - sures;
     return `<div class="qf-cas-tete"><div class="qf-cas-icone ${cls}" aria-hidden="true">🗎<small>${lib}</small></div>
       <div class="qf-cas-texte"><div><b class="qf-cas-titre">${esc(c.titre)}</b> <span class="qf-prio ${pcls}">Priorité : ${plib}</span></div>
+        ${(c.documentation || []).length ? `<p class="qf-cas-doc">${c.documentation.map(esc).join("<br>")}</p>` : ""}
         <p><b>Couvre</b> : ${esc(c.couvre || String(c.valeur_ajoutee || "").replace(/^Couvre /, ""))}</p>
         <p class="qf-cas-compte"><span class="qf-pastille qf-sure-p"></span>${sures} étape(s) sûre(s) <small class="qf-vide">(vues pendant les runs)</small>
           <span class="qf-pastille qf-conf-p" style="margin-left:10px"></span>${conf} à confirmer${otpCas(c) ? ' <span style="margin-left:10px">⚠ demande un OTP valide</span>' : ""}</p></div>
@@ -4393,7 +4410,9 @@
     return `<div class="qf-cn-regles">
       <div class="qf-tache-tete"><p class="qf-vide" style="margin:0">Le texte d'origine reste la référence. L'IA découpe chaque règle en vérifications et les rapproche
         de l'observation (analyse MBT d'un parcours) ; une vérification est <b>prouvée</b> quand un scénario qui lui est lié est fiabilisé.</p>
-        <label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer;white-space:nowrap">Importer un tableau<input type="file" id="qf-cn-tableau" accept=".csv,.xlsx" hidden></label></div>
+        <span class="qf-boutons" style="flex-wrap:nowrap"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-liens" style="white-space:nowrap"
+            title="Propose, pour chaque scénario, les vérifications qu'il couvre (message vérifié, donnée déclenchante). Tu confirmes ensuite chaque lien : seul un lien confirmé compte pour « prouvé ».">Proposer les liens avec les scénarios</button>
+          <label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer;white-space:nowrap">Importer un tableau<input type="file" id="qf-cn-tableau" accept=".csv,.xlsx" hidden></label></span></div>
       ${l.length ? `<div class="qf-ts-defile"><table class="qf-ts qf-cn-table">
         <thead><tr><th>${opts("module", "Module", R.modules || [])}</th><th>Écran</th><th>${opts("type", "Type", R.types || [])}</th>
           <th><input type="search" class="qf-champ qf-ts-recherche" data-cn-filtre="q" placeholder="Énoncé… (rechercher)" value="${esc(CN_FILTRE.q)}"></th>
@@ -4456,6 +4475,15 @@
   function brancherRegles() {
     const R = S.regles || {regles: []}, errR = m => { const e = $("#qf-cn-regles-erreur"); if (e) { e.textContent = m; e.hidden = !m; } };
     filtrerRegles();
+    const bl = $("#qf-cn-liens");
+    if (bl) bl.onclick = async () => {
+      bl.disabled = true;
+      try {
+        const r = await api("/api/connaissance/liens/proposer", {method: "POST"});
+        alert(r.proposes ? `${r.proposes} lien(s) proposé(s) : ouvre une règle (▸) et confirme ceux qui sont justes.` : "Aucun nouveau lien à proposer.");
+        afficher();
+      } catch (e) { bl.disabled = false; errR(e.message); }
+    };
     document.querySelectorAll("[data-cn-deplier]").forEach(b => b.onclick = () => {
       const z = b.closest("tbody").querySelector(".qf-cn-verifs");
       z.hidden = !z.hidden; b.textContent = z.hidden ? "▸" : "▾"; b.setAttribute("aria-expanded", String(!z.hidden));
@@ -6139,13 +6167,19 @@
     const confirmations = (r.confirmations || []).map(a => carteAttente({attente: a, id: a.sid, mode: ""})
       .replace("<h3>", `<p class="qf-vide" style="margin:0 0 4px">L'agent est bloqué tant que tu n'as pas répondu (abandon après 3 min)${a.parcours
         ? ` · <a class="qf-lien" href="#session/${encodeURIComponent(a.parcours)}">voir la session</a>` : ""}</p><h3>`)).join("");
-    return `${confirmations}<div class="qf-grille-agent">
+    const proposes = (r.bdd_proposes || []).map(b => `<section class="qf-carte qf-bdd-propose" aria-label="Scénario corrigé proposé par l'agent">
+        <div class="qf-tache-tete"><h3 style="margin:0">Scénario corrigé proposé par l'agent</h3>
+          ${b.applique ? '<span class="qf-statut qf-ok">Appliqué</span>' : `<button type="button" class="qf-bouton qf-petit" data-appliquer-bdd="${esc(b.cle)}" ${b.applicable ? "" : "disabled"}>Appliquer ce BDD</button>`}</div>
+        <p class="qf-vide" style="margin:4px 0"><a class="qf-lien" href="#design/${encodeURIComponent(b.cle)}">${esc(b.titre || b.cle)}</a> · ${b.etapes} étape(s).
+          ${b.applique ? "Le scénario porte ces étapes : tu peux reprendre la demande." : "L'agent ne modifie jamais un scénario validé : relis sa version, applique-la, puis reprends la demande."}</p>
+        <details ${b.applique ? "" : "open"}><summary>Voir le scénario proposé</summary><pre class="qf-gherkin">${esc(b.gherkin)}</pre></details></section>`).join("");
+    return `${confirmations}${proposes}<div class="qf-grille-agent">
       <div>
         <div class="qf-carte"><div class="qf-tache-tete"><b>${esc(r.agent)} · ${esc(ETAT_DEMANDE[d.etat] || d.etat)}</b>${statut(ouvertes.length || confirmations ? "a_decider" : d.etat)}</div>
           <p class="qf-vide">${esc(d.id)} · déposée ${esc(date(d.cree))}${d.pris ? ` · prise ${esc(date(d.pris))}` : ""}${d.fini ? ` · finie ${esc(date(d.fini))}` : ""} · ${d.mode === "cli" ? "ligne de commande" : "boîte de demandes"}</p>
           <div class="qf-boutons">${lienQaflow(d.ecran) ? `<a class="qf-bouton qf-petit qf-secondaire" href="${esc(lienQaflow(d.ecran))}">← Revenir à l'écran de la demande</a>` : ""}
             ${enCours ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" id="qf-agent-arreter">Arrêter la demande</button>` : ""}
-            ${d.etat === "echec" ? `<button class="qf-bouton qf-petit" id="qf-agent-reprendre" title="Relance l'automatisation : l'agent reprend où elle s'est arrêtée, avec tes réponses déjà données">Reprendre</button>` : ""}</div></div>
+            ${d.etat === "echec" || (d.etat === "termine" && (r.bdd_proposes || []).length) ? `<button class="qf-bouton qf-petit" id="qf-agent-reprendre" title="Relance l'automatisation : l'agent reprend où elle s'est arrêtée, avec tes réponses déjà données">Reprendre</button>` : ""}</div></div>
         ${blocTestsDemande(r.tests || [], enCours)}
         ${(r.impactes || []).length ? `<div class="qf-carte qf-alerte"><h3 style="margin-top:0">⚠ ${r.impactes.length} autre(s) test(s) à rejouer</h3>
           <p class="qf-vide" style="margin-top:0">Ils partagent une suite, une page ou des locators modifiés pour cette demande : leur dernier run date d'avant.
@@ -6261,6 +6295,12 @@
           const er = $("#qf-rejouer-erreur"); er.textContent = e.message; er.hidden = false;
         }
       });
+    });
+    document.querySelectorAll("[data-appliquer-bdd]").forEach(b => b.onclick = async () => {
+      if (!confirm("Remplacer les étapes du scénario par la version proposée par l'agent ?")) return;
+      b.disabled = true;
+      try { await api(`/api/automatisation/bdd-propose/${encodeURIComponent(did)}`, {method: "POST", body: {cle: b.dataset.appliquerBdd}}); majAgent(did); }
+      catch (e) { b.disabled = false; alert(e.message); }
     });
     const rp = $("#qf-agent-reprendre");
     if (rp) rp.onclick = async () => {
@@ -6859,6 +6899,14 @@
     try { await api("/api/discovery/cadrage", {method: "POST", body: {id: pid, exigences: cles}}); afficher(); }
     catch (err) { alert(err.message); }
   };
+  document.addEventListener("change", async e => {
+    const sel = e.target.closest("#qf-pu-depart");
+    if (!sel) return;
+    try {
+      await api("/api/discovery/cadrage", {method: "POST", body: {id: sel.dataset.pid, point_depart_ecran: sel.value}});
+      afficher();
+    } catch (err) { alert(err.message); afficher(); }
+  });
   document.addEventListener("submit", e => {
     const f = e.target.closest("#qf-pu-exigence");
     if (!f) return;

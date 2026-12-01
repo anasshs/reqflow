@@ -176,6 +176,12 @@ def declencheur_erreur(etat: str, nominales: dict, par_variable: dict, verifs: l
                     return v
             return None
 
+        out["variantes"] = []  # chaque champ dont la connaissance dit « <champ> vide … « message » » : une ligne d'exemples
+        for cle, loc in nominales.items():
+            v = vide_de(cle)
+            msg = next(iter(_GUILLEMETS.findall(v["texte"])), "") if v else ""
+            if msg:
+                out["variantes"].append({"locator": loc, "cle": cle, "message": msg})
         for cle, loc in nominales.items():  # le premier champ du formulaire (ordre de saisie) qui a sa vérification « vide »
             v = vide_de(cle)
             if v:
@@ -225,14 +231,30 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
 
     deja_saisis: set = set()  # une donnée saisie une fois dans le scénario ne se ressaisit pas à chaque passage sur l'écran
     # chemin vers un état d'erreur : la connaissance dit ce qui le provoque (donnée invalide, champ vide) et le message vu
-    erreur = next((E[e] for e in chemin["etats"] if E.get(e, {}).get("type") == "erreur"), None)
-    decl: dict = {}
-    if erreur:
-        nominales = {x["variable"]: x["locator"] for l in saisies.values() for x in l if x.get("variable") and x.get("locator")}
-        decl = declencheur_erreur(erreur.get("nom") or "", nominales, _saisies_par_variable(m))
+    nominales: dict = {}  # donnée valide -> champ où elle est saisie EN PREMIER (le mot de passe, pas sa confirmation)
+    for l in saisies.values():
+        for x in l:
+            if x.get("variable") and x.get("locator"):
+                nominales.setdefault(x["variable"], x["locator"])
+    plan: dict = {}  # plan de scénario (tableau d'exemples) quand un refus a plusieurs variantes connues
+    _decls: dict = {}
 
-    def etapes_saisies(eid):  # avant de quitter un écran : ce qui y a été saisi pendant les sessions
-        a_faire = [x for x in saisies.get(id_carte(eid), []) if (x.get("locator"), x.get("variable")) not in deja_saisis]
+    def decl_de(sid) -> dict:  # ce qui provoque CET état d'erreur (donnée fautive, champ vide) et le message observé
+        if sid not in _decls:
+            e = E.get(sid, {})
+            _decls[sid] = declencheur_erreur(e.get("nom") or "", nominales, _saisies_par_variable(m)) if e.get("type") == "erreur" else {}
+        return _decls[sid]
+
+    def champs_de(d: dict) -> set:  # locators que le déclencheur d'un refus touche
+        return set(d.get("saisies") or {}) | set(d.get("vider") or {})
+
+    def etapes_saisies(eid, decl: dict | None = None, reprendre: set | None = None):
+        """Saisies de l'écran avant un envoi. decl : le refus visé (sa donnée fautive remplace la donnée valide, son champ
+        reste vide). reprendre : champs à ressaisir même s'ils l'ont déjà été (la correction après un refus)."""
+        decl = decl or {}
+        forces = champs_de(decl) | set(reprendre or ())
+        a_faire = [x for x in saisies.get(id_carte(eid), [])
+                   if (x.get("locator"), x.get("variable")) not in deja_saisis or x.get("locator") in forces]
         deja_saisis.update((x.get("locator"), x.get("variable")) for x in a_faire)
         out = []
         for x in a_faire:
@@ -266,7 +288,8 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
     e0 = lisibles[0]
     etapes.append({**bdd._etape(e0["mot"], e0["texte"], ecran=ecran(chemin["etats"][0])), "a_confirmer": not e0["sur"]})
     t0 = T[chemin["transitions"][0]] if chemin["transitions"] else {}
-    if any(x["texte"] == "Utilisateur authentifié" for x in t0.get("preconditions_liste") or []):  # précondition du point de départ
+    if (not E.get(chemin["etats"][0], {}).get("initial")  # l'ouverture de l'application n'exige jamais d'être authentifié
+            and any(x["texte"] == "Utilisateur authentifié" for x in t0.get("preconditions_liste") or [])):  # précondition du point de départ
         etapes.append(bdd._etape("Et", "que je suis authentifié", ecran=ecran(chemin["etats"][0])))
     for x in lisibles[1:]:
         tr = T.get(x.get("transition") or "", {})
@@ -277,17 +300,48 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
         if x["mot"] == "Quand":
             a = A.get(tr.get("action"), {})
             navigation = re.search(r"\blien\b|^lien_|\blink\b", f"{a.get('libelle') or ''} {x['texte']}", re.I)
-            if tr.get("de") != tr.get("vers") and E[tr["vers"]].get("type") != "erreur" and tr.get("issue") != "fausse" and not navigation:
-                # (un lien ne soumet aucun formulaire : les champs de l'écran quitté n'ont rien à y faire)
-                # les données saisies sur cet écran, avant de le quitter — sauf vers une erreur : le cas négatif tient
-                # justement à une donnée absente ou invalide, que l'automaticien précise
-                etapes += etapes_saisies(tr["de"])
+            vers_refus, de_refus = E[tr["vers"]].get("type") == "erreur", E[tr["de"]].get("type") == "erreur"
+            if navigation:
+                pass  # un lien ne soumet aucun formulaire : les champs de l'écran quitté n'ont rien à y faire
+            elif vers_refus and de_refus:
+                pass  # second refus de suite : la condition du modèle dit la situation ; aucune saisie n'est inventée
+            elif vers_refus:
+                # envoi qui doit être refusé : le formulaire est rempli AVANT, avec ce qui provoque ce refus (donnée
+                # fautive, champ laissé vide). Déclencheur inconnu de la connaissance : rien n'est saisi ici (des données
+                # toutes valides ne provoqueraient pas le refus) — l'automaticien précise.
+                d = decl_de(tr["vers"])
+                variantes = [v for v in d.get("variantes") or [] if v.get("message")]
+                if len(variantes) >= 2 and not plan:
+                    # plusieurs champs obligatoires connus, chacun avec son message : UN plan de scénario, une ligne par
+                    # champ (formulaire valide, puis le champ de la ligne est vidé)
+                    etapes += etapes_saisies(tr["de"])
+                    etapes.append(bdd._etape("Et", "je vide le champ <champ>", ecran=ecran(tr["de"])))
+                    # nom court du champ : « customer.address.street » se lit « street »
+                    champ_de = {x.get("locator"): (x.get("champ") or "").lower().rsplit(".", 1)[-1] for l in saisies.values() for x in l}
+                    plan["exemples"] = ["| champ | message |"] + [f"| {champ_de.get(v['locator']) or v['cle'].lower()} | {v['message']} |" for v in variantes]
+                    plan["plan"] = True
+                elif champs_de(d):
+                    etapes += etapes_saisies(tr["de"], d)
+            elif tr.get("de") != tr.get("vers") and tr.get("issue") != "fausse":
+                # sortie normale de l'écran ; après un refus : seul le champ fautif est ressaisi, avec la donnée valide
+                if de_refus and plan.get("exemples"):
+                    etapes.append(bdd._etape("Et", "je renseigne de nouveau le champ <champ>", ecran=ecran(tr["de"])))
+                else:
+                    etapes += etapes_saisies(tr["de"], None, champs_de(decl_de(tr["de"])) if de_refus else None)
+            if x["texte"] == "je touche l'écran" and saisies.get(id_carte(tr["de"])):
+                x = {**x, "texte": "je valide le formulaire"}  # geste sans cible nommée, après des saisies : l'envoi du formulaire
             etapes.append({**bdd._etape("Quand", x["texte"], ecran=ecran(tr["de"]), locator=""), "a_confirmer": not x["sur"]})
             if a.get("locators"):
                 etapes[-1]["cle_locator"] = a["locators"][0].split(":", 1)[1].split("@", 1)[0]
             continue
         cible = E[tr["vers"]]
-        if cible.get("type") == "erreur" and decl.get("message"):  # le message réellement observé, pas le nom de l'état
+        decl = decl_de(tr["vers"])
+        if cible.get("type") == "erreur" and E[tr["de"]].get("type") == "erreur":
+            # second refus de suite : son message n'est pas déduit du premier ; dit sans l'inventer, à préciser
+            x = {**x, "texte": f"« {mbt.nom_lisible(cible)} » s'affiche de nouveau (message à préciser)", "sur": False}
+        elif cible.get("type") == "erreur" and plan.get("exemples"):
+            x = {**x, "texte": "le message « <message> » s'affiche"}
+        elif cible.get("type") == "erreur" and decl.get("message"):  # le message réellement observé, pas le nom de l'état
             x = {**x, "texte": f"le message « {decl['message']} » s'affiche"}
         elif cible.get("type") == "erreur" and decl.get("vider"):  # message pas encore relevé : dit sans l'inventer
             x = {**x, "texte": "un message d'erreur s'affiche pour le champ laissé vide", "sur": False}
@@ -321,15 +375,22 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
         except Exception:  # noqa: BLE001 — sans jeu : la validation le signalera
             jeu = ""
     n_conf = sum(1 for e in etapes if e.get("a_confirmer"))
-    description = [f"Proposé par le MBT (modèle {m['id']} v{m['version']}) : à relire." + (f" {n_conf} étape(s) à confirmer (pastilles dans QAFlow)." if n_conf else ""),
+    description = [*(chemin.get("documentation") or []), f"Proposé par le MBT (modèle {m['id']} v{m['version']}) : à relire." + (f" {n_conf} étape(s) à confirmer (pastilles dans QAFlow)." if n_conf else ""),
                    f"Couvre : {chemin.get('valeur_ajoutee', '')}".replace("Couvre : Couvre ", "Couvre ")]
-    return {"langue": "fr", "feature": titre, "titre": titre, "description": description, "contexte": [], "tags": [],
+    r = {"langue": "fr", "feature": titre, "titre": titre, "description": description, "contexte": [], "tags": [],
             "source": "mbt", "sources_generation": ["US", "MBT"] if origine == "US_MBT" else [origine], "statut": "brouillon",
             "module": per.get("id", "").split(":", 1)[1] if per.get("type") == "module" else "",
             "parcours": per.get("id", "") if per.get("type") == "parcours" else "", "jdd": jeu, "mbt": {**trace, "a_confirmer": chemin.get("points") or [],
                                                                                           "chemin_complet": chemin.get("chemin_complet", "")},
-            "scenarios": [{"id": bdd._id(), "nom": titre, "type": chemin["type"] if chemin["type"] in bdd.TYPES_SCENARIO else "principal",
-                           "tags": ["mbt"] + (["a_confirmer"] if chemin["manquant"] else []), "depuis": "", "etapes": etapes}]}
+            "scenarios": [{"id": bdd._id(), "nom": titre, "documentation": " ".join(chemin.get("documentation") or []),
+                           "type": chemin["type"] if chemin["type"] in bdd.TYPES_SCENARIO else "principal",
+                           "tags": ["mbt"] + (["a_confirmer"] if chemin["manquant"] else []), "depuis": "", "etapes": etapes, **plan}]}
+    if per.get("type") == "parcours":  # les US du parcours que CE scénario couvre (message de leurs critères, même sujet)
+        from atelier.generation import liens_us
+
+        couvertes = [f"user_story:{c}" for c in liens_us.us_du_scenario(r, per.get("id", ""))]
+        r["mbt"]["related_user_story_ids"] = sorted(set(r["mbt"]["related_user_story_ids"]) | set(couvertes))
+    return r
 
 
 def generer(mid: str, chemins: list[str] | None = None, strategie: str = "transitions", forcer: bool = False,
@@ -362,9 +423,35 @@ def generer(mid: str, chemins: list[str] | None = None, strategie: str = "transi
                                          "etats": p["etats"], "date": s["mbt"]["generation_date"], "classe": cl["classe"]}
         crees.append({"cle": cle, "chemin": p["id"], "titre": p["titre"], "type": p["type"], "comparaison": cl,
                       "a_confirmer": len(p["manquant"]), "automatisation": p["automatisation"]["statut"]})
+        try:  # liens avec les vérifications que ce scénario couvre : proposés, à confirmer par le QA
+            from atelier.generation import liens_verifications
+
+            liens_verifications.proposer([cle])
+        except Exception:  # noqa: BLE001 — la proposition de liens n'empêche jamais la création du scénario
+            pass
     cm.sauver(m, "scénarios générés")
     mbt.vider_cache()
     return {"crees": crees, "ignores": ignores, "inconnus": inconnus, "modele": mbt.resume(cm.exiger(mid))}
+
+
+def scenarios_perimes(m: dict) -> list[dict]:
+    """Scénarios créés depuis ce modèle dont le chemin ne part pas de son état initial actuel : le point de départ a
+    changé depuis (ou n'était pas posé). Ils ne décrivent plus un test jouable depuis l'ouverture de l'application :
+    à écarter ou à régénérer, décision de la QA. Sans état initial dans le modèle : rien n'est dit."""
+    etats = m.get("etats") or {}
+    initiaux = {k for k, e in etats.items() if e.get("initial")}
+    if not initiaux:
+        return []
+    out = []
+    for b in bdd.lister():
+        t = (bdd.charger(b["cle"]) or {}).get("mbt") or {}
+        ids = t.get("state_ids") or []
+        if t.get("model_id") != m.get("id") or not ids:
+            continue
+        if ids[0] not in initiaux:
+            out.append({"cle": b["cle"], "titre": b.get("titre", ""), "statut": b.get("statut", ""),
+                        "depart": mbt.nom_lisible(etats[ids[0]]) if ids[0] in etats else ids[0]})
+    return out
 
 
 def analyser_avec_bdd(mid: str, strategie: str = "transitions", limites: dict | None = None, mode: str = "exploratoire",
@@ -382,6 +469,7 @@ def analyser_avec_bdd(mid: str, strategie: str = "transitions", limites: dict | 
         tags = {t for x in lire_depot()["tests"].values() for t in x.get("tags") or []}
     except Exception:  # noqa: BLE001 — dépôt illisible : l'automatisation n'est pas affirmée
         tags = set()
+    a["perimes"] = scenarios_perimes(m)
     for c in a.get("chemins") or []:
         if c.get("genere"):  # où en est le scénario BDD créé depuis ce cas : brouillon, validé, automatisé
             sb = bdd.charger(c["genere"]) or {}

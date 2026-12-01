@@ -180,3 +180,16 @@ Compléments issus de l'avis :
   état final atteint.
 - **Trois décisions** face aux scénarios existants : Réutilisation (identique ou contenu : rien n'est créé),
   Complémentaire (prolonge, variante ou partiellement commun), Nouveau ; la nuance et la raison sont gardées.
+
+## Refus, variantes et lien avec les US (2026-12-01)
+- **Refus par transition** : chaque état d'erreur a son déclencheur (donnée fautive, champ vide) et son message, lus dans la
+  connaissance. Un second refus de suite n'invente aucune saisie : son message est « à préciser ».
+- **Plan du scénario** : quand la connaissance donne un message par champ obligatoire, le refus « champ manquant » devient un
+  plan (colonnes `champ` / `message`, une ligne par champ). Robot : un test par ligne, un seul keyword à argument intégré
+  (`je vide le champ ${champ}`).
+- **Boucle en double** : une boucle sur l'écran qui porte la même action et la même condition qu'un état d'erreur n'est pas un
+  second cas.
+- **Précondition « authentifié »** : jamais sur l'état initial, ni sur un état qui se dit « non connecté ».
+- **US du parcours** : un scénario issu du modèle porte les seules US qu'il couvre (message de leurs critères vérifié, ou sujet
+  propre) : `generation/liens_us.py`. La fiche de l'US liste ces scénarios. Les critères des US d'un epic lié ne sont pas
+  injectés dans le modèle (ils y créaient des états en double).

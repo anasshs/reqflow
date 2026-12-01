@@ -152,3 +152,14 @@ def test_session_d_un_agent_mcp_remise_dans_l_ordre(carte_virements):
     assert [(e["type"], e["ecran"]) for e in etapes] == [("given", acc), ("when", acc), ("then", vir)]
     assert etapes[1]["texte"] == "je touche « Virements »"
     assert pu.chemin_de_session(s["id"]) == [acc, vir, acc]          # l'écran de départ connu fait partie du chemin
+
+
+def test_libelle_tire_du_locator_quand_l_element_est_inconnu():
+    """Un bouton cliqué par son locator sans être dans la carte de l'écran garde un nom lisible (« Register »), au lieu
+    de « l'élément » qui deviendrait un keyword générique."""
+    from atelier.generation.parcours_bdd import libelle_du_locator
+
+    assert libelle_du_locator('css=input[type=submit][value="Register"]') == "Register"
+    assert libelle_du_locator('role=link[name="Log Out" i]') == "Log Out"
+    assert libelle_du_locator('css=input[name="customer.firstName"]') == "customer.firstName"
+    assert libelle_du_locator("css=#rightPanel > p") == "" and libelle_du_locator("") == ""

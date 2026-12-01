@@ -28,6 +28,23 @@ from atelier.generation import bdd
 from atelier.generation.etapes_sms import TEXTES as ETAPES_SMS
 
 
+
+_LIBELLE_LOCATOR = (re.compile(r"""value\s*=\s*["']([^"']{2,40})["']"""), re.compile(r"""\bname\s*=\s*["']([^"']{2,40})["']\s*i?\]"""),
+                    re.compile(r"""text\s*=\s*["']([^"']{2,40})["']"""), re.compile(r"""has-text\(\s*["']([^"']{2,40})["']"""),
+                    re.compile(r"""\[name\s*=\s*["']?([\w.\-]{2,40})["']?\]"""), re.compile(r"""(?:^|\s)(?:id=|#)([\w.\-]{2,40})$"""))
+
+
+def libelle_du_locator(locator: str) -> str:
+    """Libellé lisible tiré d'un locator quand l'élément n'est pas dans la carte de l'écran : la valeur d'un bouton
+    (input[type=submit][value="Register"] → « Register »), le nom accessible, le texte, sinon le nom ou l'identifiant
+    du champ. Vide si rien de lisible : l'étape garde alors « l'élément », à nommer par l'automaticien."""
+    loc = str(locator or "")
+    for motif in _LIBELLE_LOCATOR:
+        m = motif.search(loc)
+        if m:
+            return m.group(1).strip()
+    return ""
+
 def _lisible(e: dict) -> str:
     return (e.get("nom") or e.get("titre") or e["id"]).replace("_", " ")
 
@@ -327,7 +344,7 @@ def etapes_de_session(sid: str, plateforme: str, noms_variables: dict | None = N
             a = consignees.get((e.get("date"), e.get("locator")))
             if a is None:
                 continue  # retirée après la session
-            lib = (a.get("element") or "l'élément").strip()
+            lib = (a.get("element") or libelle_du_locator(a.get("locator")) or "l'élément").strip()
             ecran_a = courant or a.get("ecran") or ""
             if a.get("mode") == "texte" and a.get("variable"):
                 var = a["variable"]
@@ -341,7 +358,7 @@ def etapes_de_session(sid: str, plateforme: str, noms_variables: dict | None = N
             continue
         nom, a = _action(e.get("detail", ""))
         el_cle, el = _element(courant, a["locator"], plateforme) if courant and a.get("locator") else ("", {})
-        lib = (el.get("libelle") or el_cle or "l'élément").strip()
+        lib = (el.get("libelle") or el_cle or libelle_du_locator(a.get("locator")) or "l'élément").strip()
         technique = "_" in lib and " " not in lib  # libellé = identifiant technique : pas un texte lisible
         if nom == "press_back":
             etapes.append(bdd._etape("Quand", "je reviens en arrière", ecran=courant or ""))

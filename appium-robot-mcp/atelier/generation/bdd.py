@@ -583,6 +583,15 @@ def statistiques(m: dict) -> dict:
 
 
 # =========================================================================== génération Robot
+def lignes_des_exemples(s: dict) -> list[dict]:
+    """Lignes d'un Plan du Scénario dont le tableau d'exemples porte des colonnes de valeurs (« champ », « message »…) :
+    [{colonne: valeur}]. Vide si le tableau ne fait que changer de jeu de données (colonne « jeu », voir jeux_des_exemples)."""
+    lignes = [[c.strip() for c in l.strip().strip("|").split("|")] for l in s.get("exemples") or [] if l.strip().startswith("|")]
+    if len(lignes) < 2 or {c.lower() for c in lignes[0]} & {"jeu", "jdd"}:
+        return []
+    return [dict(zip(lignes[0], l)) for l in lignes[1:] if len(l) == len(lignes[0])]
+
+
 def jeux_des_exemples(s: dict) -> list[str]:
     """Jeux de données des variantes d'un Plan du Scénario : colonne « jeu » (ou « jdd ») du tableau d'exemples."""
     lignes = [[c.strip() for c in l.strip().strip("|").split("|")] for l in s.get("exemples") or [] if l.strip().startswith("|")]
@@ -621,22 +630,26 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
         # variantes : un Plan du Scénario dont le tableau d'exemples a une colonne « jeu » donne un test Robot par ligne,
         # chacun avec son jeu de données (un test, une variante par donnée) ; sinon un seul test
         variantes = jeux_des_exemples(s) or [""]
+        # plan de scénario à colonnes de valeurs (« <champ> », « <message> ») : un test par ligne, et UN keyword à argument
+        # intégré par étape (« je vide le champ ${champ} »), jamais un keyword par valeur
+        lignes_ex = lignes_des_exemples(s)
         corps = []
         for e in s["etapes"]:
             prefixe = MOTS_EN[e["type"]]
             x = rapprochement[e["id"]]
+            nom_kw = re.sub(r"<(\w+)>", r"${\1}", e["texte"]) if lignes_ex else e["texte"]
             if x["statut"] == "existant":  # même nom, ou keyword à arguments intégrés : Robot résout l'appel tel quel
                 reutilises.append(x["keyword"])
                 resources.add(kws[x["id"]]["fichier"])
-            elif e["texte"] not in a_creer:
-                a_creer.append(e["texte"])
-                ecran_de[e["texte"]] = e.get("ecran") or ""
-                etape_de[e["texte"]] = {"type": e["type"], "locator": e.get("locator") or "", "jdd": e.get("jdd") or "",
-                                        "texte": e["texte"], **({"predefinie": e["predefinie"]} if e.get("predefinie") else {})}
+            elif nom_kw not in a_creer:
+                a_creer.append(nom_kw)
+                ecran_de[nom_kw] = e.get("ecran") or ""
+                etape_de[nom_kw] = {"type": e["type"], "locator": e.get("locator") or "", "jdd": e.get("jdd") or "",
+                                    "texte": nom_kw, **({"predefinie": e["predefinie"]} if e.get("predefinie") else {})}
                 if x["proches"]:
-                    proches[e["texte"]] = x["proches"]
+                    proches[nom_kw] = x["proches"]
             if x.get("confirme"):
-                confirmes.add(e["texte"])
+                confirmes.add(nom_kw)
             if x.get("lie") or x.get("correspondance") == "même étape (forme)":
                 # réutilisé sans réécrire (décision, ou même étape sous une autre forme : « je clique sur le lien X » =
                 # « je touche « X » ») : le libellé du scénario reste visible, c'est le keyword du dépôt qui est appelé
@@ -644,15 +657,19 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
                 corps.append(f"    {prefixe} {x['keyword']}" + "".join(f"    {a}" for a in x.get("arguments") or []))
                 continue
             corps.append(f"    {prefixe} {e['texte']}")
-        for jeu in variantes:
+        for jeu, ligne in ([(variantes[0], l) for l in lignes_ex] if lignes_ex else [(j, None) for j in variantes]):
             jdd_test = jeu or m.get("jdd") or ""
-            lignes_tests += ["", f"{s['nom']} — {jeu}" if jeu else s["nom"], f"    [Tags]    {'    '.join(tags)}"]
+            if ligne:  # une ligne d'exemples : son nom dans le titre du test, ses valeurs dans les étapes
+                jeu = next(iter(ligne.values()), "")
+            lignes_tests += ["", f"{s['nom']} — {jeu}" if jeu else s["nom"],
+                             *([f"    [Documentation]    {' '.join(str(s['documentation']).split())}"] if s.get("documentation") else []),
+                             f"    [Tags]    {'    '.join(tags)}"]
             # bloc INITIALISATION de chaque test (convention) : avec le jeu de données s'il y en a un, sans argument sinon
             # (test de consultation) : sans lui, le navigateur du socle (headless, contexte) n'est pas ouvert proprement
             if jdd_test:  # valeurs {{gen:…}} du jeu : une valeur neuve pour CE test (generation/jeux_robot.py)
                 lignes_tests.append(f"    &{{JDD_{jdd_test.upper()}}}=    Valeurs Fraiches    &{{JDD_{jdd_test.upper()}}}")
             lignes_tests.append(f"    Initialiser Le Test    &{{JDD_{jdd_test.upper()}}}" if jdd_test else "    Initialiser Le Test")
-            lignes_tests += corps
+            lignes_tests += [re.sub(r"<(\w+)>", lambda mm: ligne.get(mm.group(1), mm.group(0)), l) for l in corps] if ligne else corps
     if "initialiserletest" in kws:
         resources.add(kws["initialiserletest"]["fichier"])
     else:

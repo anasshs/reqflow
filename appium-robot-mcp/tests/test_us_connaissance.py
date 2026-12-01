@@ -176,3 +176,81 @@ def test_us_importees_d_un_fichier_sans_jira(projet, monkeypatch):
     pu.enregistrer(p["id"], {"exigences": ["PARA-1"]})
     assert t.detail("PARA-12")["sujet"]["parcours"]["source"] == "lié"
     assert t.detail("PARA-20")["sujet"]["parcours"]["source"] != "lié"
+
+
+def test_observations_de_la_discovery_arrivent_au_mbt(us, monkeypatch):
+    """Ce que la Discovery a observé sur les écrans traversés par le parcours (messages, constats de l'agent à valider)
+    et son compte rendu sont transmis à l'analyse MBT, même si le profil ne déclare aucun écran attendu et quel que
+    soit le titre de la demande de Discovery."""
+    from atelier.discovery import carte, parcours_utilisateur as pu
+    from atelier.integrations import boite_cursor
+    from atelier.intelligence import qaflow
+
+    p = pu.enregistrer("", {"nom": "Tunnel", "plateforme": "web", "objectif": "Commander"})
+    monkeypatch.setattr(pu, "_lire", lambda pid, _l=pu._lire: {**_l(pid), "ecrans": ["e_form"]})
+    monkeypatch.setattr(carte, "ecrans", lambda *a, **k: [{"id": "e_form", "nom": "Formulaire commande"}])
+    assert len(qaflow._ecrans_observes_du_parcours(p["id"])) == 1                 # l'écran traversé, lu dans la carte
+    regles = [{"id": "regle:obs_1", "texte": "Zip Code is required.", "module": "", "ecran": "Formulaire commande", "type": "message",
+               "statut": "observé", "origine": "graphe", "detail": "", "source": "Discovery", "verifications": []},
+              {"id": "regle:x", "texte": "Code postal obligatoire", "module": "", "ecran": "Formulaire commande", "type": "règle",
+               "statut": "supposé", "origine": "graphe", "detail": "Observé : champ vide → « Zip Code is required. »", "source": "agent", "verifications": []}]
+    monkeypatch.setattr(qaflow, "regles_connaissance", lambda *a, **k: {"regles": regles})
+    monkeypatch.setattr(boite_cursor, "_lire", lambda: [{"id": "DC-1", "statut": "terminée", "titre": "Discovery libre", "resultat": "12 messages relevés",
+                                                        "attendus": ["discovery_demarrer"], "ecran": f"/qaflow#parcours/{p['id']}", "texte": ""}])
+    o = "\n".join(qaflow.observations_du_parcours(p["id"]))
+    assert "message observé sur « Formulaire commande » : « Zip Code is required. »" in o
+    assert "constat de la Discovery" in o and "à valider par la QA" in o and "12 messages relevés" in o
+
+
+def test_titre_metier_et_documentation_d_un_cas_mbt():
+    """Titre d'un cas : le refus nommé en premier (trois refus = trois titres distincts dès le début), ou l'aboutissement
+    du parcours ; documentation : ce que le test vérifie, son départ, son déroulé, le résultat attendu."""
+    from atelier.intelligence import mbt
+
+    m = {"nom": "Parcours Inscription d'un client", "actions": {}, "conditions": {},
+         "etats": {"A": {"nom": "Accueil du site", "type": "ecran"}, "F": {"nom": "Formulaire d'inscription", "type": "ecran"},
+                   "E1": {"nom": "Inscription refusée : identifiant déjà utilisé", "type": "erreur"},
+                   "E2": {"nom": "Inscription refusée : champ obligatoire manquant", "type": "erreur"},
+                   "OK": {"nom": "Client inscrit et connecté", "type": "metier"}},
+         "transitions": {"t1": {"de": "A", "vers": "F", "evenement": "clic sur Register"},
+                         "t2": {"de": "F", "vers": "E1", "evenement": "envoi du formulaire"},
+                         "t3": {"de": "E1", "vers": "OK", "evenement": "nouvel identifiant puis envoi", "postconditions": "le message de bienvenue s'affiche"},
+                         "t4": {"de": "F", "vers": "E2", "evenement": "envoi du formulaire"},
+                         "t5": {"de": "F", "vers": "OK", "evenement": "envoi du formulaire"}}}
+    t = mbt.titre_metier
+    assert t(m, ["A", "F", "E1"], ["t1", "t2"], []) == "Identifiant déjà utilisé : inscription refusée"
+    assert t(m, ["A", "F", "E2"], ["t1", "t4"], []) == "Champ obligatoire manquant : inscription refusée"
+    assert t(m, ["A", "F", "E1", "OK"], ["t1", "t2", "t3"], []) == "Identifiant déjà utilisé : inscription refusée, puis acceptée après correction"
+    assert t(m, ["A", "F", "OK"], ["t1", "t5"], []) == "Inscription d'un client : client inscrit et connecté"
+    # deux refus de suite : les deux motifs, dans l'ordre ; le même refus deux fois : dit « de nouveau »
+    m["transitions"].update({"t6": {"de": "E1", "vers": "E2", "evenement": "nouvel envoi"}, "t7": {"de": "E2", "vers": "E2", "evenement": "nouvel envoi"}})
+    assert t(m, ["A", "F", "E1", "E2"], ["t1", "t2", "t6"], []) == "Identifiant déjà utilisé, puis champ obligatoire manquant : inscription refusée à chaque envoi"
+    assert t(m, ["A", "F", "E2", "E2"], ["t1", "t4", "t7"], []) == "Champ obligatoire manquant : inscription refusée, puis de nouveau au nouvel envoi"
+    doc = mbt.documentation_cas(m, ["A", "F", "E1", "OK"], ["t1", "t2", "t3"], [])
+    assert doc[0].startswith("Vérifie le refus « Inscription refusée : identifiant déjà utilisé », puis que la correction")
+    assert doc[1] == "Départ : Accueil du site." and doc[-1] == "Résultat attendu : le message de bienvenue s'affiche."
+    assert "Déroulé :" in doc[2] and "→" in doc[2]
+
+
+def test_scenarios_perimes_apres_changement_du_point_de_depart(monkeypatch):
+    """Un scénario créé depuis un chemin qui ne part pas de l'état initial actuel du modèle est signalé (jamais supprimé)."""
+    from atelier.generation import bdd, mbt_bdd
+
+    m = {"id": "M1", "etats": {"A": {"nom": "Accueil du site", "type": "ecran", "initial": True}, "Z": {"nom": "Client connecté", "type": "metier"}}}
+    monkeypatch.setattr(bdd, "lister", lambda: [{"cle": "ancien", "titre": "Ancien", "statut": "validé"}, {"cle": "bon", "titre": "Bon", "statut": "validé"},
+                                                {"cle": "autre", "titre": "Autre modèle", "statut": "validé"}])
+    traces = {"ancien": {"mbt": {"model_id": "M1", "state_ids": ["Z", "A"]}}, "bon": {"mbt": {"model_id": "M1", "state_ids": ["A", "Z"]}},
+              "autre": {"mbt": {"model_id": "M2", "state_ids": ["Z"]}}}
+    monkeypatch.setattr(bdd, "charger", lambda cle: traces.get(cle))
+    assert [x["cle"] for x in mbt_bdd.scenarios_perimes(m)] == ["ancien"]
+    m["etats"]["A"]["initial"] = False
+    assert mbt_bdd.scenarios_perimes(m) == []                                     # sans état initial : rien n'est dit
+
+
+def test_libelle_anglais_en_er_n_est_pas_conjugue():
+    """« Register » est un libellé de bouton, pas un verbe : jamais « je registe » ; un vrai verbe reste conjugué."""
+    from atelier.intelligence import mbt
+
+    assert mbt._je("register") == "register" and mbt._je("order") == "order"
+    assert mbt._je("valider le virement") == "je valide le virement"
+    assert mbt._je("saisir la référence puis valider") == "je saisis la référence puis je valide"

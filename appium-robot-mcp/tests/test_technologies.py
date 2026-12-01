@@ -351,3 +351,27 @@ def test_import_du_loader_resout_le_fichier_du_projet(depot):
     rel = next(l.split("Variables")[1].strip() for l in c.splitlines() if l.startswith("Variables"))
     racine = projet.racine_code()
     assert (Path(os.path.normpath(racine / "tests" / "cas" / "profond" / "niveau" / rel))).resolve() == (racine / jeux_robot.CHEMIN).resolve()
+
+
+def test_bdd_corrige_propose_par_l_agent_applique_par_l_automaticien(depot):
+    """L'agent ne modifie jamais un scénario validé : il dépose sa version corrigée dans un fichier de la demande ;
+    l'atelier la montre et l'automaticien l'applique d'un clic (les étapes sont remplacées, la clé et le jeu gardés)."""
+    from atelier.generation import bdd, perimetre
+
+    bdd.creer("DEMO-50", depuis_xray={"gherkin": GHERKIN}, jdd="VIREMENT_STANDARD")
+    d = depot / "studio" / "demandes_cursor"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "DC-abc12345_bdd_propose_DEMO-50.feature").write_text(
+        "# language: fr\n# Test : DEMO-50\n# corrections : étape de validation ajoutée\nFonctionnalité: Virement\n"
+        "  Scénario: Virement nominal\n    Étant donné Se Connecter\n    Quand Saisir Le Montant\n    Et Valider Le Virement\n"
+        "    Alors le récapitulatif s'affiche\n    Et le solde est mis à jour\n", "utf-8")
+    (d / "DC-abc12345_bdd_propose_INCONNU.feature").write_text("# Test : INCONNU-1\nFonctionnalité: x\n", "utf-8")
+    p = perimetre.bdd_proposes("DC-abc12345")
+    assert [(x["cle"], x["etapes"], x["applicable"], x["applique"]) for x in p] == [("DEMO-50", 5, True, False)]
+    assert perimetre.bdd_proposes("../../etc") == []                               # identifiant de demande contrôlé
+    r = perimetre.appliquer_bdd_propose("DC-abc12345", "DEMO-50")
+    m = bdd.charger("DEMO-50")
+    assert r["etapes"] == 5 and m["scenarios"][0]["etapes"][-1]["texte"] == "le solde est mis à jour" and m["jdd"] == "VIREMENT_STANDARD"
+    assert perimetre.bdd_proposes("DC-abc12345")[0]["applique"] is True
+    with pytest.raises(KeyError):
+        perimetre.appliquer_bdd_propose("DC-abc12345", "DEMO-99")

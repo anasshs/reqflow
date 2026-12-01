@@ -273,10 +273,11 @@ def synthese(perimetre: str = "") -> dict:
 def _exigence(cle: str) -> dict:
     from atelier.intelligence import patrimoine_xray
 
-    pat = patrimoine_xray.charger() or {"exigences": []}
-    x = next((x for x in pat.get("exigences", []) if x["cle"] == cle), None)
+    from atelier.discovery import parcours_utilisateur
+
+    x = parcours_utilisateur._exigences_locales().get(cle)
     if not x:
-        raise KeyError(f"Exigence {cle} absente de la copie locale Jira : synchroniser d'abord.")
+        raise KeyError(f"Exigence {cle} absente de la copie locale Jira et des US suivies : synchroniser ou récupérer l'US d'abord.")
     return x
 
 
@@ -519,7 +520,9 @@ def deposer_correlations(jugements_: list[dict], source: str = "Cursor (MCP)") -
 
     ctx = _contexte()
     carte, pat = ctx[0], ctx[3]
-    connues = {x["cle"] for x in pat.get("exigences", [])}
+    from atelier.discovery import parcours_utilisateur
+
+    connues = set(parcours_utilisateur._exigences_locales())
     jug, dec = jugements(), decisions()
     compte, refuses, confirmees = {v: 0 for v in VERDICTS}, [], {}
     for n, j in enumerate(jugements_ or [], 1):

@@ -735,3 +735,36 @@ def test_connaissance_versionnee_et_impact_des_releases(boutique, monkeypatch):
         cv.revoir(["R-inconnue"], "2.5.0", "REL-x")
     assert cv.lever("R-paiement")["a_revoir"] == []
     assert cv.versions()["versions"][0]["version"] == "2.4.0"
+
+
+def test_liens_scenario_verification_proposes_puis_confirmes_ou_ecartes(boutique, monkeypatch):
+    """L'atelier propose les liens entre un scénario et les vérifications qu'il couvre (message vérifié, donnée
+    déclenchante) ; une proposition ne prouve rien ; le QA confirme ou écarte ; un lien écarté n'est pas reproposé."""
+    from atelier.discovery import profil
+    from atelier.generation import bdd, liens_verifications as lv
+
+    profil.enregistrer({"regles": [{"id": "R-conf", "texte": "La confirmation doit être identique au mot de passe"}]})
+    profil.deposer_verifications("R-conf", [
+        {"id": "V-msg", "texte": "Confirmation différente : message « Passwords did not match. » sous Confirm", "statut": "observé", "preuve": "vu"},
+        {"id": "V-don", "texte": "Confirmation différente : inscription refusée", "donnees": ["WRONG_CONFIRM"]},
+        {"id": "V-autre", "texte": "Le prénom est obligatoire : message « First name is required. »"}])
+    etape = lambda mot, texte, var="": {"mot": mot, "texte": texte, "variable": var}  # noqa: E731
+    scenarios = {
+        "refus": [etape("Et", "je renseigne repeatedpassword avec la donnée WRONG_CONFIRM", "WRONG_CONFIRM"),
+                  etape("Alors", "le message « Passwords did not match. » s'affiche")],
+        "nominal": [etape("Et", "je renseigne customer.firstname avec la donnée FIRST_NAME", "FIRST_NAME")],
+        "autre1": [etape("Et", "je renseigne customer.firstname avec la donnée FIRST_NAME", "FIRST_NAME")],
+        "autre2": [etape("Et", "je renseigne customer.firstname avec la donnée FIRST_NAME", "FIRST_NAME")]}
+    monkeypatch.setattr(bdd, "lister", lambda: [{"cle": k} for k in scenarios])
+    monkeypatch.setattr(bdd, "charger", lambda cle: {"scenarios": [{"etapes": scenarios[cle]}]} if cle in scenarios else None)
+    c = lv.candidats()
+    assert {(x["verification"], x["scenario"]) for x in c} == {("V-msg", "refus"), ("V-don", "refus")}
+    assert lv.proposer() == {"proposes": 2, "deja": 0, "ecartes": 0}
+    v = {x["id"]: x for x in profil.lire()["verifications"]["R-conf"]}
+    assert v["V-msg"]["proposes"] == ["refus"] and v["V-msg"]["scenarios"] == []      # proposé, pas confirmé : rien n'est prouvé
+    assert lv.proposer()["deja"] == 2                                                # relancé : pas de doublon
+    profil.lier_scenario("R-conf", "V-msg", "refus", True)                           # le QA confirme
+    profil.lier_scenario("R-conf", "V-don", "refus", False)                          # le QA écarte
+    assert lv.proposer() == {"proposes": 0, "deja": 1, "ecartes": 1}                 # l'écarté n'est pas reproposé
+    v = {x["id"]: x for x in profil.lire()["verifications"]["R-conf"]}
+    assert v["V-msg"]["scenarios"] == ["refus"] and v["V-don"]["proposes"] == [] and v["V-don"]["ecartes"] == ["refus"]

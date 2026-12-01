@@ -22,7 +22,7 @@ CONSIGNE_LIBRE = ("Automatise avec le MCP de l'atelier, technologie « {techno} 
                   "arrête-toi et dis quelle Discovery faire ; 3) check_jdd, studio_socle(), studio_plan_automatisation(cle) ; "
                   "4) studio_generer_depuis_bdd(cle, ecrire=True, technologie=\"{techno}\") et complète ce qui reste « à implémenter » ; "
                   "5) contrôle (dry-run Robot, ou compilation Kotlin) ; {execution}6) ne publie rien dans Xray et ne valide rien : "
-                  "généré, exécuté et validé par la QA restent distincts. Termine par atelier_demande_terminee avec la clé du "
+                  "généré, exécuté et validé par la QA restent distincts. Si le scénario BDD d'un test ne peut pas réussir tel quel (étapes incohérentes), ne le modifie pas et ne génère rien pour ce test : écris ta version corrigée dans studio/demandes_cursor/<identifiant de la demande>_bdd_propose_<clé du test>.feature (Gherkin complet, avec une ligne « # Test : <clé du test> » en tête), pose UNE question qui résume les corrections, puis termine : l'automaticien l'applique d'un clic sur l'écran de la demande et la reprend. Termine par atelier_demande_terminee avec la clé du "
                   "scénario BDD, le fichier écrit et l'état (automatisé et vérifié / à concevoir / bloqué : raison).")
 RECHERCHE = ("cherche d'abord l'existant (scénarios BDD, tests Xray : xray_search_tests, parcours, keywords) : si un test couvre "
              "déjà la demande, automatise-le plutôt que d'en créer un ; ")
@@ -39,7 +39,7 @@ CONSIGNE = ("Automatise avec le MCP de l'atelier, technologie « {techno} », le
             "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; si tu as modifié un "
             "fichier partagé (suite, page, locators), rejoue aussi les autres tests qui en dépendent (« tests_impactes » de studio_generer_depuis_bdd) : tu ne "
             "casses jamais un autre test ; 6) ne publie rien "
-            "dans Xray (publication par l'automaticien). Termine par atelier_demande_terminee : pour chaque test, automatisé et "
+            "dans Xray (publication par l'automaticien). Si le scénario BDD d'un test ne peut pas réussir tel quel (étapes incohérentes), ne le modifie pas et ne génère rien pour ce test : écris ta version corrigée dans studio/demandes_cursor/<identifiant de la demande>_bdd_propose_<clé du test>.feature (Gherkin complet, avec une ligne « # Test : <clé du test> » en tête), pose UNE question qui résume les corrections, puis termine : l'automaticien l'applique d'un clic sur l'écran de la demande et la reprend. Termine par atelier_demande_terminee : pour chaque test, automatisé et "
             "vérifié / à concevoir / bloqué (raison).")
 
 
@@ -314,3 +314,53 @@ def automatiser(entree: str, reference: str, technologie: str = "", tests: list[
     suivi_automatisation.enregistrer(d.get("id", ""), entree, reference, techno, cles, executer=executer)
     return {"demande": d.get("id", ""), "mode": d.get("mode", ""), "technologie": techno, "tests": cles,
             "a_concevoir": [t["cle"] for t in choisis if t["a_concevoir"]], "libre": entree == "libre" and not choisis}
+
+
+# --------------------------------------------------------------------------- BDD corrigé proposé par l'agent
+def _fichiers_bdd_proposes(did: str) -> list[Path]:
+    from atelier.domain import projet
+
+    d = projet.PROJECT_DIR / "studio" / "demandes_cursor"
+    if not re.fullmatch(r"DC-[0-9a-f]{6,12}", did or "") or not d.is_dir():
+        return []
+    return sorted(d.glob(f"{did}_bdd_propose*.feature"))
+
+
+def bdd_proposes(did: str) -> list[dict]:
+    """Scénarios BDD corrigés que l'agent propose pour une demande (fichiers <demande>_bdd_propose*.feature, avec une
+    ligne « # Test : <clé> ») : il ne modifie jamais lui-même un scénario validé. [{cle, fichier, gherkin, titre, applique}]"""
+    from atelier.generation import bdd
+
+    out = []
+    for f in _fichiers_bdd_proposes(did):
+        texte = f.read_text("utf-8", errors="replace")
+        m = re.search(r"(?mi)^#\s*Test\s*:\s*([\w.\-]+)", texte)
+        cle = m.group(1) if m else ""
+        actuel = bdd.charger(cle) if cle else None
+        if not actuel:
+            continue  # scénario inconnu : rien à appliquer
+        gherkin = "\n".join(l for l in texte.splitlines() if not l.lstrip().startswith("#") or l.lstrip().startswith("# language"))
+        try:
+            propose = [(e["mot"], e["texte"]) for sc in bdd.parser(gherkin)["scenarios"] for e in sc["etapes"]]
+        except Exception:  # noqa: BLE001 — proposition illisible : montrée, mais pas applicable
+            propose = []
+        courant = [(e["mot"], e["texte"]) for sc in actuel.get("scenarios") or [] for e in sc["etapes"]]
+        out.append({"cle": cle, "fichier": f.name, "titre": actuel.get("titre", ""), "gherkin": gherkin, "etapes": len(propose),
+                    "applicable": bool(propose), "applique": bool(propose) and propose == courant})
+    return out
+
+
+def appliquer_bdd_propose(did: str, cle: str) -> dict:
+    """L'automaticien applique le scénario corrigé proposé par l'agent : ses étapes remplacent celles du scénario (liens
+    des étapes inchangées gardés). Décision humaine, tracée ; l'agent ne le fait jamais lui-même."""
+    from atelier.domain import roles
+    from atelier.generation import bdd
+
+    roles.exiger("construire")
+    p = next((x for x in bdd_proposes(did) if x["cle"] == cle), None)
+    if not p:
+        raise KeyError(f"Aucun BDD proposé par l'agent pour {cle} dans la demande {did}.")
+    if not p["applicable"]:
+        raise ValueError("La proposition de l'agent n'est pas un Gherkin lisible : la corriger dans Test Design.")
+    m = bdd.depuis_texte(cle, p["gherkin"])
+    return {"cle": cle, "etapes": p["etapes"], "statut": m.get("statut", "")}

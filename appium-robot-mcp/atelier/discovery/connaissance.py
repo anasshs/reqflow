@@ -627,6 +627,8 @@ _NOM_LOCATOR = re.compile(r"""(?:\[name=|\bname=|^text=|\btext=|has-text\(|acces
 def _nom_du_locator(locator: str) -> str:
     """Nom accessible ou texte désigné par un locator (« role=link[name="Privacy Policy" i] » -> « Privacy Policy »)."""
     m = _NOM_LOCATOR.search(str(locator or ""))
+    if not m:  # bouton sans nom accessible : sa valeur (input[type=submit][value="Register"] -> « Register »)
+        m = re.search(r"""value\s*=\s*["']([^"']{2,60})["']""", str(locator or ""))
     return m.group(1).strip() if m else ""
 
 
