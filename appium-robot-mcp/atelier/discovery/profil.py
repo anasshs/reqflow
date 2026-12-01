@@ -311,16 +311,18 @@ def _lignes_tableau(nom: str, contenu: bytes) -> list[list[str]]:
             feuille = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet"))[0]
             lignes = []
             for row in ET.fromstring(z.read(feuille)).iter("{%s}row" % ns["m"]):
-                cellules = {}
+                cellules: dict[int, str] = {}
                 for c in row.findall("m:c", ns):
-                    col = re.sub(r"\d", "", c.get("r", "")) or str(len(cellules))
+                    lettres = re.sub(r"\d", "", c.get("r", ""))
+                    # position par la lettre de colonne : une cellule vide n'est pas écrite par Excel, les suivantes
+                    # ne doivent pas se décaler (règle sans écran : son type serait lu comme l'écran)
+                    col = (sum((ord(ch) - 64) * 26 ** i for i, ch in enumerate(reversed(lettres.upper()))) - 1) if lettres else len(cellules)
                     v = c.find("m:v", ns)
                     texte = "".join(t.text or "" for t in c.iter("{%s}t" % ns["m"])) if c.get("t") == "inlineStr" else (v.text if v is not None else "")
                     if c.get("t") == "s" and texte:
                         texte = partages[int(texte)]
                     cellules[col] = texte or ""
-                ordre = sorted(cellules, key=lambda k: (len(k), k))
-                lignes.append([cellules[k] for k in ordre])
+                lignes.append([cellules.get(i, "") for i in range(max(cellules) + 1)] if cellules else [])
             return lignes
     texte = contenu.decode("utf-8-sig", errors="replace")
     sep = max((";", ",", "\t"), key=lambda s: texte.splitlines()[0].count(s) if texte else 0)

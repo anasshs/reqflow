@@ -768,3 +768,25 @@ def test_liens_scenario_verification_proposes_puis_confirmes_ou_ecartes(boutique
     assert lv.proposer() == {"proposes": 0, "deja": 1, "ecartes": 1}                 # l'écarté n'est pas reproposé
     v = {x["id"]: x for x in profil.lire()["verifications"]["R-conf"]}
     assert v["V-msg"]["scenarios"] == ["refus"] and v["V-don"]["proposes"] == [] and v["V-don"]["ecartes"] == ["refus"]
+
+
+def test_import_excel_cellule_vide_sans_decalage(boutique):
+    """Excel n'écrit pas les cellules vides : une règle sans écran garde son type, son énoncé et sa source à leur place."""
+    import io
+    import zipfile
+
+    from atelier.discovery import profil
+
+    profil.enregistrer(PROFIL)
+    rows = ('<row><c r="A1" t="inlineStr"><is><t>Module</t></is></c><c r="B1" t="inlineStr"><is><t>Écran</t></is></c>'
+            '<c r="C1" t="inlineStr"><is><t>Type</t></is></c><c r="D1" t="inlineStr"><is><t>Énoncé</t></is></c>'
+            '<c r="E1" t="inlineStr"><is><t>Source</t></is></c></row>'
+            '<row><c r="A2" t="inlineStr"><is><t>Panier</t></is></c>'                      # B2 (écran) absente : cellule vide
+            '<c r="C2" t="inlineStr"><is><t>technique</t></is></c><c r="D2" t="inlineStr"><is><t>Chargement à chaque ajout.</t></is></c>'
+            '<c r="E2" t="inlineStr"><is><t>équipe</t></is></c></row>')
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
+    assert profil.importer_tableau("regles.xlsx", b.getvalue())["ajoutees"] == 1
+    r = next(x for x in profil.lire()["regles"] if x["texte"] == "Chargement à chaque ajout.")
+    assert (r["module"], r["ecran"], r["type"], r["source"]) == ("Panier", "", "technique", "équipe")
