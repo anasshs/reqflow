@@ -351,7 +351,26 @@ def importer_tableau(nom: str, contenu: bytes, app: str | None = None) -> dict:
         ids.add(r["id"])
         ajout.append(r)
     enregistrer({"regles": p["regles"] + ajout}, app)
-    return {"ajoutees": len(ajout), "ignorees": ignores}
+    proches = regles_proches(ajout, p["regles"])
+    return {"ajoutees": len(ajout), "ignorees": ignores, **({"proches": proches} if proches else {})}
+
+
+SEUIL_PROCHE = 0.85
+
+
+def regles_proches(nouvelles: list[dict], existantes: list[dict], seuil: float = SEUIL_PROCHE) -> list[dict]:
+    """Règles ajoutées dont l'énoncé est presque celui d'une règle existante (texte retouché dans un fichier : c'est une
+    NOUVELLE règle, l'ancienne reste) : signalées pour que l'automaticien garde l'une ou l'autre, rien n'est fusionné."""
+    from difflib import SequenceMatcher
+
+    out = []
+    for n in nouvelles:
+        a = _norm(n["texte"])
+        meilleure = max(((SequenceMatcher(None, a, _norm(e["texte"])).ratio(), e) for e in existantes if e["id"] != n["id"]),
+                        key=lambda x: x[0], default=(0, None))
+        if meilleure[1] is not None and meilleure[0] >= seuil:
+            out.append({"nouvelle": n["texte"], "existante": meilleure[1]["texte"], "ressemblance": round(meilleure[0], 2)})
+    return out
 
 
 def observer_verification(regle_id: str, verification_id: str, statut: str = "observé", preuve: str = "", ecart: str = "",

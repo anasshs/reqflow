@@ -33,7 +33,9 @@ ONGLETS = {
                  ("Plateforme", "plateforme", 12, ("android", "ios", "web")), ("Qui navigue", "pilote", 14, ("moi", "ia_confirme", "ia"))],
     "Règles": [("Module", "module", 18, None), ("Écran", "ecran", 20, None), ("Type", "type", 14, ("règle", "message", "comportement", "donnée", "technique")),
                ("Énoncé", "texte", 60, None), ("Élément ou repère", "element", 28, None), ("Source", "source", 14, None),
-               ("Statut", "statut", 11, ("attendu", "observé", "supposé"))],
+               ("Statut", "statut", 11, ("attendu", "observé", "supposé")),
+               # calculée à l'export (vérifications prouvées par un scénario fiabilisé), jamais lue à l'import
+               ("Prouvées (calculé)", "prouvees", 14, None)],
 }
 
 GUIDE = [
@@ -63,6 +65,9 @@ GUIDE = [
     ("ONGLET RÈGLES", "Les règles métier et messages à vérifier. Énoncé obligatoire, une phrase vérifiable à l'écran."),
     ("  Type", "règle · message · comportement · donnée · technique"),
     ("  Statut", "attendu (on le sait) · observé (déjà vu) · supposé (à vérifier). Vide = attendu."),
+    ("  Prouvées", "Calculé par l'atelier : vérifications prouvées par un test fiabilisé (ex. 2/5). Pour information, ignoré à l'import."),
+    ("  Modifier une règle", "Une règle est reconnue par son énoncé : changer l'énoncé ici crée une NOUVELLE règle (l'ancienne reste). "
+                             "Pour corriger le texte d'une règle existante, fais-le dans QAFlow (onglet 2). L'import signale les énoncés presque identiques."),
     ("  Exemple", "Authentification | Connexion | règle | Trois mots de passe faux bloquent l'accès | Message de blocage | US-123 | attendu"),
 ]
 
@@ -220,9 +225,10 @@ def importer(contenu: bytes, app: str | None = None) -> dict:
     if any(x.get("texte") for x in lignes):
         tampon = io.StringIO()
         w = csv.writer(tampon, delimiter=";")
-        w.writerow([t for t, _, _, _ in ONGLETS["Règles"]])
+        cols = [(t, k) for t, k, _, _ in ONGLETS["Règles"] if k != "prouvees"]  # colonne calculée : jamais importée
+        w.writerow([t for t, _ in cols])
         for x in lignes:
-            w.writerow([x.get(k, "") for _, k, _, _ in ONGLETS["Règles"]])
+            w.writerow([x.get(k, "") for _, k in cols])
         bilan["regles"] = profil.importer_tableau("classeur.csv", tampon.getvalue().encode("utf-8"), app)
 
     if not bilan:
@@ -319,6 +325,19 @@ def exporter(actuel: bool = False, app: str | None = None) -> bytes:
                                         "resultat_attendu": b.get("resultat_attendu", ""), "exigences": ", ".join(b.get("exigences") or []),
                                         "plateforme": b.get("plateforme", ""), "pilote": pu.pilote(b) if b.get("pilote") else ""})
         contenu["Règles"] = [{k: r.get(k, "") for _, k, _, _ in ONGLETS["Règles"]} for r in p["regles"]]
+        try:  # « 2/5 » : vérifications prouvées par un scénario fiabilisé (même calcul que l'onglet 2 de QAFlow)
+            from atelier.intelligence import qaflow
+
+            preuves = {}
+            for r in qaflow.regles_connaissance(app)["regles"]:
+                vs = r.get("verifications") or []
+                etat = f"{sum(v.get('statut_affiche') == 'prouvé' for v in vs)}/{len(vs)}" if vs else "à découper"
+                for i in [r.get("id"), *(r.get("ids_rattaches") or [])]:
+                    preuves.setdefault(i, etat)
+            for x, r in zip(contenu["Règles"], p["regles"]):
+                x["prouvees"] = preuves.get(r["id"], "")
+        except Exception:  # noqa: BLE001 — colonne d'information : son absence n'empêche pas l'export
+            pass
     feuilles = [("Guide", _feuille([[a, b] for a, b in GUIDE], [24, 120], entete=True, figer=False))]
     for onglet, colonnes in ONGLETS.items():
         lignes = [[t for t, _, _, _ in colonnes]] + [[x.get(k, "") for _, k, _, _ in colonnes] for x in contenu[onglet]]

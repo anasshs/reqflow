@@ -4453,6 +4453,11 @@
         <li><span class="qf-cn-pas-n">3</span><span class="qf-cn-pas-c">${importer}</span></li>
       </ol></details>`;
   const CN_FILTRE = {q: "", module: "", statut: "", type: ""};
+  // énoncés presque identiques à une règle existante (texte retouché dans un fichier = nouvelle règle) : signalés, jamais fusionnés
+  const texteProches = proches => (proches || []).length
+    ? `\n⚠ ${proches.length} règle(s) presque identique(s) à une règle existante : garde l'une ou l'autre dans l'onglet 2.\n`
+      + proches.slice(0, 5).map(x => `  « ${x.nouvelle} »\n    ressemble à « ${x.existante} »`).join("\n")
+    : "";
   function tableRegles(R) {
     const l = R.regles || [];
     const pill = s => `<span class="qf-statut ${STATUT_CN[s] || ""}">${esc(s)}</span>`;
@@ -4585,8 +4590,11 @@
       try {
         const octets = new Uint8Array(await fichier.arrayBuffer());
         let bin = ""; for (let k = 0; k < octets.length; k += 0x8000) bin += String.fromCharCode.apply(null, octets.subarray(k, k + 0x8000));
-        const r = await api("/api/connaissance/importer", {method: "POST", body: {nom: fichier.name, base64: btoa(bin)}});
-        alert(`${r.ajoutees} règle(s) ajoutée(s)${r.ignorees ? `, ${r.ignorees} ignorée(s) (déjà présentes ou vides)` : ""}.`);
+        const brut = await api("/api/connaissance/importer", {method: "POST", body: {nom: fichier.name, base64: btoa(bin)}});
+        const r = brut.classeur ? (brut.classeur.regles || {ajoutees: 0, ignorees: 0}) : brut;  // classeur complet importé ici aussi
+        alert(`${r.ajoutees} règle(s) ajoutée(s)${r.ignorees ? `, ${r.ignorees} ignorée(s) (déjà présentes ou vides)` : ""}.`
+          + (brut.classeur ? "\nClasseur complet : écrans, données et parcours ont aussi été ajoutés ou complétés." : "")
+          + texteProches(r.proches));
         afficher();
       } catch (e2) { errR(e2.message); }
     };
@@ -4978,7 +4986,7 @@
         const bilan = [`Importé depuis « ${fichier.name} ».`,
           cl.ecrans ? `Écrans : ${cl.ecrans.ajoutes} ajouté(s), ${cl.ecrans.completes} complété(s).` : "",
           cl.donnees ? `Données : ${cl.donnees.ajoutees} ajoutée(s), ${cl.donnees.completees} complétée(s)${(cl.donnees.secrets_ignores || []).length ? ` (valeur de secret ignorée : ${cl.donnees.secrets_ignores.join(", ")})` : ""}.` : "",
-          cl.regles ? `Règles : ${cl.regles.ajoutees} ajoutée(s), ${cl.regles.ignorees} déjà présente(s).` : "",
+          cl.regles ? `Règles : ${cl.regles.ajoutees} ajoutée(s), ${cl.regles.ignorees} déjà présente(s).${texteProches(cl.regles.proches)}` : "",
           pi ? `Parcours : ${pi.crees.length} créé(s), ${pi.completes.length} complété(s), ${pi.inchanges.length} inchangé(s).` : ""].filter(Boolean).join(" ");
         const zone = document.querySelector(".qf-cn-fichiers");
         if (zone) zone.open = true;  // redessiné replié : rouvert pour montrer le bilan

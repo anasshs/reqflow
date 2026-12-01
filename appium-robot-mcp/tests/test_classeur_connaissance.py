@@ -119,3 +119,21 @@ def test_routes_telecharger_et_importer_le_classeur(boutique):
     assert not classeur.est_classeur_connaissance(regles)
     r = c.post("/api/connaissance/importer", json={"nom": "regles.xlsx", "base64": base64.b64encode(regles).decode()})
     assert r.status_code == 200 and "ajoutees" in r.json()
+
+
+def test_regle_presque_identique_signalee_et_colonne_prouvees(boutique):
+    """Un énoncé retouché dans le fichier est une NOUVELLE règle : elle est ajoutée et signalée comme presque identique à
+    l'existante (rien n'est fusionné). La colonne « Prouvées » sort à l'export et n'est jamais lue à l'import."""
+    from atelier.discovery import classeur, profil
+
+    profil.enregistrer({"regles": [{"texte": "Trois mots de passe faux bloquent l'accès pendant 15 minutes.", "module": "Authentification"}]})
+    contenu = _classeur({"Règles": [["Module", "Écran", "Type", "Énoncé", "Élément ou repère", "Source", "Statut", "Prouvées (calculé)"],
+                                    ["Authentification", "", "règle", "Trois mots de passe faux bloquent l'accès pendant 30 minutes.", "", "", "", "5/5"],
+                                    ["Panier", "", "règle", "Le total est affiché.", "", "", "", "9/9"]]})
+    b = classeur.importer(contenu)["regles"]
+    assert b["ajoutees"] == 2 and len(b["proches"]) == 1
+    assert b["proches"][0]["existante"].endswith("15 minutes.") and b["proches"][0]["nouvelle"].endswith("30 minutes.")
+    assert len(profil.lire()["regles"]) == 3                                       # rien de fusionné, rien de retiré
+    f = classeur.lire_feuilles(classeur.exporter(actuel=True))
+    assert f["Règles"][0][-1] == "Prouvées (calculé)" and all(len(l) <= 8 for l in f["Règles"])
+    assert "9/9" not in str(profil.lire())                                         # colonne calculée : jamais importée
