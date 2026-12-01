@@ -137,3 +137,28 @@ def test_regle_presque_identique_signalee_et_colonne_prouvees(boutique):
     f = classeur.lire_feuilles(classeur.exporter(actuel=True))
     assert f["Règles"][0][-1] == "Prouvées (calculé)" and all(len(l) <= 8 for l in f["Règles"])
     assert "9/9" not in str(profil.lire())                                         # colonne calculée : jamais importée
+
+
+def test_regles_observees_du_graphe_dans_l_excel_sans_doublon_au_reimport(boutique, monkeypatch):
+    """L'Excel montre les règles comme QAFlow (onglet 2) : celles du profil ET celles du Knowledge Graph (observées en
+    Discovery, statut « observé »). Réimportées, ces dernières ne sont pas recopiées dans le profil (déjà connues)."""
+    from atelier.discovery import classeur, profil
+    from atelier.intelligence import qaflow
+
+    profil.enregistrer({"regles": [{"texte": "Le total est affiché.", "module": "Panier"}]})
+    vraie = qaflow.regles_connaissance
+
+    def avec_graphe(app=None):
+        v = vraie(app)
+        v["regles"] = v["regles"] + [{"id": "g1", "texte": "Password confirmation is required.", "module": "", "ecran": "Register",
+                                      "type": "message", "statut": "observé", "source": "", "element": "", "origine": "graphe",
+                                      "verifications": [{"statut_affiche": "prouvé"}, {"statut_affiche": "observé"}]}]
+        return v
+
+    monkeypatch.setattr(qaflow, "regles_connaissance", avec_graphe)
+    f = classeur.lire_feuilles(classeur.exporter(actuel=True))
+    obs = next(l for l in f["Règles"][1:] if l[3] == "Password confirmation is required.")
+    assert obs[5:8] == ["Discovery", "observé", "1/2"]
+    b = classeur.importer(classeur.exporter(actuel=True))["regles"]
+    assert b["ajoutees"] == 0 and b["ignorees"] == 2
+    assert [r["texte"] for r in profil.lire()["regles"]] == ["Le total est affiché."]   # rien recopié du graphe

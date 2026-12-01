@@ -222,6 +222,11 @@ def importer(contenu: bytes, app: str | None = None) -> dict:
 
     # Règles : ajoutées, doublons ignorés (même chemin que le tableau des règles)
     lignes = _lignes_onglet(feuilles, "Règles")
+    deja = _textes_hors_profil(app) if lignes else set()
+    connues = [x for x in lignes if x.get("texte") and profil._norm(x["texte"]) in deja]  # du Knowledge Graph : déjà connues
+    lignes = [x for x in lignes if x not in connues]
+    if connues and not any(x.get("texte") for x in lignes):
+        bilan["regles"] = {"ajoutees": 0, "ignorees": len(connues)}
     if any(x.get("texte") for x in lignes):
         tampon = io.StringIO()
         w = csv.writer(tampon, delimiter=";")
@@ -230,6 +235,7 @@ def importer(contenu: bytes, app: str | None = None) -> dict:
         for x in lignes:
             w.writerow([x.get(k, "") for _, k in cols])
         bilan["regles"] = profil.importer_tableau("classeur.csv", tampon.getvalue().encode("utf-8"), app)
+        bilan["regles"]["ignorees"] += len(connues)
 
     if not bilan:
         raise ValueError("Aucun onglet rempli : Écrans, Données, Parcours ou Règles.")
@@ -307,6 +313,37 @@ def ecrire_classeur(feuilles: list[tuple[str, str]]) -> bytes:
     return b.getvalue()
 
 
+def regles_comme_qaflow(p: dict, app: str | None = None) -> list[dict]:
+    """Les règles telles que QAFlow les montre (onglet 2) : celles du profil ET celles du Knowledge Graph (observées en
+    Discovery, déduites par l'agent), avec leur avancement « 2/5 ». Sans le calcul de QAFlow : celles du profil seules."""
+    try:
+        from atelier.intelligence import qaflow
+
+        vues = qaflow.regles_connaissance(app)["regles"]
+    except Exception:  # noqa: BLE001 — calcul indisponible : le profil seul, sans l'avancement
+        return [{k: r.get(k, "") for _, k, _, _ in ONGLETS["Règles"]} for r in p["regles"]]
+    out = []
+    for r in vues:
+        vs = r.get("verifications") or []
+        x = {k: str(r.get(k) or "") for _, k, _, _ in ONGLETS["Règles"]}
+        x["prouvees"] = f"{sum(v.get('statut_affiche') == 'prouvé' for v in vs)}/{len(vs)}" if vs else "à découper"
+        if r.get("origine") == "graphe" and not x["source"]:
+            x["source"] = "Discovery"
+        out.append(x)
+    return out
+
+
+def _textes_hors_profil(app: str | None = None) -> set:
+    """Énoncés des règles connues ailleurs que dans le profil (Knowledge Graph) : réimportées, elles feraient doublon."""
+    try:
+        from atelier.discovery import profil
+        from atelier.intelligence import qaflow
+
+        return {profil._norm(r["texte"]) for r in qaflow.regles_connaissance(app)["regles"] if r.get("origine") != "profil"}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def exporter(actuel: bool = False, app: str | None = None) -> bytes:
     """Le classeur : modèle vide (titres seulement, le Guide donne des exemples), ou pré-rempli avec la connaissance
     actuelle (actuel=True) pour la compléter. Aucune valeur de secret n'y figure jamais."""
@@ -324,20 +361,7 @@ def exporter(actuel: bool = False, app: str | None = None) -> bytes:
             contenu["Parcours"].append({"nom": b.get("nom", ""), "objectif": b.get("objectif", ""), "point_depart": b.get("point_depart", ""),
                                         "resultat_attendu": b.get("resultat_attendu", ""), "exigences": ", ".join(b.get("exigences") or []),
                                         "plateforme": b.get("plateforme", ""), "pilote": pu.pilote(b) if b.get("pilote") else ""})
-        contenu["Règles"] = [{k: r.get(k, "") for _, k, _, _ in ONGLETS["Règles"]} for r in p["regles"]]
-        try:  # « 2/5 » : vérifications prouvées par un scénario fiabilisé (même calcul que l'onglet 2 de QAFlow)
-            from atelier.intelligence import qaflow
-
-            preuves = {}
-            for r in qaflow.regles_connaissance(app)["regles"]:
-                vs = r.get("verifications") or []
-                etat = f"{sum(v.get('statut_affiche') == 'prouvé' for v in vs)}/{len(vs)}" if vs else "à découper"
-                for i in [r.get("id"), *(r.get("ids_rattaches") or [])]:
-                    preuves.setdefault(i, etat)
-            for x, r in zip(contenu["Règles"], p["regles"]):
-                x["prouvees"] = preuves.get(r["id"], "")
-        except Exception:  # noqa: BLE001 — colonne d'information : son absence n'empêche pas l'export
-            pass
+        contenu["Règles"] = regles_comme_qaflow(p, app)
     feuilles = [("Guide", _feuille([[a, b] for a, b in GUIDE], [24, 120], entete=True, figer=False))]
     for onglet, colonnes in ONGLETS.items():
         lignes = [[t for t, _, _, _ in colonnes]] + [[x.get(k, "") for _, k, _, _ in colonnes] for x in contenu[onglet]]
