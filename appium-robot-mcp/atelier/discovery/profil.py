@@ -429,6 +429,45 @@ def _ecrire_verifications(verifs: dict, app: str | None = None):
     carte.maj_app(app, profil=brut)
 
 
+MODELES = {  # gabarits à remplir hors de l'atelier, puis à importer (Connaissance de l'application)
+    "profil": ("profil_application.yaml", "application/x-yaml"),
+    "regles": ("regles_parcours.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "regles-csv": ("regles_parcours.csv", "text/csv"),
+}
+
+
+def modele(genre: str, actuel: bool = False, app: str | None = None) -> tuple[str, bytes, str]:
+    """(nom du fichier, contenu, type) d'un gabarit : profil YAML (un par application), tableau des règles d'un parcours
+    (Excel avec un onglet Guide, ou CSV). actuel=True (profil) : le profil de l'application, sous le guide du gabarit,
+    à compléter ; sans la section des règles, qui l'écraserait à l'import (elles se gèrent dans leur tableau)."""
+    from pathlib import Path
+
+    if genre not in MODELES:
+        raise KeyError(f"Modèle inconnu : {genre} (profil, regles, regles-csv).")
+    nom, type_ = MODELES[genre]
+    brut = (Path(__file__).resolve().parent / "modeles" / nom).read_bytes()
+    if not (actuel and genre == "profil"):
+        return nom, brut, type_
+    import yaml
+
+    from atelier.discovery import carte
+
+    texte = brut.decode("utf-8")
+    lignes = texte.splitlines()
+    fin = [i for i, l in enumerate(lignes) if l.startswith("# ====")][:2]
+    guide = "\n".join(lignes[: fin[-1] + 1]) if len(fin) == 2 else ""
+    p = lire(app)
+    sections = {"ecrans": [{k: v for k, v in e.items() if v} for e in p["ecrans"]],
+                "donnees": [{k: v for k, v in d.items() if v not in ("", None) and not (k == "secret" and v is False)} for d in p["donnees"]],
+                "technique": p["technique"]}
+    corps = yaml.safe_dump({k: v for k, v in sections.items() if v}, allow_unicode=True, sort_keys=False, width=120)
+    nom_app = (carte.config_app(app) or {}).get("nom") or "application"
+    entete = (f"\n# PROFIL ACTUEL de « {nom_app} » : complète-le puis réimporte-le.\n"
+              "# Les règles n'y sont pas : elles se gèrent dans l'onglet « 2 · Règles » (tableau Excel), et une section "
+              "« regles: » ajoutée ici remplacerait toutes celles de l'atelier.\n\n")
+    return f"profil_{re.sub(r'[^a-z0-9]+', '_', nom_app.lower()).strip('_') or 'application'}.yaml", (guide + entete + corps).encode("utf-8"), type_
+
+
 def importer(texte: str, app: str | None = None) -> dict:
     """Profil fourni en YAML (ou JSON) : les sections reconnues remplacent celles du profil ; les autres restent."""
     from atelier.domain.yaml_rapide import charger as charger_yaml

@@ -4442,6 +4442,14 @@
      son type, son statut (attendu / observé / supposé ; prouvé se calcule), ses vérifications et leurs preuves. Le texte
      d'origine est affiché tel quel. Écarts en tête. Une ligne s'ajoute ou s'importe (.csv, .xlsx) au même format. */
   const STATUT_CN = {"prouvé": "qf-ok", "observé": "qf-info", "attendu": "", "supposé": "qf-attente"};
+  // Encadré « remplir hors de l'atelier » : télécharger le modèle → le remplir → l'importer (profil et règles)
+  const encadreFichier = (titre, aide, telecharger, remplir, importer) => `<div class="qf-cn-fichiers">
+      <div class="qf-cn-fichiers-tete"><b>${esc(titre)}</b><span class="qf-vide">${esc(aide)}</span></div>
+      <ol class="qf-cn-pas">
+        <li><span class="qf-cn-pas-n">1</span><span class="qf-cn-pas-c">${telecharger}</span></li>
+        <li><span class="qf-cn-pas-n">2</span><span class="qf-cn-pas-c">${esc(remplir)}</span></li>
+        <li><span class="qf-cn-pas-n">3</span><span class="qf-cn-pas-c">${importer}</span></li>
+      </ol></div>`;
   const CN_FILTRE = {q: "", module: "", statut: "", type: ""};
   function tableRegles(R) {
     const l = R.regles || [];
@@ -4453,11 +4461,15 @@
       ${vals.map(x => `<option ${CN_FILTRE[k] === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>`;
     const scen = R.scenarios || [];
     return `<div class="qf-cn-regles">
+      ${encadreFichier("Ajouter les règles d'un parcours depuis Excel", "Un tableau par parcours : l'import ajoute les règles, sans doublon et sans rien effacer.",
+        `<a class="qf-bouton qf-petit" href="/api/connaissance/modele/regles" download>Télécharger le modèle Excel</a>
+         <a class="qf-lien" href="/api/connaissance/modele/regles-csv" download>ou CSV</a>`,
+        "Remplis l'onglet « Règles » (l'onglet « Guide » explique chaque colonne).",
+        `<label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer;white-space:nowrap">Importer le tableau<input type="file" id="qf-cn-tableau" accept=".csv,.xlsx" hidden></label>`)}
       <div class="qf-tache-tete"><p class="qf-vide" style="margin:0">Le texte d'origine reste la référence. L'IA découpe chaque règle en vérifications et les rapproche
         de l'observation (analyse MBT d'un parcours) ; une vérification est <b>prouvée</b> quand un scénario qui lui est lié est fiabilisé.</p>
         <span class="qf-boutons" style="flex-wrap:nowrap"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-liens" style="white-space:nowrap"
-            title="Propose, pour chaque scénario, les vérifications qu'il couvre (message vérifié, donnée déclenchante). Tu confirmes ensuite chaque lien : seul un lien confirmé compte pour « prouvé ».">Proposer les liens avec les scénarios</button>
-          <label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer;white-space:nowrap">Importer un tableau<input type="file" id="qf-cn-tableau" accept=".csv,.xlsx" hidden></label></span></div>
+            title="Propose, pour chaque scénario, les vérifications qu'il couvre (message vérifié, donnée déclenchante). Tu confirmes ensuite chaque lien : seul un lien confirmé compte pour « prouvé ».">Proposer les liens avec les scénarios</button></span></div>
       ${l.length ? `<div class="qf-ts-defile"><table class="qf-ts qf-cn-table">
         <thead><tr><th>${opts("module", "Module", R.modules || [])}</th><th>Écran</th><th>${opts("type", "Type", R.types || [])}</th>
           <th><input type="search" class="qf-champ qf-ts-recherche" data-cn-filtre="q" placeholder="Énoncé… (rechercher)" value="${esc(CN_FILTRE.q)}"></th>
@@ -4757,6 +4769,11 @@
         <button type="button" class="qf-lien-bouton qf-danger" data-retirer-ligne title="Retirer">✕</button></div>`;
     const decrire = `<p class="qf-vide" style="margin-top:0">Ce que tu sais déjà de l'application. Tout est facultatif : l'agent s'en sert pendant la Discovery
         (écrans nommés d'office, données à saisir, règles à vérifier), et l'observation le confirme ou le contredit.</p>
+      ${encadreFichier("Remplir le profil hors de l'atelier", "Un seul fichier par application : à l'import, chaque section du fichier remplace celle de l'atelier. Complète-le parcours après parcours.",
+        `<a class="qf-bouton qf-petit" href="/api/connaissance/modele/profil?actuel=true" download>Télécharger le profil actuel</a>
+         <a class="qf-lien" href="/api/connaissance/modele/profil" download>ou le modèle vide</a>`,
+        "Remplis-le dans ton éditeur : le guide est en tête du fichier (YAML).",
+        `<label class="qf-bouton qf-petit qf-secondaire" style="cursor:pointer">Importer le fichier<input type="file" id="qf-cn-fichier" accept=".yaml,.yml,.json" hidden></label>`)}
       <form id="qf-cn-form">
         <h4>Écrans attendus <small class="qf-vide">— un écran observé à cette adresse (web), cette activité ou avec ce repère visible (mobile) prend ce nom et ce module</small></h4>
         ${blocCollerEcrans(c)}
@@ -4770,7 +4787,6 @@
         <label>Particularités techniques
           <textarea class="qf-champ" name="technique" rows="3" placeholder="Ex. : application monopage ; paiement dans une iframe ; attributs data-testid">${esc(p.technique)}</textarea></label>
         <div class="qf-boutons"><button class="qf-bouton">Enregistrer le profil</button>
-          <label class="qf-bouton qf-secondaire" style="cursor:pointer">Importer un fichier<input type="file" id="qf-cn-fichier" accept=".yaml,.yml,.json" hidden></label>
           <small class="qf-vide">${p.maj ? `Mis à jour ${esc(date(p.maj))}` : "Pas encore de profil"}</small></div>
         <p class="qf-erreur" id="qf-cn-erreur" hidden></p></form>`;
     const liste = (titre, items, rendu, vide_) => `<div class="qf-cn-bloc"><h4>${titre} <span class="qf-statut">${items.length}</span></h4>${items.length ? `<ul class="qf-cn-liste">${items.map(rendu).join("")}</ul>` : `<p class="qf-vide">${vide_}</p>`}</div>`;

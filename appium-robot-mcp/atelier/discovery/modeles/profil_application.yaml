@@ -1,0 +1,112 @@
+# ======================================================================================================================
+#  PROFIL DE L'APPLICATION — gabarit à remplir (UN fichier par APPLICATION, pas par parcours)
+# ======================================================================================================================
+#
+#  À QUOI ÇA SERT
+#    Dire à l'atelier ce que tu sais déjà de l'application : ses écrans, les données de test à saisir, ses règles et
+#    ses particularités techniques. L'agent s'en sert pendant la Discovery (il nomme les écrans d'office, sait quoi
+#    saisir, sait quoi vérifier), puis la Discovery confirme ou contredit ce que tu as déclaré.
+#    Tout est facultatif : remplis ce que tu sais, laisse le reste.
+#
+#  OÙ METTRE CE FICHIER
+#    - Garde ta copie remplie où tu veux ; le plus pratique : dans le dépôt des tests de l'application, par exemple
+#      docs/connaissance/profil_<application>.yaml (versionné, partagé avec l'équipe).
+#    - Il n'agit qu'une fois IMPORTÉ dans l'atelier :
+#        QAFlow › Connaissance de l'application › onglet « 1 · Décrire l'application » › bouton « Importer un fichier ».
+#    - Vérifie d'abord que la bonne application est active (sélecteur de projet en haut de QAFlow).
+#    - Ne le copie pas à la main dans app_map/…/app.yaml : l'atelier l'y range lui-même à l'import.
+#
+#  UN PROFIL PAR APPLICATION, PAS PAR PARCOURS
+#    À l'import, chaque section présente dans ce fichier REMPLACE la même section du profil actuel (une section
+#    absente du fichier est gardée). Donc :
+#      - garde UN seul fichier pour l'application et complète-le parcours après parcours (ajoute les écrans du
+#        nouveau parcours à la liste, ne repars pas d'un fichier vide) ;
+#      - les règles propres à UN parcours vont plutôt dans le tableau Excel (modele_regles_parcours.xlsx), dont
+#        l'import AJOUTE les règles sans rien effacer : un tableau par parcours, c'est fait pour.
+#
+#  COMMENT REMPLIR (règles simples)
+#    - Garde l'indentation (2 espaces) et les tirets « - » : chaque tiret = une ligne de la liste.
+#    - Mets le texte entre guillemets s'il contient « : » ou « # ».
+#    - Remplace les exemples (valeurs entre crochets [ ]) ; supprime les blocs inutiles.
+#    - JAMAIS de mot de passe, code ou carte réels ici : marque la donnée « secret: true », sa valeur se règle au coffre
+#      de l'atelier (QAFlow › Discovery › Données, où tu tapes toi-même la valeur).
+#
+#  CHECK-LIST AVANT IMPORT (mobile)
+#    [ ] chaque écran du parcours a un nom métier ET un repère visible seulement sur cet écran
+#    [ ] les données du parcours sont là (identifiants de test, messages attendus) ; les secrets en « secret: true »
+#    [ ] la section technique dit s'il y a des chargements, des popups, un OTP
+# ======================================================================================================================
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# 1. ÉCRANS ATTENDUS (200 au plus) — un bloc par écran
+#    nom          nom métier de l'écran ; il deviendra le nom de la page Robot (obligatoire)
+#    module       la partie de l'application (Authentification, Comptes, Virements…)
+#    repere       MOBILE : un texte ou un identifiant toujours visible, et seulement sur cet écran ; c'est lui qui
+#                 permet de reconnaître l'écran (une application mobile n'a pas d'adresse). LE PLUS IMPORTANT.
+#    activite     MOBILE Android : l'activité de l'écran si tu la connais (sinon laisse "")
+#    url          WEB : le chemin de la page (/login, /compte)
+#    titre        le titre affiché, s'il est stable (jamais un nom de client)
+#    description  une phrase : à quoi sert l'écran
+# ----------------------------------------------------------------------------------------------------------------------
+ecrans:
+  - nom: Connexion
+    module: Authentification
+    repere: "Se connecter"
+    activite: ""
+    description: "Saisie de l'identifiant et du mot de passe"
+
+  - nom: Tableau de bord
+    module: Comptes
+    repere: "Mes comptes"
+    description: "Premier écran après la connexion"
+
+  - nom: Détail du compte
+    module: Comptes
+    repere: "Solde disponible"
+    description: "Solde et opérations d'un compte"
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# 2. DONNÉES DE RÉFÉRENCE (200 au plus) — ce que l'agent saisit par défaut (rien n'est bloqué en recette)
+#    cle          NOM_EN_MAJUSCULES (lettres, chiffres, _) ; c'est ce nom que les scénarios utilisent
+#    valeur       la valeur de test ; vide pour un secret
+#    secret       true pour un mot de passe, un code, une carte : la valeur reste au coffre, jamais dans ce fichier
+#    description  à quoi sert la donnée
+#    Astuce : préfixe ATTENDU_ pour un message ou un texte que l'application doit afficher.
+# ----------------------------------------------------------------------------------------------------------------------
+donnees:
+  - cle: IDENTIFIANT_VALIDE
+    valeur: "[identifiant du compte de recette]"
+    description: "Compte de recette avec au moins un compte courant"
+
+  - cle: MOT_DE_PASSE_VALIDE
+    secret: true
+    description: "Mot de passe du compte de recette (au coffre)"
+
+  - cle: ATTENDU_MESSAGE_ERREUR_CONNEXION
+    valeur: "[message exact affiché par l'application]"
+    description: "Message affiché quand le mot de passe est faux"
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# 3. RÈGLES GÉNÉRALES (300 au plus) — une ligne par règle : "Écran ou module : la règle"
+#    Le début (avant « : ») rattache la règle à un écran ou à un module déclaré plus haut.
+#    Pour les règles d'UN parcours (avec source, statut…), préfère le tableau Excel : son import les ajoute.
+# ----------------------------------------------------------------------------------------------------------------------
+regles:
+  - "Connexion : trois mots de passe faux bloquent l'accès pendant 15 minutes"
+  - "Connexion : le bouton Se connecter reste inactif tant que les deux champs ne sont pas remplis"
+  - "Comptes : un solde négatif s'affiche en rouge"
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# 4. PARTICULARITÉS TECHNIQUES (texte libre) — ce qui aide l'agent à reconnaître les écrans et à attendre au bon moment
+#    Exemples utiles : Compose ou vues classiques, identifiants présents ou non, écrans de chargement, popups au
+#    lancement, OTP par SMS, webviews, temps de réponse lents en recette.
+# ----------------------------------------------------------------------------------------------------------------------
+technique: |
+  Application Android native (Jetpack Compose) : peu d'identifiants, privilégier les textes et content-desc.
+  Écran de chargement (spinner) après la connexion et à chaque ouverture de compte.
+  Popup de mise à jour possible au lancement : la fermer.
+  Code OTP par SMS pour les opérations : en recette, mode validation.

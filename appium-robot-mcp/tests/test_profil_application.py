@@ -790,3 +790,36 @@ def test_import_excel_cellule_vide_sans_decalage(boutique):
     assert profil.importer_tableau("regles.xlsx", b.getvalue())["ajoutees"] == 1
     r = next(x for x in profil.lire()["regles"] if x["texte"] == "Chargement à chaque ajout.")
     assert (r["module"], r["ecran"], r["type"], r["source"]) == ("Panier", "", "technique", "équipe")
+
+
+def test_modeles_a_remplir_hors_atelier(boutique):
+    """Gabarits téléchargeables (Connaissance) : profil YAML et tableau des règles (Excel avec onglet Guide, CSV), lus
+    par l'import tels quels ; le profil ACTUEL sort sans ses règles (elles seraient écrasées) ni valeur de secret, et
+    son réimport ne perd rien."""
+    import yaml
+
+    from atelier.discovery import profil
+
+    nom, brut, type_ = profil.modele("profil")
+    gabarit = yaml.safe_load(brut.decode("utf-8"))
+    assert nom.endswith(".yaml") and {"ecrans", "donnees", "regles", "technique"} <= set(gabarit)
+    assert "OÙ METTRE CE FICHIER" in brut.decode("utf-8")
+    nom, brut, _ = profil.modele("regles")
+    lignes = profil._lignes_tableau(nom, brut)
+    assert lignes[0][:4] == ["Module", "Écran", "Type", "Énoncé"] and len(lignes) > 2   # premier onglet : les règles
+    assert profil._lignes_tableau("x.csv", profil.modele("regles-csv")[1])[0][3] == "Énoncé"
+    with pytest.raises(KeyError):
+        profil.modele("inconnu")
+
+    profil.enregistrer({**PROFIL, "donnees": [{"cle": "MOT_DE_PASSE", "secret": True, "valeur": "jamais"}, {"cle": "VILLE", "valeur": "Paris"}],
+                        "regles": [{"texte": "Le panier vide n'a pas de Checkout.", "module": "Panier", "statut": "observé", "source": "US-12"}]})
+    nom, brut, _ = profil.modele("profil", actuel=True)
+    texte = brut.decode("utf-8")
+    actuel = yaml.safe_load(texte)
+    assert nom.startswith("profil_") and "PROFIL ACTUEL" in texte and "regles" not in actuel and "jamais" not in texte
+    assert {"cle": "MOT_DE_PASSE", "secret": True} in actuel["donnees"]
+    avant = profil.lire()
+    profil.importer(texte)                                                         # complété puis réimporté : rien n'est perdu
+    apres = profil.lire()
+    assert apres["regles"] == avant["regles"] and apres["ecrans"] == avant["ecrans"]
+    assert [d["cle"] for d in apres["donnees"]] == [d["cle"] for d in avant["donnees"]]

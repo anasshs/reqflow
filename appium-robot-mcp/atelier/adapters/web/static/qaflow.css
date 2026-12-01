@@ -1087,3 +1087,28 @@ body.qf-plein .qf-gt-fiche { max-height: 94vh; }
 .qf-frise-agent .qf-fa-cours > span { border-color: var(--accent); color: var(--accent); }
 .qf-frise-agent .qf-fa-attente > span, .qf-frise-agent .qf-fa-attente small { border-color: var(--orange); color: var(--orange); }
 .qf-frise-agent .qf-fa-ko > span, .qf-frise-agent .qf-fa-ko small { border-color: var(--rouge); color: var(--rouge); }
+
+/* Connaissance (2026-12-01) : remplir hors de l'atelier en trois pas, listes plus légères */
+.qf-cn-fichiers { background: var(--carte-2); border: 1px solid var(--bord); border-radius: var(--rayon); padding: 12px 14px; margin: 4px 0 16px; }
+.qf-cn-fichiers-tete { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; }
+.qf-cn-fichiers-tete .qf-vide { font-size: 12.5px; }
+.qf-cn-pas { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.qf-cn-pas li { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.qf-cn-pas-n { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  color: var(--accent-2); border: 1.5px solid var(--accent); }
+.qf-cn-pas-c { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--texte-2); }
+@media (max-width: 900px) { .qf-cn-pas { grid-template-columns: 1fr; } }
+
+/* écrans et données de référence : deux colonnes de lignes compactes, la ligne en édition prend toute la largeur */
+#qf-cn-ecrans, #qf-cn-donnees { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); column-gap: 18px; }
+#qf-cn-ecrans > .qf-cn-ligne:not(.qf-compact), #qf-cn-donnees > .qf-cn-ligne:not(.qf-compact) { grid-column: 1 / -1; }
+.qf-cn-ligne.qf-compact { border-bottom-color: color-mix(in srgb, var(--bord) 55%, transparent); padding: 6px 4px; }
+.qf-cn-corps h4, .qf-cn-panneau h4 { margin: 18px 0 8px; font-size: 14px; }
+.qf-cn-panneau h4 small { font-weight: 400; }
+
+/* tableau des règles : lignes alternées, en-tête qui reste visible, énoncé lisible */
+.qf-cn-table thead th { position: sticky; top: 0; background: var(--carte); z-index: 1; }
+.qf-cn-table > tbody:nth-of-type(even) > tr:first-child td { background: color-mix(in srgb, var(--carte-2) 70%, transparent); }
+.qf-cn-table td { padding: 8px 6px; vertical-align: top; }
+.qf-cn-table .qf-cn-enonce { min-width: 260px; line-height: 1.45; }
+.qf-cn-table .qf-cn-propose-n { white-space: nowrap; }

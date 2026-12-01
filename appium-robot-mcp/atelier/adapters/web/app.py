@@ -1744,6 +1744,18 @@ async def connaissance_profil(req: Request):
     return await asyncio.to_thread(_call, profil.enregistrer, {k: b[k] for k in profil.SECTIONS if k in b})
 
 
+@app.get("/api/connaissance/modele/{genre}")
+async def connaissance_modele(genre: str, actuel: bool = False):
+    """Gabarit à remplir hors de l'atelier puis à importer : profil (YAML, actuel=true : celui de l'application à
+    compléter), regles (Excel avec un onglet Guide) ou regles-csv. Aucun secret : un secret n'a jamais de valeur."""
+    from urllib.parse import quote
+
+    from atelier.discovery import profil
+
+    nom, contenu, type_ = await asyncio.to_thread(_call, profil.modele, genre, actuel)
+    return Response(contenu, media_type=type_, headers={**SANS_CACHE, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(nom)}"})
+
+
 @app.post("/api/connaissance/importer")
 async def connaissance_importer(req: Request):
     """Profil importé d'un fichier YAML (ou JSON) : les sections reconnues remplacent celles du profil. Un tableau

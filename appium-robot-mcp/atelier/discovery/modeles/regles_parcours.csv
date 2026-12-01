@@ -1,0 +1,4 @@
+Module;Écran;Type;Énoncé;Élément ou repère;Source;Statut
+Authentification;Connexion;règle;Trois mots de passe faux bloquent l'accès pendant 15 minutes;Message de blocage;US-123;attendu
+Authentification;Connexion;message;Mot de passe faux : le message d'erreur s'affiche sous le champ;ATTENDU_MESSAGE_ERREUR_CONNEXION;US-123;attendu
+Comptes;Tableau de bord;règle;Chaque compte affiche son numéro masqué et son solde;Mes comptes;US-130;attendu
