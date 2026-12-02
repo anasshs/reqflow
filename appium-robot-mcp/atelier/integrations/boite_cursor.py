@@ -18,7 +18,7 @@ même valeur qu'une demande tapée dans le chat, et l'agent reste soumis aux mê
 
 Ligne de commande : rien n'est supposé de l'installation. La commande et ses arguments se règlent par
 ATELIER_CURSOR_CLI (défaut « agent », l'installeur de Cursor pose aussi « cursor-agent ») et ATELIER_CURSOR_CLI_ARGS
-(défaut : -p {demande} --output-format text --approve-mcps --trust). Sans « --force », l'agent ne modifie pas de
+(défaut : -p {demande} --output-format json --approve-mcps --trust). Sans « --force », l'agent ne modifie pas de
 fichier par lui-même : il passe par les outils MCP de l'atelier, qui gardent leurs contrôles. Options relevées dans la
 documentation publique de Cursor le 2026-11-18 sans avoir pu les essayer : à vérifier sur le poste (état « trouvée »).
 Sous Windows la commande est un lanceur de script : la demande est alors écrite dans studio/demandes_cursor/<id>.md et
@@ -59,7 +59,9 @@ ENVOIS_CURSOR_SEUL = ("lien",)  # lien profond : propre à Cursor ; la ligne de 
 ARGS_CLAUDE = "-p {demande} --output-format json --mcp-config .mcp.json --allowedTools mcp__appium-robot"
 PHRASE_ECOUTE = "Traite les demandes de l'atelier"
 ATTENTE_MAX_S = 40          # un outil MCP qui ne répond pas est coupé par le client : on rend la main avant
-ARGS_DEFAUT = "-p {demande} --output-format text --approve-mcps --trust"
+# sortie JSON aussi pour Cursor : réponse dans « result », et ses tokens s'il les donne (sinon : appel compté, tokens
+# « non mesurés »). Un agent trop ancien qui refuse ce format est relancé une fois en sortie texte (_executer_cli).
+ARGS_DEFAUT = "-p {demande} --output-format json --approve-mcps --trust"
 GARDEES = 60                # demandes conservées (les plus récentes)
 _verrou = threading.Lock()
 # modèle de Claude Code en ligne de commande (claude -p --model …) ; vide : celui du poste. Réglage du projet (« modele »).
@@ -506,12 +508,32 @@ def _sortie(stdout: str, duree_s: float) -> tuple[str, dict]:
         j = next((x for x in reversed(j) if isinstance(x, dict) and x.get("type") == "result"), {})
     if not isinstance(j, dict) or "result" not in j:
         return brut, mesure
-    u = j.get("usage") or {}
-    mesure.update(duree_s=round(float(j.get("duration_ms") or duree_s * 1000) / 1000, 1), tours=int(j.get("num_turns") or 0),
-                  tokens_entree=int(u.get("input_tokens") or 0), tokens_sortie=int(u.get("output_tokens") or 0),
-                  tokens_cache_lus=int(u.get("cache_read_input_tokens") or 0),
-                  tokens_cache_ecrits=int(u.get("cache_creation_input_tokens") or 0))
+    mesure.update(duree_s=round(float(j.get("duration_ms") or duree_s * 1000) / 1000, 1), tours=int(j.get("num_turns") or 0))
+    u = j.get("usage")
+    if isinstance(u, dict):  # tokens comptés par l'agent : seulement s'il les donne (Cursor peut ne pas les donner)
+        mesure.update(tokens_entree=int(u.get("input_tokens") or 0), tokens_sortie=int(u.get("output_tokens") or 0),
+                      tokens_cache_lus=int(u.get("cache_read_input_tokens") or 0),
+                      tokens_cache_ecrits=int(u.get("cache_creation_input_tokens") or 0))
     return str(j.get("result") or ""), mesure
+
+
+def _journaliser(did: str, mesure: dict, ok: bool) -> None:
+    """Écrit le passage de l'agent (Claude Code ou Cursor en ligne de commande) dans le journal de consommation : un
+    appel, ses tokens s'ils sont mesurés. Source « agent_cli » : à part des appels de l'atelier, jamais additionnée à
+    eux. Une erreur d'écriture ne touche jamais la demande."""
+    try:
+        from atelier.intelligence.ia import journal
+
+        c = cli()
+        mesure_tokens = "tokens_sortie" in mesure
+        journal.enregistrer_appel(id=f"{did}-{mesure.get('date', '')}", correlation=did, source="agent_cli", fournisseur=c["agent"],
+                                  modele=modele_agent() if c["agent"] == "claude_code" else "", niveau="mesure" if mesure_tokens else "non_mesure",
+                                  operation="demande_agent", module="agent", tokens_entree=mesure.get("tokens_entree"),
+                                  tokens_sortie=mesure.get("tokens_sortie"), tokens_cache_lus=mesure.get("tokens_cache_lus"),
+                                  tokens_cache_crees=mesure.get("tokens_cache_ecrits"), estime=False,
+                                  duree_ms=int(float(mesure.get("duree_s") or 0) * 1000), statut="ok" if ok else "erreur")
+    except Exception:  # noqa: BLE001 — la mesure ne fait jamais échouer la demande
+        pass
 
 
 def _mesurer(did: str, m: dict) -> None:
@@ -540,8 +562,15 @@ def _executer_cli(did: str, texte: str, lanceur=None):
                         errors="replace", timeout=cli()["delai_s"], stdin=subprocess.DEVNULL)
         else:
             r = _lancer_agent(did, ligne, cli()["delai_s"])
+        if r.returncode != 0 and "json" in ligne and re.search(r"(?i)output.format", r.stderr or ""):
+            # agent qui ne connaît pas la sortie JSON : relancé une fois en sortie texte (comme avant), sans tokens
+            ligne = [("text" if a == "json" and ligne[k - 1] == "--output-format" else a) for k, a in enumerate(ligne)]
+            t0 = time.time()
+            r = (lanceur(ligne, cwd=str(projet.PROJECT_DIR), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=cli()["delai_s"], stdin=subprocess.DEVNULL) if lanceur else _lancer_agent(did, ligne, cli()["delai_s"]))
         reponse, mesure = _sortie(r.stdout or "", time.time() - t0)
         _mesurer(did, mesure)
+        _journaliser(did, mesure, r.returncode == 0)
         if _statut(did) == "annulée":
             return  # arrêtée par l'utilisateur pendant qu'elle tournait : le compte rendu d'arrêt reste
         sortie = masquer_texte(reponse.strip()[-4000:], [])

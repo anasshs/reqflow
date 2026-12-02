@@ -1296,3 +1296,16 @@ details.qf-cn-fichiers:not([open]) { padding: 9px 14px; }
 .qf-kp-inconnu p { margin: 6px 0; } .qf-kp-inconnu small { color: var(--texte-2); }
 .qf-kp-orph-piste { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: #f59e0b; font-size: 12.5px; font-weight: 600; }
 .qf-kp-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+/* Consommation : Claude Code et Cursor côte à côte */
+.qf-ca-grille { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.qf-ca { display: flex; flex-direction: column; gap: 10px; }
+.qf-ca-claude_code { box-shadow: inset 3px 0 0 #d97757; } .qf-ca-cursor { box-shadow: inset 3px 0 0 var(--accent); }
+.qf-ca-tete { display: flex; align-items: center; gap: 10px; font-size: 16px; }
+.qf-ca-tag { margin-left: auto; font-size: 11.5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--bord-2); color: var(--texte-2); }
+.qf-ca-tag-vert { color: #16a34a; border-color: #16a34a; } .qf-ca-tag-orange { color: #d97706; border-color: #d97706; } .qf-ca-tag-gris { color: var(--texte-3); }
+.qf-ca-chiffres { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.qf-ca-chiffres div { display: flex; flex-direction: column; } .qf-ca-chiffres b { font-size: 20px; } .qf-ca-chiffres span { color: var(--texte-2); font-size: 12px; }
+.qf-ca-jauge { display: grid; grid-template-columns: 60px 1fr; align-items: center; gap: 8px; font-size: 12px; color: var(--texte-2); }
+.qf-ca-jauge i { display: block; height: 10px; border-radius: 5px; background: var(--accent); min-width: 2px; }
+.qf-ca-claude_code .qf-ca-jauge i { background: #d97757; }
+@media (max-width: 1000px) { .qf-ca-grille { grid-template-columns: 1fr; } }

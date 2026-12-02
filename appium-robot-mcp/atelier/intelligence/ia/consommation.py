@@ -73,4 +73,29 @@ def tableau(depuis: str = "", jusqu: str = "", **filtres) -> dict:
                        "factures": None,
                        "note": "Estimation de ce que les outils de l'atelier ont envoyé à Cursor (caractères / 4). La consommation "
                                "réelle de Cursor (son modèle, ses tokens, sa facturation) n'est pas visible depuis l'atelier : indisponible."},
+            "agents": _agents(tous),
             "budget": budget.etat(filtres.get("module") or "")}
+
+
+AGENTS = {"claude_code": "Claude Code", "cursor": "Cursor"}
+
+
+def _agents(tous: list[dict]) -> list[dict]:
+    """Claude Code et Cursor côte à côte : leurs demandes lancées en ligne de commande par l'atelier (source
+    « agent_cli »). Appels toujours comptés ; tokens seulement pour les passages où l'agent les a donnés (niveau
+    « mesure ») — les autres sont « non mesurés », jamais estimés. À part des totaux de l'atelier."""
+    out = []
+    for cle, nom in AGENTS.items():
+        xs = [a for a in tous if a["source"] == "agent_cli" and a["fournisseur"] == cle]
+        mes = [a for a in xs if a["niveau"] == "mesure"]
+        demandes = {a["correlation"] for a in xs}
+        tok = sum(_tok(a) for a in mes)
+        out.append({"agent": cle, "nom": nom, "appels": len(xs), "demandes": len(demandes), "erreurs": sum(a["statut"] == "erreur" for a in xs),
+                    "mesures": len(mes), "non_mesures": len(xs) - len(mes), "tokens": tok,
+                    "tokens_entree": sum(a["tokens_entree"] for a in mes), "tokens_sortie": sum(a["tokens_sortie"] for a in mes),
+                    "tokens_cache": sum(a["tokens_cache_lus"] for a in mes),
+                    "tokens_par_demande": round(tok / len({a["correlation"] for a in mes})) if mes else None,
+                    "duree_moyenne_s": round(sum(a["duree_ms"] for a in xs) / len(xs) / 1000, 1) if xs else None,
+                    "par_jour": sorted(({"jour": j, "appels": sum(1 for a in xs if a["date"][:10] == j), "tokens": sum(_tok(a) for a in mes if a["date"][:10] == j)}
+                                        for j in {a["date"][:10] for a in xs}), key=lambda r: r["jour"])})
+    return out

@@ -333,6 +333,29 @@
   }
   periodeConso(30);
   const tokensFr = n => Number(n || 0).toLocaleString("fr-FR");
+  /* Claude Code et Cursor côte à côte : les demandes que l'atelier leur a passées en ligne de commande. Appels toujours
+     comptés ; tokens seulement quand l'agent les donne (Claude Code oui ; Cursor : « non mesurés » s'il ne les donne pas). */
+  function consoAgents(ags) {
+    if (!ags.length) return "";
+    const maxT = Math.max(1, ...ags.map(a => a.tokens)), maxA = Math.max(1, ...ags.map(a => a.appels));
+    const carte = a => {
+      const mesure = a.mesures > 0, partiel = mesure && a.non_mesures > 0;
+      const etiquette = !a.appels ? `<span class="qf-ca-tag">aucune demande</span>` : !mesure ? `<span class="qf-ca-tag qf-ca-tag-gris">tokens non mesurés</span>`
+        : partiel ? `<span class="qf-ca-tag qf-ca-tag-orange">tokens mesurés sur ${a.mesures} / ${a.appels}</span>` : `<span class="qf-ca-tag qf-ca-tag-vert">tokens mesurés</span>`;
+      return `<div class="qf-carte qf-ca qf-ca-${a.agent}"><div class="qf-ca-tete"><b>${esc(a.nom)}</b>${etiquette}</div>
+        <div class="qf-ca-chiffres"><div><b>${tokensFr(a.appels)}</b><span>appels</span></div><div><b>${tokensFr(a.demandes)}</b><span>demandes</span></div>
+          <div><b>${mesure ? tokensFr(a.tokens) : "—"}</b><span>tokens</span></div><div><b>${a.tokens_par_demande != null ? tokensFr(a.tokens_par_demande) : "—"}</b><span>tokens / demande</span></div>
+          <div><b>${a.duree_moyenne_s != null ? dureePf(a.duree_moyenne_s) : "—"}</b><span>durée moyenne</span></div></div>
+        <div class="qf-ca-jauge" title="Appels"><span>Appels</span><i style="width:${Math.round(100 * a.appels / maxA)}%"></i></div>
+        <div class="qf-ca-jauge" title="Tokens mesurés"><span>Tokens</span><i style="width:${mesure ? Math.round(100 * a.tokens / maxT) : 0}%"></i></div>
+        ${mesure ? `<small class="qf-vide">entrée ${tokensFr(a.tokens_entree)} · sortie ${tokensFr(a.tokens_sortie)} · lus en cache ${tokensFr(a.tokens_cache)}</small>` : ""}
+        ${a.erreurs ? `<small class="qf-ko-texte">${a.erreurs} demande(s) en erreur</small>` : ""}</div>`;
+    };
+    return `<h3>Claude Code et Cursor</h3>
+      <p class="qf-vide">Demandes que l'atelier a lancées en ligne de commande (agent sans fenêtre). À part des appels directs de l'atelier ci-dessus : jamais additionnées.
+        Le travail fait directement dans l'IDE Cursor ou dans Claude Code hors atelier n'est pas compté.</p>
+      <div class="qf-ca-grille">${ags.map(carte).join("")}</div>`;
+  }
   async function ecranConsommation() {
     const q = `depuis=${encodeURIComponent(CONSO.depuis)}&jusqu=${encodeURIComponent(CONSO.jusqu)}`;
     const [t, sd] = await Promise.all([api(`/api/ia-pilotage/consommation?${q}`).catch(e => ({erreur: e.message})),
@@ -350,6 +373,7 @@
       <div class="qf-chiffres"><div><b>${tokensFr(tot.tokens)}</b><span>tokens</span></div><div><b>${tokensFr(tot.tokens_entree)}</b><span>en entrée</span></div>
         <div><b>${tokensFr(tot.tokens_sortie)}</b><span>en sortie</span></div><div><b>${tokensFr(tot.appels)}</b><span>appels</span></div>
         <div><b>${tokensFr(tot.operations)}</b><span>opérations</span></div></div>
+      ${consoAgents(t.agents || [])}
       <h3>Par jour</h3>
       ${jours.length ? `<table class="qf-table"><thead><tr><th>Jour</th><th>Appels</th><th>Tokens</th><th>Part de la période</th></tr></thead><tbody>${jours.map(x => `<tr>
         <td class="qf-mono">${esc(x.cle)}</td><td>${tokensFr(x.appels)}</td><td>${tokensFr(x.tokens)}</td>

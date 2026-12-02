@@ -94,12 +94,12 @@ def test_ligne_de_commande(boite, projet, monkeypatch, tmp_path):
         boite.deposer("x", "Analyse l'US DEMO-3.", mode="cli")
     monkeypatch.delenv("ATELIER_CURSOR_CLI_ARGS")
     c = boite.cli()
-    assert c["trouvee"] and c["arguments"] == "-p {demande} --output-format text --approve-mcps --trust" and "--force" not in c["arguments"]
+    assert c["trouvee"] and c["arguments"] == "-p {demande} --output-format json --approve-mcps --trust" and "--force" not in c["arguments"]
     piege = 'Analyse l\'US DEMO-3 ; rm -rf / && echo "$(whoami)" `id`'
     d = boite.deposer("Analyse", piege, mode="cli", attendre=True)
     assert d["statut"] == "terminée" and d["mode"] == "cli"
     # la demande est UN argument, tel quel : aucun shell ne l'interprète ; l'agent tourne dans le projet de tests
-    assert _un_argument(d, f"ARGS=-p|{piege}", "|--output-format|text|--approve-mcps|--trust\n")
+    assert _un_argument(d, f"ARGS=-p|{piege}", "|--output-format|json|--approve-mcps|--trust\n")
     assert f"CWD={os.path.realpath(projet)}" in d["resultat"]
     assert boite.suivante(0)["demande"] is None                              # une demande « cli » n'est jamais servie par la boîte
     monkeypatch.setenv("ATELIER_CURSOR_CLI", _faux_agent(tmp_path, code_retour=3))
@@ -284,7 +284,7 @@ def test_option_force_choix_explicite(boite, projet, monkeypatch, tmp_path):
     assert boite.cli()["force"] is False and "--force" not in boite.cli()["arguments"]
     assert boite.regler_force(True)["cli"]["force"] is True
     d = boite.deposer("Analyse", "Analyse l'US DEMO-3.", mode="cli", attendre=True)
-    assert _un_argument(d, "ARGS=-p|Analyse l'US DEMO-3.", "|--output-format|text|--approve-mcps|--trust|--force\n")
+    assert _un_argument(d, "ARGS=-p|Analyse l'US DEMO-3.", "|--output-format|json|--approve-mcps|--trust|--force\n")
     monkeypatch.setenv("ATELIER_CURSOR_CLI_ARGS", "-p {demande} --force")
     assert boite.cli()["arguments"] == "-p {demande} --force"                 # jamais en double
     monkeypatch.delenv("ATELIER_CURSOR_CLI_ARGS")
@@ -454,7 +454,7 @@ def _un_argument(d: dict, debut: str, fin: str) -> bool:
     return f"Identifiant de cette demande : {d['id']}" in arg and "|" not in arg
 
 
-def test_le_verdict_de_l_agent_n_est_pas_ecrase_par_la_fin_du_processus(boite):
+def test_le_verdict_de_l_agent_n_est_pas_ecrase_par_la_fin_du_processus(boite, monkeypatch):
     """En ligne de commande, l'agent rend compte par atelier_demande_terminee (réussite ou ÉCHEC déclaré) puis son
     processus sort avec le code 0 : son verdict reste, la sortie de la commande est gardée à côté."""
     from types import SimpleNamespace
@@ -467,7 +467,7 @@ def test_le_verdict_de_l_agent_n_est_pas_ecrase_par_la_fin_du_processus(boite):
         boite.terminer(d["id"], "jeu de données manquant", echec=True)   # ce que l'agent fait par le MCP pendant son travail
         return SimpleNamespace(returncode=0, stdout="J'ai terminé.", stderr="")
 
-    boite._ligne = lambda texte, did="": ["agent", texte]
+    monkeypatch.setattr(boite, "_ligne", lambda texte, did="": ["agent", texte])  # rendu après le test
     boite._executer_cli(d["id"], "Automatise DEMO-1.", lanceur)
     x = next(x for x in boite._lire() if x["id"] == d["id"])
     assert x["statut"] == "échouée" and x["erreur"] == "jeu de données manquant" and x["sortie_cli"] == "J'ai terminé."
@@ -527,3 +527,48 @@ def test_mesure_de_la_demande_tokens_duree_tours(projet, monkeypatch):
     boite_cursor._mesurer(d["id"], {"duree_s": 30, "tours": 8, "tokens_sortie": 600})
     t = next(x for x in boite_cursor._lire() if x["id"] == d["id"])["mesure"]
     assert (t["passages"], t["duree_s"], t["tours"], t["tokens_sortie"]) == (2, 91.0, 50, 4000)
+
+
+def test_mesure_des_agents_dans_le_journal(boite, projet, monkeypatch, tmp_path):
+    """Chaque passage de l'agent en ligne de commande est un appel du journal (source agent_cli) : tokens de Claude Code
+    mesurés ; Cursor sans « usage » : appel compté, tokens « non mesurés » (jamais 0 présenté comme mesuré)."""
+    import json
+    import subprocess as sp
+
+    from atelier.intelligence.ia import consommation, journal
+
+    _, m = boite._sortie(json.dumps({"result": "ok", "duration_ms": 2000}), 1.0)          # Cursor : pas d'usage
+    assert "tokens_sortie" not in m and m["duree_s"] == 2.0
+    _, m = boite._sortie(json.dumps({"result": "ok", "usage": {"input_tokens": 10, "output_tokens": 5}}), 1.0)
+    assert m["tokens_entree"] == 10 and m["tokens_sortie"] == 5
+    _, m = boite._sortie("réponse en texte", 1.0)                                          # sortie texte : rien ne casse
+    assert "tokens_sortie" not in m
+
+    monkeypatch.setenv("ATELIER_CURSOR_CLI", _faux_agent(tmp_path))
+    monkeypatch.setenv("ATELIER_CURSOR_CLI_ARGS", boite.ARGS_DEFAUT)  # indépendant des réglages laissés par les autres tests
+    boite.regler_agent("cursor")
+    vus = []
+
+    def lanceur(ligne, **kw):  # vieil agent : refuse la sortie JSON, accepte le texte
+        vus.append(ligne)
+        if "json" in ligne:
+            return sp.CompletedProcess(ligne, 1, "", "error: unknown option --output-format json")
+        return sp.CompletedProcess(ligne, 0, "fait", "")
+
+    d = boite.deposer("Analyse", "Analyse l'US DEMO-5.", mode="boite")
+    boite._executer_cli(d["id"], "Analyse l'US DEMO-5.", lanceur=lanceur)
+    assert len(vus) == 2 and "text" in vus[1] and "json" not in vus[1]                  # relancé une fois en texte
+    assert next(x for x in boite.etat()["demandes"] if x["id"] == d["id"])["statut"] == "terminée"
+
+    journal.vider()
+    lignes = journal.appels(correlation=d["id"])                                           # le journal est partagé entre tests
+    assert [(x["source"], x["fournisseur"], x["niveau"]) for x in lignes] == [("agent_cli", "cursor", "non_mesure")]
+    agents = {a["agent"]: a for a in consommation._agents(lignes)}
+    assert agents["cursor"]["appels"] == 1 and agents["cursor"]["non_mesures"] == 1 and agents["cursor"]["tokens"] == 0
+    assert agents["claude_code"]["appels"] == 0
+    avant = consommation.tableau()["totaux"]["appels"]
+    boite._journaliser("DC-test", {"date": "x", "duree_s": 3, "tokens_entree": 100, "tokens_sortie": 20}, True)
+    journal.vider()
+    assert consommation.tableau()["totaux"]["appels"] == avant                            # à part des appels de l'atelier
+    cc = consommation._agents(journal.appels(correlation="DC-test"))
+    assert cc[1]["agent"] == "cursor" and cc[1]["tokens"] == 120 and cc[1]["mesures"] == 1
