@@ -358,12 +358,70 @@ def chronologie(jours: int = 90, maintenant: datetime | None = None) -> dict:
                        "stagne": b["classe"] == "en_cours" and (sans_exec_j is None or sans_exec_j >= SEUILS_STAGNE["campagne_sans_execution_j"]),
                        "sans_execution_j": round(sans_exec_j, 1) if sans_exec_j is not None else None,
                        "compte": {k: sum(1 for x in ex if x["classe"] == k) for k in ("a_faire", "en_cours", "pause", "stopped", "termine")}})
+    lignes += _orphelines(pat, slug, execs_par_plan, lignes, barre, entites, debut_fenetre)
     dates = [_dt(x["debut"]) for l in lignes for x in [l, *l["executions"]] if x["debut"]]
     debut = max(min(dates), debut_fenetre) if dates and debut_fenetre else (min(dates) if dates else (debut_fenetre or maintenant))
-    lignes.sort(key=lambda l: (not l["roles"], l["final"], l["debut"] or "9999"))
+    lignes.sort(key=lambda l: (l.get("orphelin", False), not l["roles"], l["final"], l["debut"] or "9999"))
     return {"debut": _iso(debut), "fin": _iso(maintenant), "jours": jours, "plans": lignes, "libelles": LIBELLES, "seuils": SEUILS_STAGNE,
             "sans_historique": sum(1 for l in lignes for x in [l, *l["executions"]] if not x["historique"]),
             "executions": sum(len(l["executions"]) for l in lignes)}
+
+
+def _orphelines(pat: dict, slug: str, execs_par_plan: dict, lignes: list, barre, entites: dict, debut_fenetre) -> list[dict]:
+    """Les Test Executions rattachées à AUCUN plan suivi, regroupées par version Jira (fixVersion) : une ligne
+    « Sans plan de test » par version, pour qu'elles ne disparaissent pas du pilotage. Chaque groupe propose les plans
+    suivis qui portent la même version (le plan est lié à la version Jira) : le rattachement reste une décision du QA,
+    à faire dans Xray ; rien n'est modifié ici."""
+    rattachees = {k for v in execs_par_plan.values() for k in v}
+    groupes: dict = {}
+    for e in pat.get("executions") or []:
+        if e.get("cle") in rattachees or (slug and (e.get("applications") or []) and slug not in e["applications"]):
+            continue
+        x = barre(EXECUTION, e["cle"], e.get("cree", ""), e.get("statut", ""))
+        if not x["debut"] or (debut_fenetre and _dt(x["fin"]) < debut_fenetre):
+            continue
+        ent = entites.get(e["cle"]) or {}
+        runs = e.get("runs") or {}
+        n = {"reussi": 0, "echec": 0, "autre": 0, "non_execute": 0}
+        from atelier.execution import centre
+        for r in runs.values():
+            n[centre._classe_xray(r.get("statut"))] += 1
+        versions = json.loads(ent.get("versions") or "[]")
+        for v in versions or [""]:
+            groupes.setdefault(v, []).append({**x, "resume": e.get("resume", ""), "responsable": e.get("assigne") or ent.get("assigne", ""), "mode": ent.get("mode", ""),
+                                              "tests": len(runs), **n, "environnements": [str(v2) for v2 in e.get("environnements") or [] if v2], "lu": ent.get("importe", ""),
+                                              "anomalies": [b["cle"] for b in e.get("bugs") or [] if not b.get("ferme")], "stagne": False, "seuil_j": None, "orpheline": True})
+    out = []
+    for k, (version, ex) in enumerate(sorted(groupes.items(), key=lambda kv: kv[0] or "~")):
+        ex.sort(key=lambda x: x["debut"])
+        suggeres = [{"cle": l["cle"], "resume": l["resume"]} for l in lignes if version and version in (l.get("versions") or [])]
+        out.append({"cle": f"SANS-PLAN-{k + 1}", "orphelin": True, "resume": f"Exécutions sans plan de test{' · ' + version if version else ' ni version Jira'}",
+                    "statut": "Sans plan de test", "classe": "autre", "historique": False, "final": False, "stagne": False, "roles": [], "mesures": {}, "depuis_s": None,
+                    "versions": [version] if version else [], "responsable": "", "lu": "", "plans_suggeres": suggeres, "periodes": [],
+                    "debut": min(x["debut"] for x in ex), "fin": max(x["fin"] for x in ex), "executions": ex, "sans_execution_j": None,
+                    "compte": {c: sum(1 for x in ex if x["classe"] == c) for c in ("a_faire", "en_cours", "pause", "stopped", "termine")}})
+    return out
+
+
+def identifier(cle: str) -> dict:
+    """Ce qu'est un ticket pour le pilotage, d'après la copie locale (sans appel réseau) : plan de test, exécution,
+    test, exigence ou inconnu. Sert à dire clairement « ce n'est pas un plan de test » quand on en cherche un."""
+    from atelier.intelligence import patrimoine_xray
+
+    cle = str(cle or "").strip().upper()
+    with closing(_base()) as c:
+        e = c.execute("SELECT entity_type, resume FROM entites WHERE entity_id = ?", (cle,)).fetchone()
+    if e:
+        return {"cle": cle, "type": e["entity_type"], "libelle": "plan de test" if e["entity_type"] == PLAN else "exécution de test", "resume": e["resume"]}
+    pat = patrimoine_xray.charger() or {}
+    for liste, type_, lib in (("plans", PLAN, "plan de test"), ("executions", EXECUTION, "exécution de test"), ("tests", "TEST", "test")):
+        t = next((x for x in pat.get(liste) or [] if str(x.get("cle", "")).upper() == cle), None)
+        if t:
+            return {"cle": cle, "type": type_, "libelle": lib, "resume": t.get("resume", "")}
+    x = next((x for x in pat.get("exigences") or [] if str(x.get("cle", "")).upper() == cle), None)
+    if x:
+        return {"cle": cle, "type": "EXIGENCE", "libelle": "epic" if x.get("type") == "epic" else "user story", "resume": x.get("resume", "")}
+    return {"cle": cle, "type": "INCONNU", "libelle": "", "resume": ""}
 
 
 def _semaine(jour: str) -> str:

@@ -4699,6 +4699,13 @@ async def performance_debit(depuis: str = "", jusqu: str = "", application: str 
     return await asyncio.to_thread(_call, performance_campagnes.debit, f)
 
 
+@app.get("/api/performance/identifier")
+async def performance_identifier(cle: str = ""):
+    """Le type d'un ticket (plan, exécution, test, exigence, inconnu) d'après la copie locale."""
+    from atelier.intelligence import performance_campagnes
+    return await asyncio.to_thread(_call, performance_campagnes.identifier, cle)
+
+
 @app.get("/api/performance/chronologie")
 async def performance_chronologie(jours: int = 90):
     """Les plans et leurs exécutions dans le temps, période de statut par période de statut (frise du pilotage)."""
