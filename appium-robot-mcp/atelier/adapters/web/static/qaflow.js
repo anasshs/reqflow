@@ -4188,8 +4188,7 @@
     if (ecran === "chatbot") brancherChatbot();
     if (ecran === "us") brancherUs(arg);
     if (ecran === "rapports" && String(arg || "").startsWith("performance")) brancherPerformance();
-    if (ecran === "rapports" && arg === "pilotage") brancherPilotage();
-    if (ecran === "rapports" && String(arg || "").startsWith("kpi")) brancherKpi();
+    if (ecran === "rapports" && String(arg || "").startsWith("pilotage")) brancherPilotage();
     if (ecran === "rapports" && arg === "surveillance") {
       const zs = $("#qf-sv-corps");
       if (zs) zs.onclick = ev => { const b = ev.target.closest("[data-sv-classe]"); if (b) { SV.classe = b.dataset.svClasse; zs.innerHTML = survCorps(S.surveillance); } };
@@ -6115,40 +6114,6 @@
     en_cours: x => x.classe === "en_cours", interrompues: x => ["pause", "stopped"].includes(x.classe), stagnent: x => x.stagne,
     a_faire: x => x.classe === "a_faire", terminees: x => x.classe === "termine", anomalies: x => (x.anomalies || []).length > 0};
 
-  function gtFiche(c) {
-    const tous = c.plans.flatMap(p => [{...p, plan: true}, ...p.executions.map(x => ({...x, parent: p.cle}))]);
-    const x = tous.find(t => t.cle === GT.choisi);
-    if (!x) return "";
-    const m = x.mesures || {}, ps = x.periodes, n = k => ps.filter(p => p.classe === k).length;
-    const phrases = [];
-    if (ps.length) phrases.push(`${x.plan ? "Créé" : "Créée"} le ${gtQuand(ps[0].debut)}.`);
-    if (!x.historique) phrases.push(`Aucun changement de statut lu : ${x.plan ? "il" : "elle"} est au statut « ${x.statut || "—"} », sans durée par statut.`);
-    else if (x.plan) {
-      if (m.cadrage_s != null) phrases.push(`Cadrage : ${dureePf(m.cadrage_s)} avant le début de la campagne.`);
-      if (m.campagne_s != null) phrases.push(`Campagne : ${dureePf(m.campagne_s)}, clôturée le ${gtQuand(x.fin)}.`);
-      else if (x.classe === "en_cours") phrases.push(`Campagne en cours depuis ${dureePf(x.depuis_s)}.`);
-      if (m.cycle_s != null) phrases.push(`Cycle complet : ${dureePf(m.cycle_s)}.`);
-    } else {
-      if (m.attente_s != null) phrases.push(`Démarrée après ${dureePf(m.attente_s)} d'attente.`);
-      if (m.actif_s != null) phrases.push(`${dureePf(m.actif_s)} de temps actif.`);
-      if (n("pause")) phrases.push(`${n("pause")} pause(s)${m.pause_s != null ? `, ${dureePf(m.pause_s)} au total` : ""}.`);
-      if (n("stopped")) phrases.push(`${n("stopped")} arrêt(s) Stopped${m.stopped_s != null ? `, ${dureePf(m.stopped_s)} au total` : ""}.`);
-      if (m.reprises) phrases.push(`${m.reprises} reprise(s).`);
-      if (m.totale_s != null) phrases.push(`Terminée le ${gtQuand(x.fin)}, ${dureePf(m.totale_s)} après sa création.`);
-      else if (x.depuis_s != null) phrases.push(`Au statut « ${x.statut} » depuis ${dureePf(x.depuis_s)}.`);
-    }
-    return `<aside class="qf-carte qf-gt-fiche" aria-label="Fiche du ticket"><div class="qf-tache-tete"><b>${lienXray(x.cle)}</b><button type="button" class="qf-icone" data-gt-fermer aria-label="Fermer la fiche">✕</button></div>
-      <p style="margin:0">${esc(x.resume || "")}</p>
-      <p class="qf-vide">${x.plan ? "Test Plan" : `Test Execution du plan ${esc(x.parent)}`} · <span class="qf-statut">${esc(x.statut || "—")}</span>${x.responsable ? ` · ${esc(x.responsable)}` : ""}</p>
-      ${x.stagne ? `<p class="qf-carte qf-us-alerte" style="margin:0">⚠ ${x.plan ? `Campagne en cours sans exécution ${x.sans_execution_j != null ? `depuis ${Math.round(x.sans_execution_j)} j` : "connue"}` : `Au statut « ${esc(x.statut)} » depuis ${dureePf(x.depuis_s)} (seuil : ${x.seuil_j} j)`}.</p>` : ""}
-      <h3>Son histoire</h3><p class="qf-gt-histoire">${phrases.map(esc).join(" ")}</p>
-      ${ps.length > 1 ? `<table class="qf-table"><thead><tr><th>Statut</th><th>Depuis le</th><th>Durée</th></tr></thead><tbody>${ps.map(p => `<tr><td><i class="qf-gt-puce ${GT_CLASSE[p.classe] || "qf-gt-autre"}"></i>${esc(p.statut)}</td><td>${esc(gtQuand(p.debut))}</td>
-        <td>${p.ouverte ? (["termine", "cloture", "annule"].includes(p.classe) ? "—" : `${dureePf(p.duree_s)} (en cours)`) : dureePf(p.duree_s)}</td></tr>`).join("")}</tbody></table>` : ""}
-      ${x.plan ? `<p class="qf-vide">${x.executions.length} exécution(s) dans la période.</p><a class="qf-bouton qf-petit" href="#plans" data-acc-plan="${esc(x.cle)}">Résultats et anomalies du plan →</a>`
-        : `<h3>Résultats des tests</h3>${x.tests ? `${partsBarre([[x.reussi, "qf-pl-reussi", "réussis"], [x.echec, "qf-pl-echec", "en échec"], [x.autre, "qf-pl-autre", "autre statut"], [x.non_execute, "qf-pl-non_execute", "non exécutés"]], x.tests, "Résultats des tests")}
-            <p class="qf-vide">${x.reussi} réussi(s) · ${x.echec} en échec · ${x.non_execute} non exécuté(s) sur ${x.tests}</p>` : vide("Aucun test dans cette exécution.")}
-          <h3>Anomalies ouvertes</h3>${(x.anomalies || []).length ? `<p>${x.anomalies.map(lienXray).join(" ")}</p>` : vide("Aucune.")}`}</aside>`;
-  }
 
   function gtCorps(c) {
     const maintenant = new Date(c.fin).getTime(), t0 = new Date(c.debut).getTime();
@@ -6200,16 +6165,21 @@
     const q = GT.cherche.trim().toLowerCase(), corr = x => !!q && (x.cle.toLowerCase().includes(q) || (x.resume || "").toLowerCase().includes(q));
     const plans = c.plans.filter(p => (!q || corr(p) || p.executions.some(corr)) && (!GT.actifs || !p.final) && (!GT.filtre || (GT.filtre === "plans_en_cours" ? p.classe === "en_cours" : GT.filtre === "plans_stagnent" ? p.stagne : p.executions.some(f))));
     const puce = (cle, n, lib, cls = "") => `<button type="button" class="qf-gt-chiffre ${GT.filtre === cle ? "qf-gt-chiffre-on" : ""}" data-gt-filtre="${cle}" ${n ? "" : "disabled"} title="${GT.filtre === cle ? "Retirer ce filtre" : "Ne garder que ces lignes"}"><b class="${n ? cls : ""}">${n}</b>${lib}</button>`;
-    const legende = [["a_faire", "À cadrer / à faire"], ["en_cours", "En cours"], ["pause", "Pause"], ["stopped", "Stopped"], ["termine", "Terminé / clôturé"], ["autre", "Autre statut"]]
-      .map(([k, l]) => `<span><i class="${GT_CLASSE[k]}"></i>${l}</span>`).join("") + `<span><i class="qf-pl-non_execute qf-gt-sans"></i>Historique non lu</span><span><i class="qf-gt-leg-boite"></i>Durée du plan</span><span><i class="qf-gt-leg-res"></i>Résultats des tests</span><span><b class="qf-gt-alerte qf-gt-alerte-leg">!</b>Stagne</span>`;
-    const fiche = gtFiche(c);
-    return `<div class="qf-gt-resume">${puce("plans_en_cours", plansEnCours, "campagne(s) en cours", "qf-cours")}${puce("en_cours", compte.en_cours, "exécution(s) en cours", "qf-cours")}
-        ${puce("interrompues", compte.interrompues, "en pause ou Stopped", "qf-ko")}${puce("stagnent", compte.stagnent, "exécution(s) qui stagnent", "qf-ko")}${puce("plans_stagnent", plansStagnent, "campagne(s) sans exécution récente", "qf-ko")}
-        ${puce("anomalies", compte.anomalies, "avec anomalie ouverte", "qf-ko")}${puce("a_faire", compte.a_faire, "à faire")}${puce("terminees", compte.terminees, "terminée(s)", "qf-ok")}</div>
+    const legende = [["a_faire", "À faire"], ["en_cours", "En cours"], ["pause", "Pause"], ["stopped", "Stopped"], ["termine", "Terminé"]]
+      .map(([k, l]) => `<span><i class="${GT_CLASSE[k]}"></i>${l}</span>`).join("") + `<span><b class="qf-gt-alerte qf-gt-alerte-leg">!</b>Stagne</span>`;
+    // plan (ou exécution) choisi : ses indicateurs au-dessus de la frise, qui reste en dessous
+    const choisi = c.plans.find(p => p.cle === GT.choisi || p.executions.some(x => x.cle === GT.choisi));
+    KP.choisi = GT.choisi;
+    const fiche = "", kpi = choisi ? kpPanneau(c, choisi) : "";
+    const suggestions = c.plans.flatMap(p => [`<option value="${esc(p.cle)}">Plan · ${esc(p.resume || "")}${(p.versions || []).length ? " · " + esc(p.versions.join(", ")) : ""}</option>`,
+      ...p.executions.map(x => `<option value="${esc(x.cle)}">Exécution · ${esc(x.resume || "")} (plan ${esc(p.cle)})</option>`)]).join("");
+    void plansEnCours; void plansStagnent;  // 4 chiffres seulement : ce qui avance, ce qui est interrompu, ce qui stagne, les anomalies
+    return `<div class="qf-gt-resume">${puce("en_cours", compte.en_cours, "exécution(s) en cours", "qf-cours")}${puce("interrompues", compte.interrompues, "en pause ou Stopped", "qf-ko")}
+        ${puce("stagnent", compte.stagnent, "qui stagnent", "qf-ko")}${puce("anomalies", compte.anomalies, "avec anomalie ouverte", "qf-ko")}</div>
       <div class="qf-carte qf-ligne-form" style="margin-bottom:12px;align-items:center">
         <label class="qf-us-champ" style="max-width:190px;flex:0 0 auto">Période<select class="qf-champ" id="qf-gt-jours">${[[30, "30 derniers jours"], [90, "3 derniers mois"], [180, "6 derniers mois"], [0, "Tout l'historique"]]
           .map(([v, l]) => `<option value="${v}" ${GT.jours === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-        <label class="qf-us-champ" style="max-width:210px;flex:0 0 auto">Chercher un ticket<input class="qf-champ" id="qf-gt-cherche" type="search" placeholder="TAM-5068, TAM-5069…" value="${esc(GT.cherche)}" autocomplete="off"></label>
+        <label class="qf-us-champ" style="max-width:340px;flex:1 1 260px">Plan ou exécution<input class="qf-champ" id="qf-gt-cherche" type="search" list="qf-gt-suggestions" placeholder="Clé, titre ou version Jira…" value="${esc(GT.cherche)}" autocomplete="off"><datalist id="qf-gt-suggestions">${suggestions}</datalist></label>
         <label class="qf-us-champ" style="max-width:130px;flex:0 0 auto">Zoom<select class="qf-champ" id="qf-gt-zoom">${[[1, "Vue d'ensemble"], [2, "× 2"], [4, "× 4"]].map(([v, l]) => `<option value="${v}" ${GT.zoom === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="qf-case"><input type="checkbox" id="qf-gt-actifs" ${GT.actifs ? "checked" : ""}> Plans actifs seulement</label>
         <label class="qf-case" title="Relit toutes les minutes ce que l'atelier connaît déjà. Pour relire Jira et Xray : « Actualiser » dans Plans de test, « Lire l'historique dans Jira » dans Performance."><input type="checkbox" id="qf-gt-auto" ${GT.auto ? "checked" : ""}> Actualisation auto</label>
@@ -6217,6 +6187,7 @@
         <button type="button" class="qf-bouton qf-petit" data-gt-plein title="${GT.plein ? "Revenir à l'affichage avec les menus (Échap)" : "Afficher la frise seule, sans les menus"}">${GT.plein ? "✕ Quitter le plein écran" : "⛶ Plein écran"}</button>
         <button type="button" class="qf-bouton qf-secondaire qf-petit" data-gt-plier="1">Tout déplier</button><button type="button" class="qf-bouton qf-secondaire qf-petit" data-gt-plier="0">Tout replier</button>
         <span class="qf-gt-legende">${legende}</span></div>
+      ${kpi}
       <div class="qf-gt-zone ${fiche ? "qf-gt-avec-fiche" : ""}"><div class="qf-carte qf-gt" role="group" aria-label="Plans de test et exécutions dans le temps" style="--gt-fond:${fondWe};--gt-largeur:${520 * GT.zoom}px">
         <div class="qf-gt-rang qf-gt-tete"><div class="qf-gt-nom"><b>${plans.length} plan(s)${plans.length !== c.plans.length ? ` sur ${c.plans.length}` : ""}</b><small class="qf-vide">du ${esc(jour(t0))} à aujourd'hui</small></div><div class="qf-gt-piste qf-gt-axe">${axe}</div></div>
         ${plans.map(pl => {
@@ -6226,7 +6197,7 @@
           const boite = pl.periodes.length ? `<i class="qf-gt-boite" style="left:${pos(pl.debut).toFixed(2)}%;width:${Math.max(0.4, pos(pl.fin) - pos(pl.debut)).toFixed(2)}%" title="Durée du plan ${esc(pl.cle)} : du ${esc(gtQuand(pl.debut))} ${pl.final ? "au " + esc(gtQuand(pl.fin)) : "à aujourd'hui"}"></i>` : "";
           const ouvert = GT.ouverts.has(pl.cle) || !!f || parExec, tout = GT.tout.has(pl.cle) || !!f || parExec, ex = tout ? filtrees : filtrees.slice(-25), k = pl.compte;
           return `<div class="qf-gt-rang qf-gt-plan ${GT.choisi === pl.cle ? "qf-gt-choisi" : ""} ${corr(pl) ? "qf-gt-trouve" : ""}" data-gt-ticket="${esc(pl.cle)}"><div class="qf-gt-nom"><button type="button" class="qf-gt-bascule" data-gt-plan="${esc(pl.cle)}" aria-expanded="${ouvert}" title="${ouvert ? "Replier" : "Voir"} ses exécutions">${ouvert ? "▾" : "▸"}</button>
-              <span><span class="qf-gt-titre"><b class="qf-mono">${esc(pl.cle)}</b>${pl.roles.length ? `<span class="qf-statut qf-cours">${esc(pl.roles.join(", "))}</span>` : ""}${pl.stagne ? `<span class="qf-statut qf-ko" title="Campagne en cours sans exécution récente">stagne</span>` : ""}</span>
+              <span><span class="qf-gt-titre"><b class="qf-mono">${esc(pl.cle)}</b>${(pl.versions || []).map(v => `<span class="qf-kp-version" title="Version Jira affectée">${esc(v)}</span>`).join("")}${pl.roles.length ? `<span class="qf-statut qf-cours">${esc(pl.roles.join(", "))}</span>` : ""}${pl.stagne ? `<span class="qf-statut qf-ko" title="Campagne en cours sans exécution récente">stagne</span>` : ""}</span>
                 <small class="qf-vide" title="${esc(pl.resume)}">${esc(pl.resume || "—")}</small>
                 <small class="qf-vide">${esc(pl.statut || "—")} · ${pl.executions.length} exéc.${k.en_cours ? ` · ${k.en_cours} en cours` : ""}${k.stopped + k.pause ? ` · <span class="qf-ko-texte">${k.stopped + k.pause} interrompue(s)</span>` : ""}${k.termine ? ` · ${k.termine} terminée(s)` : ""}${(() => { const t = pl.executions.reduce((n, x) => n + (x.tests || 0), 0), f = pl.executions.reduce((n, x) => n + (x.tests || 0) - (x.non_execute || 0), 0);
                   return t ? ` · <b title="Tests ayant un résultat, sur l'ensemble des exécutions du plan dans la période">${Math.round(100 * f / t)} % exécuté</b>` : ""; })()}</small></span></div>
@@ -6274,7 +6245,16 @@
         S.chronologie = await r.json(); GT.maj = new Date(); redessiner();
       } catch (e) { /* atelier injoignable : on garde l'affichage, on réessaie à la minute suivante */ }
     }, GT_AUTO_S * 1000);
-    zg.addEventListener("input", ev => { if (ev.target.id === "qf-gt-cherche") { GT.cherche = ev.target.value; redessiner(); } });
+    zg.addEventListener("input", ev => {
+      if (ev.target.id !== "qf-gt-cherche") return;
+      GT.cherche = ev.target.value;
+      // une suggestion choisie (clé exacte d'un plan ou d'une exécution) ouvre ses indicateurs au-dessus de la frise
+      const cle = GT.cherche.trim().toUpperCase();
+      if (cle && S.chronologie.plans.some(p => p.cle === cle || p.executions.some(x => x.cle === cle))) {
+        GT.choisi = cle; const pl = S.chronologie.plans.find(p => p.cle === cle || p.executions.some(x => x.cle === cle)); GT.ouverts.add(pl.cle);
+      }
+      redessiner();
+    });
     zg.addEventListener("change", ev => {
       if (ev.target.id === "qf-gt-auto") { GT.auto = ev.target.checked; return; }
       if (ev.target.id === "qf-gt-jours") { GT.jours = +ev.target.value; GT.ouverts = null; GT.choisi = ""; afficher(); }
@@ -6324,15 +6304,7 @@
     return `<div class="qf-kp-barre">${segs.filter(s => s.val).map(s => `<span class="qf-kp-${s.cls}" style="flex:${s.val}" title="${esc(s.titre)}">${s.val / t >= .12 ? esc(s.court || "") : ""}</span>`).join("")}</div>`;
   }
   function kpPastille(classe, statut) { return `<span class="qf-kp-pastille qf-kp-p-${KP_STATUT[classe] || "gris"}">${esc(statut || "—")}</span>`; }
-  function kpCorps(c) {
-    const plans = c.plans || [];
-    const options = plans.flatMap(p => [`<option value="${esc(p.cle)}">Plan · ${esc(p.resume || "")}${(p.versions || []).length ? " · " + esc(p.versions.join(", ")) : ""}</option>`,
-      ...p.executions.map(x => `<option value="${esc(x.cle)}">Exécution · ${esc(x.resume || "")} (plan ${esc(p.cle)})</option>`)]).join("");
-    const plan = plans.find(p => p.cle === KP.choisi || p.executions.some(x => x.cle === KP.choisi));
-    const choix = `<div class="qf-kp-choix"><label for="qf-kp-cherche">Plan ou exécution</label>
-      <input id="qf-kp-cherche" list="qf-kp-liste" placeholder="Clé, titre ou version Jira…" value="${esc(KP.choisi)}" autocomplete="off">
-      <datalist id="qf-kp-liste">${options}</datalist></div>`;
-    if (!plan) return choix + vide(plans.length ? "Choisis un plan ou une exécution pour voir ses indicateurs." : "Aucun plan suivi.");
+  function kpPanneau(c, plan) {  // le bloc KPI d'un plan, au-dessus de la frise du Pilotage
     const m = plan.mesures || {}, tp = kpTemps(plan);
     const cadrage = m.cadrage_s ?? (plan.classe === "a_cadrer" ? plan.depuis_s : null);
     const campagne = m.campagne_s ?? (tp.en_cours || null);
@@ -6346,7 +6318,8 @@
       <dl class="qf-kp-meta"><div><dt>Version Jira</dt><dd>${(plan.versions || []).map(v => `<span class="qf-kp-version">${esc(v)}</span>`).join(" ") || "—"}</dd></div>
         <div><dt>Responsable</dt><dd>${esc(plan.responsable || "—")}</dd></div>
         <div><dt>Créé le</dt><dd>${kpJour(plan.debut)}</dd></div>
-        <div><dt>À jour au</dt><dd>${kpJour(plan.lu || c.fin)}</dd></div></dl></div>`;
+        <div><dt>À jour au</dt><dd>${kpJour(plan.lu || c.fin)}</dd></div></dl>
+      <button type="button" class="qf-icone qf-kp-fermer" data-gt-fermer aria-label="Fermer les indicateurs du plan" title="Fermer">✕</button></div>`;
     const tuiles = `<div class="qf-kp-tuiles">
       <div class="qf-kp-tuile"><span>Cadrage</span><b>${kpDuree(cadrage)}</b><small>${m.cadrage_s == null && cadrage != null ? "en cours" : "avant la campagne"}</small></div>
       <div class="qf-kp-tuile"><span>Campagne</span><b>${kpDuree(campagne)}</b><small>${m.campagne_s != null ? "clôturée" : campagne != null ? "en cours" : "pas commencée"}</small></div>
@@ -6376,33 +6349,22 @@
       <table class="qf-table qf-kp-table"><thead><tr><th>Exécution</th><th>Environnement</th><th>Assignée à</th><th>Statut</th><th>Temps : attente · actif · pause · arrêt</th><th>Tests</th><th>À jour au</th></tr></thead>
       <tbody>${lignes || `<tr><td colspan="7">${vide("Aucune exécution rattachée.")}</td></tr>`}</tbody></table>
       <div class="qf-kp-legende"><i class="qf-kp-attente"></i>À faire<i class="qf-kp-actif"></i>Actif<i class="qf-kp-pause"></i>Pause<i class="qf-kp-stop"></i>Stopped</div></div>`;
-    return choix + tete + tuiles + `<div class="qf-kp-grille">${cycle}${table}</div>`;
-  }
-  function brancherKpi() {
-    const z = $("#qf-kp-corps");
-    if (!z) return;
-    z.addEventListener("change", ev => {
-      if (ev.target.id !== "qf-kp-cherche") return;
-      KP.choisi = ev.target.value.trim().toUpperCase();
-      z.innerHTML = kpCorps(S.chronologie);
-    });
+    return `<section class="qf-kp" aria-label="Indicateurs du plan ${esc(plan.cle)}">${tete}${tuiles}<div class="qf-kp-grille">${cycle}${table}</div></section>`;
   }
 
   /* Rapports : couverture, exécutions, performance, ce qu'il faut surveiller, pilotage dans le temps. */
   async function ecranRapports(arg) {
     const perf = String(arg || "").startsWith("performance");
     if (perf) PF.section = arg.endsWith("/executions") ? "execs" : arg.endsWith("/plans") ? "plans" : arg.endsWith("/debit") ? "debit" : PF.section;
-    if (String(arg || "").startsWith("kpi/")) KP.choisi = decodeURIComponent(arg.slice(4)).toUpperCase();
-    const onglet = perf ? "performance" : String(arg || "").startsWith("kpi") ? "kpi" : ["executions", "surveillance", "pilotage"].includes(arg) ? arg : "couverture";
+    if (String(arg || "").startsWith("pilotage/")) GT.choisi = decodeURIComponent(arg.slice(9)).toUpperCase();  // lien direct vers un plan ou une exécution
+    const onglet = perf ? "performance" : String(arg || "").startsWith("pilotage") ? "pilotage" : ["executions", "surveillance"].includes(arg) ? arg : "couverture";
     const nav = `<nav class="qf-onglets" aria-label="Rapports"><a href="#rapports/couverture" ${onglet === "couverture" ? 'aria-current="page"' : ""}>Couverture</a>
       <a href="#rapports/executions" ${onglet === "executions" ? 'aria-current="page"' : ""}>Exécutions</a>
       <a href="#rapports/performance" ${onglet === "performance" ? 'aria-current="page"' : ""}>Performance des campagnes</a>
       <a href="#rapports/surveillance" ${onglet === "surveillance" ? 'aria-current="page"' : ""}>À surveiller</a>
-      <a href="#rapports/pilotage" ${onglet === "pilotage" ? 'aria-current="page"' : ""}>Digital Center QA — Pilotage</a>
-      <a href="#rapports/kpi" ${onglet === "kpi" ? 'aria-current="page"' : ""}>KPI d'un plan</a></nav>`;
+      <a href="#rapports/pilotage" ${onglet === "pilotage" ? 'aria-current="page"' : ""}>Digital Center QA — Pilotage</a></nav>`;
     let corps;
-    if (onglet === "kpi") { S.chronologie = await api("/api/performance/chronologie?jours=0"); corps = `<div id="qf-kp-corps">${kpCorps(S.chronologie)}</div>`; }
-    else
+
     if (onglet === "pilotage") { S.chronologie = await api(`/api/performance/chronologie?jours=${GT.jours}`); GT.maj = new Date(); corps = `<div id="qf-gt-corps">${gtCorps(S.chronologie)}</div>`; }
     else
     if (onglet === "surveillance") { S.surveillance = await api("/api/surveillance"); corps = `<div id="qf-sv-corps">${survCorps(S.surveillance)}</div>`; }
