@@ -20,7 +20,8 @@ from pathlib import Path
 from atelier.domain import projet
 from atelier.integrations.xray import KEY_RE
 
-EXCLUS = {"results", ".mcp_snapshots", "app_map", ".venv", "node_modules", ".git", "connaissance", "patrimoine", "corbeille"}  # corbeille : ce qui a été supprimé ne compte plus
+EXCLUS = {"results", ".mcp_snapshots", "app_map", ".venv", "node_modules", ".git", "connaissance", "patrimoine", "corbeille",
+          "studio"}  # corbeille : ce qui a été supprimé ne compte plus ; studio : travail de l'atelier (sauvegardes remplaces/…), pas des suites
 PLATEFORMES = {"ANDROID": "android", "IOS": "ios", "WEB": "web"}
 REF_CLE = re.compile(r"LOC_([A-Z0-9_]+?)_(ANDROID|IOS|WEB|\$\{PLATFORM\})(?:_SECOURS)?\}?(?:\.|\[)\s*([A-Za-z_]\w*)")
 REF_ECRAN = re.compile(r"LOC_([A-Z0-9_]+?)_(ANDROID|IOS|WEB|\$\{PLATFORM\})")
@@ -178,8 +179,8 @@ def _lire_depot(racine: Path, fichiers: list[Path]) -> dict:
                     info["locators"].append(lid)
 
             def _bloc(self, n, genre: str):
-                self.courant = {"nom": n.name, "fichier": rel, "ligne": n.lineno, "appels": [], "args": [],
-                                "tags": [], "doc": ""}
+                self.courant = {"nom": n.name, "fichier": rel, "ligne": n.lineno, "fin": getattr(n, "end_lineno", None) or n.lineno,
+                                "appels": [], "args": [], "tags": [], "doc": ""}
                 self.generic_visit(n)
                 c, self.courant = self.courant, None
                 c["variables"] = sorted({v for a in c["args"] for v in REF_VAR.findall(a)})

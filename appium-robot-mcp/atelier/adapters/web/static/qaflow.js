@@ -48,7 +48,8 @@
   /* Quatre statuts seulement (docs/REFONTE_UI_QAFLOW.md § 5.3) : En cours, Action requise, Terminé, Échoué. */
   const OK = ["Terminé", "qf-ok"], KO = ["Échoué", "qf-ko"], COURS = ["En cours", "qf-cours"], ACTION = ["Action requise", "qf-attente"];
   const STATUT = {passe: OK, reussi: OK, termine: OK, "échec": KO, echec: KO, erreur: KO, "arrêté": KO,
-    en_cours: COURS, en_attente: COURS, a_faire: COURS, attente_ressource: COURS, a_decider: ACTION, attente_decision: ACTION};
+    en_cours: COURS, en_attente: COURS, a_faire: COURS, attente_ressource: COURS, a_decider: ACTION, attente_decision: ACTION,
+    interrompu: ["Interrompue (délai)", "qf-attente"]};
   const statut = s => { const [l, c] = STATUT[s] || [s || "—", ""]; return `<span class="qf-statut ${c}">${esc(l)}</span>`; };
   const date = d => d ? new Date(d).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "";
 
@@ -92,6 +93,7 @@
     $("#qf-activite").title = `Centre d'activité IA : ${c} en cours${d ? `, ${d} en attente de ton intervention` : ""}`;
     if (!$("#qf-panneau-activite").hidden) panneau();
     toastAgent();
+    majCompteurAlertes();
   }
 
   /* Toast d'avancement de l'agent, en bas de l'écran, sur toutes les pages : ce qu'il fait (titre de la demande, dernière
@@ -199,11 +201,16 @@
 
   const ETAPE = {fait: ["✓", "qf-fait"], en_cours: ["●", "qf-encours"], attente_decision: ["!", "qf-decision"], attente_ressource: ["…", "qf-encours"],
     echec: ["✕", "qf-echec"], a_faire: ["○", ""]};
-  const SOURCE = {travail: "Travail de l'atelier", agent: "Demande à l'agent (MCP)", session: "Session assistée"};
+  const SOURCE = {travail: "Travail de l'atelier", agent: "Demande à l'agent (MCP)", session: "Session assistée", execution: "File d'exécution"};
+  const ACTIVES = ["a_decider", "en_cours", "en_attente"];
 
   function panneau() {
-    const l = (S.demandes || {}).taches || [];
-    $("#qf-activite-liste").innerHTML = l.length ? l.map(t => `<article class="qf-tache"><div class="qf-tache-tete"><b>${esc(t.titre)}</b>${statut(t.etat)}</div>
+    const toutes = (S.demandes || {}).taches || [];
+    // ce qui tourne ou attend d'abord ; les terminées repliées (la liste de la journée noyait l'essentiel)
+    const actives = toutes.filter(t => ACTIVES.includes(t.etat)), finies = toutes.filter(t => !ACTIVES.includes(t.etat));
+    const zone = $("#qf-activite-liste");
+    const ouvert = !!zone.querySelector("details.qf-taches-finies[open]"), defile = $("#qf-panneau-activite").scrollTop;
+    const carteTache = t => `<article class="qf-tache qf-tache-${esc(t.etat)}"><div class="qf-tache-tete"><b>${esc(t.titre)}</b>${statut(t.etat)}</div>
         <p class="qf-vide">${esc(SOURCE[t.source] || "")} · ${esc(date(t.debut))}${t.fin ? ` → ${esc(date(t.fin))}` : ""}</p>
         ${t.etapes.length ? `<ol class="qf-etapes-tache">${t.etapes.map(e => { const [i, c] = ETAPE[e.statut] || ["○", ""];
           return `<li class="${c}" title="${esc(e.erreur || e.resultat || e.statut)}"><span aria-hidden="true">${i}</span> ${esc(e.titre)}${e.erreur ? ` — <span class="qf-erreur">${esc(e.erreur)}</span>` : ""}</li>`; }).join("")}</ol>` : ""}
@@ -216,8 +223,11 @@
           <button class="qf-bouton qf-petit qf-secondaire" data-decider="${esc(t.id)}|${esc(t.action.etape)}|0">Refuser</button></div>` : ""}
         <div class="qf-boutons">${t.lien && lienQaflow(t.lien) ? `<a class="qf-lien" href="${esc(lienQaflow(t.lien))}">Ouvrir le détail</a>` : ""}
           ${["en_cours", "en_attente", "a_decider"].includes(t.etat) && ["travail", "agent"].includes(t.source)
-            ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" data-arreter="${esc(t.id)}|${esc(t.source)}">Arrêter</button>` : ""}</div></article>`).join("")
-      : '<p class="qf-vide">Aucun traitement en cours. Les opérations longues (découverte, génération, exécution) apparaîtront ici sans bloquer l\'écran.</p>';
+            ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" data-arreter="${esc(t.id)}|${esc(t.source)}">Arrêter</button>` : ""}</div></article>`;
+    zone.innerHTML = (actives.length ? actives.map(carteTache).join("")
+        : '<p class="qf-vide">Aucun traitement en cours. Les opérations longues (découverte, génération, exécution) apparaîtront ici sans bloquer l\'écran.</p>')
+      + (finies.length ? `<details class="qf-taches-finies" ${ouvert ? "open" : ""}><summary>Terminées récemment (${finies.length})</summary>${finies.map(carteTache).join("")}</details>` : "");
+    $("#qf-panneau-activite").scrollTop = defile;  // l'actualisation (toutes les 5 à 10 s) ne fait plus remonter la liste
     $("#qf-activite-liste").querySelectorAll("[data-arreter]").forEach(b => b.onclick = async () => {
       const [tid, source] = b.dataset.arreter.split("|");
       if (!confirm(source === "agent" ? "Arrêter cette demande ? Si l'agent la traite, son processus est coupé." :
@@ -442,7 +452,74 @@
     plans: ecranPlans,
     resultats: ecranResultats,
     rapports: ecranRapports,
+    alertes: ecranAlertes,
   };
+
+  /* ------------------------------------------------------------------ Alertes : uniquement les bugs possibles */
+  async function majCompteurAlertes(force) {
+    if (!force && S.alertesT && Date.now() - S.alertesT < 60000) return;  // calcul complet : au plus une fois par minute
+    S.alertesT = Date.now();
+    const r = await api("/api/qaflow/alertes/compteur").catch(() => null), b = $("#qf-alertes-n");
+    if (r && b) { b.hidden = !r.a_traiter; b.textContent = r.a_traiter; }
+  }
+
+  async function ecranAlertes() {
+    const r = await api(`/api/qaflow/alertes${S.alertesNormales ? "?normales=true" : ""}`);
+    const carte = a => {
+      const dec = (a.decision || {}).decision || "";
+      return `<article class="qf-alerte-carte qf-alerte-${esc(a.source)} ${dec ? "qf-alerte-" + esc(dec) : ""}" data-alerte="${esc(a.id)}">
+        <div class="qf-tache-tete"><span class="qf-alerte-source">${esc(a.source_libelle)}</span>
+          ${dec ? `<span class="qf-statut ${dec === "bug" ? "qf-ko" : dec === "a_revoir" ? "qf-attente" : ""}">${esc(r.decisions[dec])}</span>` : '<span class="qf-statut qf-ko">à trancher</span>'}</div>
+        <h3>${esc(a.titre)}</h3>
+        ${a.detail ? `<p class="qf-alerte-detail">${esc(a.detail)}</p>` : ""}
+        <p class="qf-vide" style="margin:4px 0">${[a.ecran && "écran : " + esc(a.ecran), a.module && "module : " + esc(a.module), a.date && esc(date(a.date))].filter(Boolean).join(" · ")}
+          ${(a.preuves || []).length ? `<br>preuve : ${a.preuves.map(esc).join(" · ")}` : ""}
+          ${lienQaflow(a.lien) ? ` · <a class="qf-lien" href="${esc(lienQaflow(a.lien))}">voir</a>` : ""}</p>
+        ${dec ? `<p class="qf-vide" style="margin:4px 0">${esc(r.decisions[dec])} par ${esc(a.decision.par)} · ${esc(date(a.decision.date))}${a.decision.commentaire ? " — « " + esc(a.decision.commentaire) + " »" : ""}
+            <button type="button" class="qf-lien-bouton" data-alerte-rouvrir="${esc(a.id)}">rouvrir</button></p>` : ""}
+        <div class="qf-boutons">
+          <button type="button" class="qf-bouton qf-petit qf-alerte-bug" data-alerte-decider="bug" ${dec === "bug" ? "disabled" : ""}>C'est un bug</button>
+          <button type="button" class="qf-bouton qf-petit qf-secondaire" data-alerte-decider="normal">Comportement normal</button>
+          <button type="button" class="qf-bouton qf-petit qf-secondaire" data-alerte-decider="a_revoir" ${dec === "a_revoir" ? "disabled" : ""}>À revoir</button>
+          ${dec === "bug" ? `<button type="button" class="qf-lien-bouton" data-alerte-copier title="Titre, écran, constat et preuve, prêts à coller dans une anomalie Jira">Copier pour une anomalie</button>` : ""}</div>
+        <p class="qf-erreur" data-erreur hidden></p></article>`;
+    };
+    return `<h1 class="qf-titre">Alertes</h1>
+      <p class="qf-sous">Uniquement les bugs possibles : règles contredites par l'observation, constats d'anomalie, échecs dus à l'application.
+        Tu tranches chacune : bug, comportement normal (elle sort de la liste) ou à revoir.</p>
+      <div class="qf-chiffres" style="margin-bottom:12px"><span><b>${r.a_traiter}</b> à trancher</span><span><b>${r.bugs}</b> bug(s) confirmé(s)</span>
+        <label class="qf-case" style="margin-left:auto"><input type="checkbox" id="qf-alertes-normales" ${S.alertesNormales ? "checked" : ""}> afficher aussi les comportements normaux</label></div>
+      ${r.alertes.length ? `<div class="qf-alertes-liste">${r.alertes.map(carte).join("")}</div>`
+        : vide("Aucune alerte : aucune règle contredite, aucun constat d'anomalie, aucun échec dû à l'application.")}`;
+  }
+
+  function brancherAlertes() {
+    majCompteurAlertes(true);
+    const n = $("#qf-alertes-normales");
+    if (n) n.onchange = () => { S.alertesNormales = n.checked; afficher(); };
+    document.querySelectorAll("[data-alerte]").forEach(c => {
+      const id = c.dataset.alerte, err = c.querySelector("[data-erreur]");
+      const envoyer = async corps => {
+        err.hidden = true;
+        try { await api("/api/qaflow/alertes/decider", {method: "POST", body: {id, ...corps}}); afficher(); }
+        catch (e) { err.textContent = e.message; err.hidden = false; }
+      };
+      c.querySelectorAll("[data-alerte-decider]").forEach(b => b.onclick = () => {
+        const decision = b.dataset.alerteDecider;
+        const commentaire = decision === "normal" ? prompt("Pourquoi est-ce le comportement voulu ? (facultatif)", "") : "";
+        if (commentaire === null) return;
+        envoyer({decision, commentaire});
+      });
+      const ro = c.querySelector("[data-alerte-rouvrir]");
+      if (ro) ro.onclick = () => envoyer({rouvrir: true});
+      const cp = c.querySelector("[data-alerte-copier]");
+      if (cp) cp.onclick = async () => {
+        const t = [c.querySelector("h3").textContent, c.querySelector(".qf-alerte-detail")?.textContent || "",
+          c.querySelector(".qf-vide")?.textContent.replace(/\s+/g, " ").trim() || ""].filter(Boolean).join("\n");
+        try { await navigator.clipboard.writeText(t); cp.textContent = "Copié ✓"; } catch { prompt("Copie ce texte :", t); }
+      };
+    });
+  }
 
   /* ------------------------------------------------------------------ Q1 : parcours */
   const STATUT_METIER = {"À faire": "", "En cours": "qf-cours", "À valider": "qf-attente", "Validé": "qf-ok"};
@@ -1099,6 +1176,8 @@
         <textarea id="qf-autorisees-texte" rows="2" maxlength="1300" placeholder="Ex. : checkout">${esc(l.join(", "))}</textarea></label>
       <div class="qf-boutons"><button type="button" class="qf-bouton qf-secondaire qf-petit" id="qf-autorisees-enregistrer">Enregistrer</button>
         <small class="qf-vide">Valable pour ce parcours, quel que soit qui navigue ; l'environnement doit permettre l'action. Journalisé.</small></div>
+      ${p.environnement ? `<label class="qf-deconnexion"><input type="checkbox" id="qf-deconnexion" data-env="${esc(p.environnement)}"${p.deconnexion_autorisee ? " checked" : ""}>
+        Autoriser la déconnexion sur « ${esc(p.environnement)} » <small class="qf-vide">(tous les parcours et les vérifications de tests de cet environnement ; jamais l'exploration autonome ; journalisé)</small></label>` : ""}
       <p class="qf-erreur" id="qf-autorisees-erreur" role="alert" hidden></p></div>`;
   }
 
@@ -1116,15 +1195,90 @@
     const lire = () => txt.value.split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
     z.querySelector("#qf-autorisees-enregistrer").onclick = () => enregistrer(lire());
     z.querySelectorAll("[data-autoriser]").forEach(b => b.onclick = () => enregistrer([...new Set([...lire(), b.dataset.autoriser])]));
+    const dx = z.querySelector("#qf-deconnexion");
+    if (dx) dx.onchange = async () => {
+      err.hidden = true; dx.disabled = true;
+      try { await api("/api/discovery/deconnexion", {method: "POST", body: {environnement: dx.dataset.env, autoriser: dx.checked}}); afficher(); }
+      catch (e) { dx.checked = !dx.checked; dx.disabled = false; err.textContent = e.message; err.hidden = false; }
+    };
+  }
+
+  /* Discovery par l'IA, depuis la fiche du parcours : dernier compte rendu de l'agent, ta réponse, et rejouer avec elle
+     (l'agent reçoit le compte rendu précédent et ta réponse, prioritaire). « Je navigue » : la session assistée. */
+  function carteDiscoveryIa(p, appareils) {
+    const d = p.dernier_deroule, ia = p.pilote && p.pilote !== "moi";
+    if (!ia && !d) return "";
+    const enCours = d && !["terminée", "échouée", "annulée"].includes(d.statut);  // statuts de boite_cursor.STATUTS
+    const agent = ((S.accueil || {}).agent || {}).nom || "l'agent";
+    const ctl = p.controles || {bloquants: []};
+    const rejouer = !ia ? `<p class="qf-vide">Ce parcours se déroule en « Je navigue » : <a class="qf-lien" href="#session/${encodeURIComponent(p.id)}">nouvelle session assistée</a>.</p>`
+      : `<form class="qf-form" id="qf-rejouer" data-pid="${esc(p.id)}" data-plateforme="${esc(p.plateforme || "")}" style="max-width:none">
+          <label>${d ? "Ta réponse au compte rendu" : "Consignes pour l'IA"} <small class="qf-vide">(facultatif : ce qu'elle doit savoir ou faire autrement)</small>
+            <textarea name="retour" maxlength="3000" rows="3" placeholder="Ex. : l'utilisateur est mémorisé seulement après une 2ᵉ connexion ; reconnecte-toi puis déconnecte-toi avant de vérifier l'écran mot de passe seul."></textarea></label>
+          ${p.plateforme === "web" ? "" : `<label>Appareil *<select name="appareil" required>${appareils.map(u => `<option>${esc(u)}</option>`).join("") || '<option value="">Aucun appareil détecté</option>'}</select></label>`}
+          ${ctl.bloquants.length ? `<ul class="qf-alertes qf-erreur">${ctl.bloquants.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+          <p class="qf-erreur" id="qf-rejouer-erreur" role="alert" hidden></p>
+          <div class="qf-boutons"><button class="qf-bouton" type="submit" ${enCours || ctl.bloquants.length || (p.plateforme !== "web" && !appareils.length) ? "disabled" : ""}>${d ? "Rejouer la Discovery" : "Lancer la Discovery"} avec ${esc(agent)}</button>
+            ${enCours ? `<span class="qf-vide">Un déroulé est en cours (${esc(d.id)}) : <a class="qf-lien" href="#agent/${encodeURIComponent(d.id)}">suivre</a>.</span>` : ""}</div>
+          <p class="qf-vide" id="qf-rejouer-etat" role="status"></p></form>`;
+    return `<div class="qf-carte qf-discovery-ia" style="margin-bottom:14px"><div class="qf-tache-tete"><h3>Discovery par l'IA</h3>
+        ${d ? `<small class="qf-vide">${esc(d.id)} · ${esc(d.statut)}${d.fini ? " · " + esc(date(d.fini)) : ""}</small>` : ""}</div>
+      ${d && d.resultat ? `<details class="qf-cr-dernier" ${enCours ? "" : "open"}><summary>Compte rendu du dernier déroulé</summary>${compteRendu(d.resultat)}</details>`
+        : d ? `<p class="qf-vide">${enCours ? "Déroulé en cours : le compte rendu arrivera à la fin." : "Pas de compte rendu."}</p>` : ""}
+      ${d && d.retour ? `<p class="qf-vide"><b>Ta réponse pour ce déroulé :</b> ${esc(d.retour)}</p>` : ""}
+      ${rejouer}</div>`;
+  }
+
+  function brancherFicheParcours() {
+    const bm = $("#qf-cadrage-modifier"), fc = $("#qf-cadrage-form"), lec = $("#qf-cadrage-lecture");
+    if (bm && fc) {
+      const basculer = ouvert => { fc.hidden = !ouvert; if (lec) lec.hidden = ouvert; bm.setAttribute("aria-expanded", String(ouvert)); if (ouvert) fc.objectif.focus(); };
+      bm.onclick = () => basculer(fc.hidden);
+      $("#qf-cadrage-annuler").onclick = () => basculer(false);
+      fc.onsubmit = async e => {
+        e.preventDefault();
+        const err = $("#qf-cadrage-erreur"); err.hidden = true;
+        try {
+          await api("/api/discovery/cadrage", {method: "POST", body: {id: fc.dataset.pid, objectif: fc.objectif.value.trim(), resultat_attendu: fc.resultat_attendu.value.trim()}});
+          afficher();
+        } catch (x) { err.textContent = x.message; err.hidden = false; }
+      };
+    }
+    const f = $("#qf-rejouer");
+    if (f) f.onsubmit = async e => {
+      e.preventDefault();
+      const err = $("#qf-rejouer-erreur"), b = f.querySelector("button[type=submit]");
+      err.hidden = true; b.disabled = true;
+      try {
+        const r = await api(`/api/qaflow/parcours/${encodeURIComponent(f.dataset.pid)}/deroule/ia`, {method: "POST",
+          body: {appareil: f.appareil ? f.appareil.value : "", plateforme: f.dataset.plateforme, retour: f.retour.value.trim()}});
+        $("#qf-rejouer-etat").innerHTML = `Demande ${esc(r.demande)} envoyée à ${esc(r.agent)}. <a class="qf-lien" href="#session/${encodeURIComponent(f.dataset.pid)}">Suivre la session</a>`;
+        ouvrirPanneau(true);
+      } catch (x) { err.textContent = x.message; err.hidden = false; b.disabled = false; }
+    };
   }
 
   async function ecranEspace(pid) {
     const [id, onglet = "apercu"] = pid.split("/");
     const p = await api(`/api/qaflow/parcours/${encodeURIComponent(id)}`);
     const base = `#parcours/${encodeURIComponent(p.id)}`;
+    // appareils pour rejouer la Discovery depuis la fiche (l'IA navigue sur un appareil mobile)
+    let appareils = [];
+    if (onglet === "apercu" && p.pilote && p.pilote !== "moi" && p.plateforme !== "web") {
+      const devs = await api("/api/devices").catch(() => null);
+      appareils = devs ? (p.plateforme === "ios" ? [...(devs.ios_simulateurs || []).map(d => d.udid), ...(devs.ios_physiques || [])] : (devs.android || []).map(d => d.udid)) : [];
+    }
     const contenu = {
-      apercu: () => `<div class="qf-grille2"><div class="qf-carte"><h3>Cadrage</h3>
-          <dl class="qf-dl"><dt>Objectif</dt><dd>${esc(p.objectif || "—")}</dd><dt>Point de départ</dt><dd>${esc(p.point_depart || "—")}${p.ecrans.filter(e => e.connu).length ? `<br>
+      apercu: () => `${carteDiscoveryIa(p, appareils)}<div class="qf-grille2"><div class="qf-carte"><div class="qf-tache-tete"><h3>Cadrage</h3>
+            <button type="button" class="qf-bouton qf-secondaire qf-petit" id="qf-cadrage-modifier" aria-expanded="false" aria-controls="qf-cadrage-form">Modifier</button></div>
+          <form class="qf-form qf-cadrage-form" id="qf-cadrage-form" data-pid="${esc(p.id)}" hidden style="max-width:none">
+            <label>Objectif<textarea name="objectif" maxlength="1000" rows="3">${esc(p.objectif || "")}</textarea></label>
+            <label>Résultat attendu — condition d'arrêt<textarea name="resultat_attendu" maxlength="1000" rows="3">${esc(p.resultat_attendu || "")}</textarea></label>
+            <p class="qf-vide" style="margin:0">La prochaine Discovery suit ce cadrage : l'IA avance vers ce résultat et s'y arrête.</p>
+            <p class="qf-erreur" id="qf-cadrage-erreur" role="alert" hidden></p>
+            <div class="qf-boutons"><button class="qf-bouton qf-petit" type="submit">Enregistrer</button>
+              <button type="button" class="qf-bouton qf-secondaire qf-petit" id="qf-cadrage-annuler">Annuler</button></div></form>
+          <dl class="qf-dl" id="qf-cadrage-lecture"><dt>Objectif</dt><dd>${esc(p.objectif || "—")}</dd><dt>Point de départ</dt><dd>${esc(p.point_depart || "—")}${p.ecrans.filter(e => e.connu).length ? `<br>
             <select class="qf-champ" id="qf-pu-depart" data-pid="${esc(p.id)}" aria-label="Écran de départ du parcours" title="L'écran où le parcours commence : c'est l'état initial du modèle (MBT) et le début des scénarios">
               <option value="">${p.point_depart_ecran ? "— retirer l'écran de départ —" : "Choisir l'écran de départ…"}</option>
               ${p.ecrans.filter(e => e.connu).map(e => `<option value="${esc(e.id)}" ${e.id === p.point_depart_ecran ? "selected" : ""}>${esc(e.nom || e.titre || e.id)}${e.titre && e.titre !== e.nom ? " · " + esc(e.titre) : ""}</option>`).join("")}</select>
@@ -2810,7 +2964,8 @@
       if (!chemins.length) { erreur("Coche au moins un chemin."); return; }
       document.querySelectorAll("[data-mbt-generer]").forEach(x => x.disabled = true);
       try {
-        const r = await api("/api/mbt/generer", {method: "POST", body: {id: b.dataset.mbtGenerer, chemins, strategie: "transitions"}});
+        // mêmes cas que la liste affichée (déjà couverts compris) : sans cela, un cas coché « déjà couvert » ne crée rien
+        const r = await api("/api/mbt/generer", {method: "POST", body: {id: b.dataset.mbtGenerer, chemins, strategie: "transitions", inclure_couverts: true}});
         // scénarios du résultat : ceux créés, et ceux qui existaient déjà pour ces chemins (réutilisés, pas recréés)
         const cles = [...(r.crees || []).map(x => x.cle), ...(r.ignores || []).map(x => x.scenario || x.existant || "").filter(Boolean)];
         if (b.dataset.suite === "automatisation") {
@@ -3208,7 +3363,8 @@
       ${b.agent === "claude_code" ? `<label>Modèle de Claude Code pour les demandes de l'atelier<select name="modele" class="qf-champ">
         ${Object.entries(b.modeles || {}).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.modele || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : ""}
       <label class="qf-case"><input type="checkbox" name="ia_cursor" ${f.fournisseur === "cursor" ? "checked" : ""} ${f.impose ? "disabled" : ""}>
-        ${esc(b.agent_nom)} est l'IA de l'atelier (jugements, MBT, releases, testabilité : sinon règles seules)</label>
+        ${esc(b.agent_nom)} est l'IA de l'atelier, par le MCP (Discovery, MBT, automatisation, jugements, releases, testabilité et
+        QA Agent Assistant : sinon règles seules)</label>
       ${f.impose ? `<p class="qf-vide">Fournisseur imposé par l'entreprise (variable IA_FOURNISSEUR) : « ${esc(f.impose)} ». Un LLM interne ou l'API Claude se règlent par variables d'environnement.</p>` : ""}
       <table class="qf-table" style="margin-top:8px"><tbody>
         <tr><td>Agent prêt à prendre une demande</td><td>${etat(pret.pret, "Prêt", "Non prêt")}${pret.pret ? "" : ` <small class="qf-vide">${esc(pret.raison || "")}${pret.a_faire ? " — " + esc(pret.a_faire) : ""}</small>`}</td></tr>
@@ -3219,7 +3375,7 @@
       <div class="qf-boutons" style="margin-top:10px"><button class="qf-bouton">Enregistrer</button>
         <button type="button" class="qf-bouton qf-secondaire" id="qf-ia-verifier">Vérifier l'agent</button>
         <button type="button" class="qf-bouton qf-secondaire" id="qf-ia-installer" data-agent="${esc(b.agent)}">Installer le MCP et les règles</button>
-        ${b.agent === "cursor" ? '<button type="button" class="qf-bouton qf-secondaire" id="qf-ia-autoriser">Autoriser les outils de l\'atelier</button>' : ""}</div>
+        ${b.agent === "cursor" ? '<button type="button" class="qf-bouton qf-secondaire" id="qf-ia-autoriser" title="Autorise les seuls outils de l\'atelier et bloque les écritures directes de fichiers par Cursor (.cursor/cli.json) : il écrit par l\'atelier, comme Claude Code">Autoriser l\'atelier, bloquer les écritures directes</button>' : ""}</div>
       <p class="qf-vide" id="qf-ia-res" role="status"></p></form>`;
   }
 
@@ -3257,8 +3413,8 @@
     };
     const au = $("#qf-ia-autoriser");
     if (au) au.onclick = async () => {
-      if (!confirm("Autoriser les outils de l'atelier (et seulement eux) pour l'agent Cursor en ligne de commande ? (.cursor/cli.json du projet)")) return;
-      try { await api("/api/cursor/cli/autoriser", {method: "POST", body: {}}); dire("Outils de l'atelier autorisés pour Cursor en ligne de commande."); }
+      if (!confirm("Autoriser les outils de l'atelier pour Cursor et bloquer ses écritures directes de fichiers ? (.cursor/cli.json du projet)")) return;
+      try { await api("/api/cursor/cli/autoriser", {method: "POST", body: {}}); dire("Outils de l'atelier autorisés ; écritures directes de Cursor bloquées."); }
       catch (err) { dire(err.message); }
     };
   }
@@ -3988,10 +4144,18 @@
     clearInterval(S.minuteur);  // le suivi en direct d'une session ne survit pas à l'écran
     document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("qf-ici", a.dataset.nav === ({design: "design", connaissance: "connaissance", voies: "accueil", parcours: "concevoir", ajouter: "concevoir", session: "concevoir", us: "concevoir", automatisation: "automatiser", executer: "execution"}[ecran] || ecran)));
     if (ecran !== "graphe") G = null;
+    // changement d'écran lent (ex. Automatisation) : l'écran précédent ne reste pas affiché sous le nouveau menu ;
+    // un rafraîchissement du même écran garde son contenu (pas de clignotement)
+    const autre = ecran !== S.ecranAffiche;
+    const attente = autre ? setTimeout(() => {
+      if (n === rendu) zone.innerHTML = `<p class="qf-vide" role="status" aria-live="polite">Chargement…</p>`;
+    }, 250) : null;
     let html;
     try { html = await ECRANS[ecran](arg); }
     catch (e) { html = `<a class="qf-retour" href="#accueil">← Accueil</a><p class="qf-erreur">${esc(e.message)}</p>`; }
+    clearTimeout(attente);
     if (n !== rendu) return;  // un autre écran a été demandé entre-temps
+    S.ecranAffiche = ecran;
     zone.innerHTML = guideHtml(ecran) + html;
     if (zone.classList.contains("qf-en-maj")) {  // toujours en attente de l'agent : le bandeau reste affiché après un rendu
       const encore = ((S.demandes || {}).taches || []).filter(t => t.source === "agent" && ["en_cours", "a_decider", "en_attente"].includes(t.etat));
@@ -4003,6 +4167,7 @@
     zone.querySelectorAll("[data-filtre]").forEach(x => x.onclick = () => { S.filtreParcours = x.dataset.filtre; afficher(); });
     brancherAjout();
     if (ecran === "session") { brancherSession(arg); brancherDerouleIa(); brancherFin(); }
+    if (ecran === "alertes") brancherAlertes();
     if (ecran === "automatiser") { brancherAutomatiser(); brancherPortageIos(); }
     if (ecran === "releases") { brancherReleases(); brancherRelease(); }
     if (ecran === "graphe") { brancherGraphe(); brancherRecalibrage(); brancherGestesGraphe(); }
@@ -4441,7 +4606,7 @@
   /* Tableau de la connaissance : une ligne par règle ou fait (profil, US, Discovery), rangée par module et écran, avec
      son type, son statut (attendu / observé / supposé ; prouvé se calcule), ses vérifications et leurs preuves. Le texte
      d'origine est affiché tel quel. Écarts en tête. Une ligne s'ajoute ou s'importe (.csv, .xlsx) au même format. */
-  const STATUT_CN = {"prouvé": "qf-ok", "observé": "qf-info", "attendu": "", "supposé": "qf-attente"};
+  const STATUT_CN = {"prouvé": "qf-ok", "validé": "qf-valide", "observé": "qf-info", "attendu": "", "supposé": "qf-attente"};
   // Encadré « remplir hors de l'atelier » : télécharger le modèle → le remplir → l'importer (profil et règles)
   // replié par défaut : la saisie directe dans QAFlow reste le chemin principal, le fichier est une option
   const encadreFichier = (titre, aide, telecharger, remplir, importer) => `<details class="qf-cn-fichiers">
@@ -4477,22 +4642,30 @@
         de l'observation (analyse MBT d'un parcours) ; une vérification est <b>prouvée</b> quand un scénario qui lui est lié est fiabilisé.</p>
         <span class="qf-boutons" style="flex-wrap:nowrap"><button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-liens" style="white-space:nowrap"
             title="Propose, pour chaque scénario, les vérifications qu'il couvre (message vérifié, donnée déclenchante). Tu confirmes ensuite chaque lien : seul un lien confirmé compte pour « prouvé ».">Proposer les liens avec les scénarios</button></span></div>
-      ${l.length ? `<div class="qf-ts-defile"><table class="qf-ts qf-cn-table">
-        <thead><tr><th>${opts("module", "Module", R.modules || [])}</th><th>Écran</th><th>${opts("type", "Type", R.types || [])}</th>
+      ${l.length ? `<div class="qf-cn-valider-barre" id="qf-cn-valider-barre">
+          <label class="qf-case"><input type="checkbox" id="qf-cn-tout-a-valider"> Cocher les règles à valider <span class="qf-statut qf-attente">${l.filter(r => r.a_valider).length}</span></label>
+          <span class="qf-vide" id="qf-cn-sel-n">0 sélectionnée</span>
+          <button type="button" class="qf-bouton qf-petit" id="qf-cn-valider" disabled title="Tu les as vues fonctionner : validées sans attendre un run (« prouvé » reste réservé aux tests fiabilisés)">✓ Valider la sélection</button>
+          <button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-devalider" disabled>Retirer la validation</button>
+          <span class="qf-cn-legende"><i class="qf-cn-l-a-valider"></i>à valider <i class="qf-cn-l-valide"></i>validée <i class="qf-cn-l-prouve"></i>prouvée <i class="qf-cn-l-ecart"></i>écart</span></div>
+        <div class="qf-ts-defile"><table class="qf-ts qf-cn-table">
+        <thead><tr><th class="qf-cn-sel"><span class="qf-sr">Sélection</span></th><th>${opts("module", "Module", R.modules || [])}</th><th>Écran</th><th>${opts("type", "Type", R.types || [])}</th>
           <th><input type="search" class="qf-champ qf-ts-recherche" data-cn-filtre="q" placeholder="Énoncé… (rechercher)" value="${esc(CN_FILTRE.q)}"></th>
           <th>${opts("statut", "Statut", R.statuts || [])}</th><th>Vérif.</th><th></th></tr></thead>
         ${l.map((r, i) => `<tbody data-cn-regle="${i}" data-q="${esc((r.texte + " " + r.ecran + " " + r.module).toLowerCase())}" data-module="${esc(r.module)}"
-            data-statut="${esc(r.statut_affiche)}" data-type="${esc(r.type)}"><tr class="${r.ecarts.length ? "qf-ts-ko" : ""}">
+            data-statut="${esc(r.statut_affiche)}" data-type="${esc(r.type)}" class="qf-cn-r-${r.ecarts.length ? "ecart" : r.statut_affiche === "prouvé" ? "prouve" : r.statut_affiche === "validé" ? "valide" : r.a_valider ? "a-valider" : "autre"}"><tr class="${r.ecarts.length ? "qf-ts-ko" : ""}">
+          <td class="qf-cn-sel">${r.statut_affiche === "prouvé" ? "" : `<input type="checkbox" class="qf-cn-cocher-regle" value="${i}" data-a-valider="${r.a_valider ? 1 : ""}" aria-label="Sélectionner cette règle">`}</td>
           <td>${esc(r.module) || '<span class="qf-ts-non">—</span>'}</td><td>${esc(r.ecran) || '<span class="qf-ts-non">transverse</span>'}</td>
           <td><small>${esc(r.type)}</small></td>
           <td class="qf-cn-enonce"><button type="button" class="qf-lien-bouton qf-cn-deplier" data-cn-deplier="${i}" aria-expanded="false">▸</button> ${esc(r.texte)}
             <br><small class="qf-vide">${esc(r.source)}${r.element ? ` · élément : ${esc(r.element)}` : ""}</small>${(r.aussi || []).length
               ? `<br><small class="qf-vide" title="${esc(r.aussi.map(a => `${a.texte} (${a.source})`).join("\n"))}">aussi proposée par ${esc([...new Set(r.aussi.map(a => a.source.split(" ")[0]))].join(", "))} (${r.aussi.length})</small>` : ""}${r.ecarts.length ? `<br><small class="qf-ko-texte">écart : ${esc(r.ecarts.join(" · "))}</small>` : ""}</td>
-          <td>${pill(r.statut_affiche)}</td><td><small>${resumeV(r)}</small></td>
-          <td>${r.origine === "profil" ? `<details class="qf-ts-plus"><summary title="Autres actions">⋯</summary><div class="qf-ts-menu">
+          <td>${pill(r.statut_affiche)}${r.validation_qa ? `<br><small class="qf-vide">par ${esc(r.validation_qa.par)} · ${esc(date(r.validation_qa.date))}</small>` : ""}${r.a_revalider ? '<br><small class="qf-ko-texte">énoncé modifié : à revalider</small>' : ""}</td><td><small>${resumeV(r)}</small></td>
+          <td><button type="button" class="qf-lien-bouton qf-cn-signaler" data-cn-signaler="${i}" title="Ça ressemble à un bug : l'envoyer dans le menu Alertes">⚠</button>
+            ${r.origine === "profil" ? `<details class="qf-ts-plus"><summary title="Autres actions">⋯</summary><div class="qf-ts-menu">
             <button type="button" class="qf-lien-bouton" data-cn-modifier="${i}">Modifier</button>
             <button type="button" class="qf-lien-bouton qf-danger" data-cn-supprimer="${i}">Retirer</button></div></details>` : ""}</td></tr>
-          <tr class="qf-ts-detail"><td colspan="7"><div class="qf-cn-verifs" hidden>
+          <tr class="qf-ts-detail"><td colspan="8"><div class="qf-cn-verifs" hidden>
             ${r.verifications.length ? r.verifications.map(v => `<div class="qf-cn-verif">${pill(v.statut_affiche)} <b>${esc(v.texte)}</b>
               ${v.preuve ? `<br><small class="qf-vide">preuve : ${esc(v.preuve)}</small>` : ""}${(v.donnees || []).length ? `<br><small class="qf-vide">données : ${esc(v.donnees.join(", "))}</small>` : ""}${v.ecart ? `<br><small class="qf-ko-texte">écart : ${esc(v.ecart)}</small>` : ""}
               <div class="qf-cn-scen">${v.scenarios.map(s => `<a class="qf-tag-origine" href="#design/${encodeURIComponent(s.cle)}" title="${esc(s.niveau)}">${esc(s.titre)} · ${esc(s.niveau)}</a>`).join(" ")}
@@ -4539,6 +4712,40 @@
   function brancherRegles() {
     const R = S.regles || {regles: []}, errR = m => { const e = $("#qf-cn-regles-erreur"); if (e) { e.textContent = m; e.hidden = !m; } };
     filtrerRegles();
+    // validation rapide par la QA : cocher (une à une, ou toutes les règles à valider visibles), puis valider d'un clic
+    // une règle filtrée ou sur une autre page n'est ni cochée en masse ni validée : la QA ne valide que ce qu'elle voit
+    const visible = c => { const t = c.closest("tbody"); return t.dataset.filtre !== "0" && !t.hidden; };
+    const cases = () => [...document.querySelectorAll(".qf-cn-cocher-regle")];
+    const choisies = () => cases().filter(c => c.checked && visible(c));
+    const majSel = () => {
+      const n = choisies().length, ns = $("#qf-cn-sel-n");
+      if (ns) ns.textContent = `${n} sélectionnée${n > 1 ? "s" : ""}`;
+      ["#qf-cn-valider", "#qf-cn-devalider"].forEach(s => { const b = $(s); if (b) b.disabled = !n; });
+    };
+    cases().forEach(c => c.onchange = majSel);
+    const tout = $("#qf-cn-tout-a-valider");
+    if (tout) tout.onchange = () => {
+      cases().forEach(c => { if (c.dataset.aValider && visible(c)) c.checked = tout.checked; });
+      majSel();
+    };
+    const decider = valider => async () => {
+      const ids = choisies().map(c => R.regles[Number(c.value)].id);
+      if (!ids.length) return;
+      try { await api("/api/connaissance/regle", {method: "POST", body: {operation: "valider", ids, valider}}); afficher(); }
+      catch (e2) { errR(e2.message); }
+    };
+    document.querySelectorAll("[data-cn-signaler]").forEach(b => b.onclick = async () => {
+      const r = R.regles[Number(b.dataset.cnSignaler)];
+      const detail = prompt(`Ce qui paraît anormal (valeur vue contre valeur attendue) :\n\n« ${r.texte} »`, "");
+      if (detail === null) return;
+      try {
+        await api("/api/qaflow/alertes/signaler", {method: "POST", body: {titre: r.texte, detail, ecran: r.ecran, regle: r.id}});
+        b.textContent = "⚠ signalée"; b.disabled = true; majCompteurAlertes(true);
+      } catch (e2) { errR(e2.message); }
+    });
+    const bv = $("#qf-cn-valider"), bd = $("#qf-cn-devalider");
+    if (bv) bv.onclick = decider(true);
+    if (bd) bd.onclick = decider(false);
     const bl = $("#qf-cn-liens");
     if (bl) bl.onclick = async () => {
       bl.disabled = true;
@@ -4870,6 +5077,7 @@
       {id: "decrire", titre: "1 · Décrire l'application", fait: e.decrire > 0, corps: decrire},
       {id: "regles", titre: "2 · Règles, observations et preuves", fait: (R.compte.regles || 0) > 0 && !R.compte.ecarts && !c.contredits.length, corps: confronter},
       {id: "fiabiliser", titre: "3 · Fiabiliser les tests", fait: t.bdd > 0 && t.fiabilises === t.bdd, corps: fiabiliser},
+      {id: "decisions", titre: "Décisions retenues", fait: false, corps: `<div id="qf-decisions">${vide("Chargement…")}</div>`},
     ];
     const actif = secs.some(x => x.id === S.cnOnglet) ? S.cnOnglet : "versions";
     return `<h1 class="qf-titre">Connaissance de l'application</h1>
@@ -4930,7 +5138,62 @@
     });
   }
 
+  /* Décisions retenues : une réponse donnée à l'agent, gardée pour les demandes suivantes (application ou tous les
+     projets) ; rattrapage des réponses déjà données. Chaque nouvelle demande à l'agent les reçoit. */
+  const choixPortee = (nom, portees, actuelle = "application") => `<span class="qf-modes" role="radiogroup" aria-label="Portée">${Object.entries(portees)
+    .map(([k, l]) => `<label class="qf-mode-radio"><input type="radio" name="${nom}" value="${esc(k)}" ${k === actuelle ? "checked" : ""}> ${esc(l)}</label>`).join("")}</span>`;
+
+  async function chargerDecisions() {
+    const z = $("#qf-decisions");
+    if (!z) return;
+    let r;
+    try { r = await api("/api/qaflow/decisions"); } catch (e) { z.innerHTML = `<p class="qf-erreur">${esc(e.message)}</p>`; return; }
+    const ligne = (x, portee) => `<li class="qf-ligne"><span>${esc(x.texte)}<br><small class="qf-vide">${esc(portee)} · ${esc(date(x.date))}${x.demande ? " · " + esc(x.demande) : ""}</small></span>
+      <button type="button" class="qf-lien-bouton qf-danger" data-retirer-decision="${esc(x.id)}" title="Ne plus joindre cette décision aux demandes">Retirer</button></li>`;
+    const en = [...r.application.map(x => ligne(x, `Application ${r.app || ""}`)), ...r.tous.map(x => ligne(x, "Tous les projets"))];
+    z.innerHTML = `<p class="qf-vide" style="margin-top:0">Une réponse donnée à l'agent ne vaut que pour sa demande. Retenue, elle devient une décision
+        jointe à chaque nouvelle demande : l'agent l'applique au lieu de reposer la question.</p>
+      <h4>En vigueur <span class="qf-statut">${en.length}</span></h4>
+      ${en.length ? `<ul class="qf-cn-liste">${en.join("")}</ul>` : vide("Aucune décision retenue.")}
+      <form class="qf-form" id="qf-decision-ajout" style="max-width:none;margin-top:10px">
+        <label>Écrire une décision<textarea name="texte" rows="2" maxlength="800" placeholder="Ex. : ne jamais comparer une date ou un prix à une valeur fixe du jeu"></textarea></label>
+        <div class="qf-boutons">${choixPortee("portee", r.portees)}<button class="qf-bouton qf-petit">Retenir</button></div></form>
+      <h4 style="margin-top:16px">Réponses à rattraper <span class="qf-statut">${r.a_retenir.length}</span></h4>
+      ${r.a_retenir.length ? r.a_retenir.map(q => `<form class="qf-carte qf-rattrapage" data-retenir-question="${esc(q.id)}" style="margin:6px 0">
+          <small class="qf-vide">${esc(q.titre_demande || q.demande)} · ${esc(date(q.repondu))}</small>
+          <textarea class="qf-champ" name="texte" rows="2" maxlength="800" aria-label="Décision à retenir">${esc(q.propose)}</textarea>
+          <div class="qf-boutons">${choixPortee("portee-" + q.id, r.portees)}<button class="qf-bouton qf-petit">Retenir</button>
+            <button type="button" class="qf-lien-bouton" data-ecarter-question="${esc(q.id)}" title="Réponse propre à sa demande, ou dépassée : ne plus la proposer">Ne pas retenir</button></div>
+          <p class="qf-erreur" data-erreur hidden></p></form>`).join("") : vide("Toutes les réponses données sont retenues ou ignorées.")}
+      <p class="qf-erreur" id="qf-decisions-erreur" hidden></p>`;
+    const err = m => { const e = $("#qf-decisions-erreur"); e.textContent = m; e.hidden = !m; };
+    z.querySelectorAll("[data-retirer-decision]").forEach(b => b.onclick = async () => {
+      try { await api(`/api/qaflow/decisions/${encodeURIComponent(b.dataset.retirerDecision)}/retirer`, {method: "POST", body: {}}); chargerDecisions(); }
+      catch (e) { err(e.message); }
+    });
+    z.querySelectorAll("[data-ecarter-question]").forEach(b => b.onclick = async () => {
+      try { await api(`/api/qaflow/decisions/ecarter/${encodeURIComponent(b.dataset.ecarterQuestion)}`, {method: "POST", body: {}}); chargerDecisions(); }
+      catch (e) { err(e.message); }
+    });
+    const fa = $("#qf-decision-ajout");
+    fa.onsubmit = async e => {
+      e.preventDefault();
+      try { await api("/api/qaflow/decisions", {method: "POST", body: {texte: fa.texte.value.trim(), portee: fa.querySelector("[name=portee]:checked").value}}); chargerDecisions(); }
+      catch (x) { err(x.message); }
+    };
+    z.querySelectorAll("[data-retenir-question]").forEach(f => f.onsubmit = async e => {
+      e.preventDefault();
+      const qid = f.dataset.retenirQuestion, er = f.querySelector("[data-erreur]");
+      try {
+        await api(`/api/qaflow/questions/${encodeURIComponent(qid)}/retenir`, {method: "POST",
+          body: {texte: f.texte.value.trim(), portee: f.querySelector(`[name="portee-${qid}"]:checked`).value}});
+        chargerDecisions();
+      } catch (x) { er.textContent = x.message; er.hidden = false; }
+    });
+  }
+
   function brancherConnaissance() {
+    chargerDecisions();
     brancherRegles();
     brancherCompact();
     ["ecrans", "donnees", "regles"].forEach(paginer);
@@ -6349,7 +6612,9 @@
         <section class="qf-carte" aria-labelledby="qf-q-titre"><h3 id="qf-q-titre">${ouvertes.length ? `L'agent attend ta réponse (${ouvertes.length})` : "Questions de l'agent"}</h3>
           ${ouvertes.map(formQuestion).join("") || vide(enCours ? "Aucune question pour l'instant : s'il lui manque une donnée, une règle ou un choix, la question apparaît ici et le travail attend ta réponse sans s'arrêter." : "Aucune question ouverte.")}
           ${autres.length ? `<details style="margin-top:8px"><summary>Questions précédentes (${autres.length})</summary>${autres.map(q => `<div class="qf-ligne"><span><b>${esc(q.question)}</b><br>
-            <small class="qf-vide">${esc(q.statut)}${q.choix ? " · choix : " + esc(q.choix) : ""}${q.reponse ? " · " + esc(q.reponse) : ""}${q.par ? " · " + esc(q.par) : ""}</small></span></div>`).join("")}</details>` : ""}</section>
+            <small class="qf-vide">${esc(q.statut)}${q.choix ? " · choix : " + esc(q.choix) : ""}${q.reponse ? " · " + esc(q.reponse) : ""}${q.par ? " · " + esc(q.par) : ""}</small></span>
+            ${q.statut === "répondue" ? `<span class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" data-retenir-rapide="${esc(q.id)}" data-portee="application" title="L'agent appliquera cette réponse dans les prochaines demandes de cette application">Retenir (application)</button>
+              <button type="button" class="qf-lien-bouton" data-retenir-rapide="${esc(q.id)}" data-portee="tous" title="Pour toutes les applications et tous les projets">tous les projets</button></span>` : ""}</div>`).join("")}</details>` : ""}</section>
         ${d.compte_rendu || d.erreur ? `<div class="qf-carte"><h3>Compte rendu</h3>${d.erreur ? `<p class="qf-erreur" style="white-space:pre-wrap">${esc(d.erreur)}</p>` : compteRendu(d.compte_rendu)}
           ${["echec", "termine"].includes(d.etat) ? `<p class="qf-vide">Une demande close ne reprend pas : relance-la depuis son écran d'origine${lienQaflow(d.ecran) ? ` (<a class="qf-lien" href="${esc(lienQaflow(d.ecran))}">ouvrir</a>)` : ""} ; l'agent posera désormais ses questions ici au lieu de s'arrêter.</p>` : ""}</div>` : ""}
       </div>
@@ -6480,6 +6745,13 @@
       try { await api(`/api/qaflow/activite/${encodeURIComponent(did)}/arreter`, {method: "POST", body: {source: "agent"}}); majAgent(did); }
       catch (e) { ar.disabled = false; alert(e.message); }
     };
+    z.querySelectorAll("[data-retenir-rapide]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const d = await api(`/api/qaflow/questions/${encodeURIComponent(b.dataset.retenirRapide)}/retenir`, {method: "POST", body: {portee: b.dataset.portee}});
+        b.closest(".qf-boutons").innerHTML = `<small class="qf-succes" title="${esc(d.texte)}">Retenue (${b.dataset.portee === "tous" ? "tous les projets" : "application"}) · modifiable dans Connaissance › Décisions retenues</small>`;
+      } catch (e) { b.disabled = false; alert(e.message); }
+    });
     z.querySelectorAll("[data-question]").forEach(f => {
       const qid = f.dataset.question, err = f.querySelector("[data-erreur]");
       const envoyer = async (corps, action = "repondre") => {
@@ -6901,6 +7173,7 @@
   function brancherScenarios() {
     brancherNettoyage();
     brancherActionsAutorisees();
+    brancherFicheParcours();
     document.querySelectorAll("[data-renommer-ecran]").forEach(b => b.onclick = async () => { if (await renommerEcran(b.dataset.renommerEcran, b.dataset.nom)) afficher(); });
     const zoneEcrans = $("#qf-ecrans");
     document.querySelectorAll("[data-arrivee-ecran]").forEach(b => b.onclick = async () => {
@@ -7012,7 +7285,7 @@
     : api("/api/apps/choisir", {method: "POST", body: {slug: e.target.value}})
     .then(async () => { await charger(); if (location.hash && location.hash !== "#accueil") afficher(); }).catch(err => alert(err.message));
   $("#qf-projet").onchange = e => e.target.value
-    ? api("/api/projets/activer", {method: "POST", body: {id: e.target.value}})
+    ? (S.projetChoisiIci = e.target.value, api("/api/projets/activer", {method: "POST", body: {id: e.target.value}}))
       .then(async () => { S.accueil = null; await charger(); afficher(); }).catch(err => { alert(err.message); entete(); })
     : entete();
   $("#qf-activite").onclick = () => ouvrirPanneau(true);
@@ -7030,11 +7303,108 @@
   charger();
   activite();
   setInterval(() => { if (!document.hidden) activite(); }, TOAST.minuteur ? 5000 : 10000);
+  brancherChat();
+
+  /* ------------------------------------------------------------------ QA Agent Assistant (chat, coin bas droit)
+     Voie rapide (réponse immédiate), action proposée puis confirmée, ou demande confiée à l'agent dont la réponse
+     revient dans le fil quand elle est prête. L'historique est celui du projet (studio/assistant.jsonl). */
+  function brancherChat() {
+    const bouton = $("#qf-chat-bouton"), boite = $("#qf-chat"), fil = $("#qf-chat-fil"), f = $("#qf-chat-form");
+    if (!bouton || !boite) return;
+    const IDEES = ["Affiche les alertes", "Statut du test Réserver", "Que sait-on de l'écran OTP ?", "Exécute la suite eSIM"];
+    const bulle = (role, texte, extra = "") => {
+      const d = document.createElement("div");
+      d.className = `qf-chat-msg qf-chat-${role}`;
+      // gras et code de la réponse de l'agent rendus (texte échappé d'abord : rien d'autre n'est interprété)
+      const rendu = esc(texte).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      d.innerHTML = `<div class="qf-chat-texte">${rendu}</div>${extra}`;
+      fil.appendChild(d); fil.scrollTop = fil.scrollHeight;
+      return d;
+    };
+    const suivre = (did, d) => {  // réponse de l'agent : vérifiée toutes les 5 s jusqu'à la fin de la demande
+      const t = setInterval(async () => {
+        const r = await api(`/api/qaflow/chat/demande/${encodeURIComponent(did)}`).catch(() => null);
+        if (!r || !r.fini) return;
+        clearInterval(t);
+        d.querySelector(".qf-chat-attente")?.remove();
+        bulle("assistant", r.reponse || `Demande ${did} ${r.statut} sans compte rendu.`, `<a class="qf-lien" href="#agent/${encodeURIComponent(did)}">détail de la demande</a>`);
+      }, 5000);
+    };
+    const repondre = r => {
+      const lien = r.lien ? `<a class="qf-lien" href="${esc(r.lien)}">ouvrir</a>` : "";
+      const act = r.action ? `<div class="qf-boutons qf-chat-action"><button type="button" class="qf-bouton qf-petit" data-chat-oui>✓ ${esc(r.action.libelle || "Confirmer")}</button>
+        <button type="button" class="qf-bouton qf-petit qf-secondaire" data-chat-non>Annuler</button></div>` : "";
+      const attente = r.demande && r.voie === "agent" ? '<small class="qf-vide qf-chat-attente">⏳ l\'agent travaille…</small>' : "";
+      const d = bulle("assistant", (r.reponse || "") + (r.suite_agent ? "\n\n" + r.suite_agent : ""), lien + act + attente);
+      if (r.demande && r.voie === "agent") suivre(r.demande, d);
+      if (r.action) {
+        d.querySelector("[data-chat-oui]").onclick = async e => {
+          e.target.closest(".qf-chat-action").remove();
+          try { const x = await api("/api/qaflow/chat/agir", {method: "POST", body: {action: r.action}}); repondre({...x, voie: "action"}); activite(); }
+          catch (err) { bulle("erreur", err.message); }
+        };
+        d.querySelector("[data-chat-non]").onclick = e => { e.target.closest(".qf-chat-action").remove(); bulle("assistant", "Annulé : rien n'a été lancé."); };
+      }
+    };
+    let charge = false;
+    const ouvrir = async o => {
+      boite.hidden = !o; bouton.setAttribute("aria-expanded", String(o)); bouton.hidden = o;
+      if (o && !charge) {
+        charge = true;
+        const h = await api("/api/qaflow/chat/historique").catch(() => []);
+        h.slice(-20).forEach(m => bulle(m.role === "utilisateur" ? "moi" : "assistant", m.texte));
+        if (!h.length) bulle("assistant", "Bonjour ! Demande-moi les bugs d'un plan, l'état d'un test, ce qu'on sait de l'application, ou une action (exécuter, automatiser, couvrir une US).");
+        $("#qf-chat-idees").innerHTML = IDEES.map(i => `<button type="button" class="qf-chat-idee">${esc(i)}</button>`).join("");
+        $("#qf-chat-idees").querySelectorAll("button").forEach(b => b.onclick = () => { $("#qf-chat-texte").value = b.textContent; f.requestSubmit(); });
+      }
+      if (o) $("#qf-chat-texte").focus();
+    };
+    bouton.onclick = () => ouvrir(true);
+    $("#qf-chat-fermer").onclick = () => ouvrir(false);
+    $("#qf-chat-texte").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const t = $("#qf-chat-texte"), texte = t.value.trim();
+      if (!texte) return;
+      t.value = ""; bulle("moi", texte);
+      const z = bulle("assistant", "…");
+      try { const r = await api("/api/qaflow/chat", {method: "POST", body: {texte}}); z.remove(); repondre(r); if (r.voie === "agent") activite(); }
+      catch (err) { z.remove(); bulle("erreur", err.message); }
+    };
+  }
   /* Temps réel : l'atelier pousse ses événements sur /ws. Quand un événement touche l'écran affiché, l'écran est redessiné
      (avec un court délai pour regrouper les rafales) ; jamais pendant une saisie ; et au retour sur l'onglet. */
   const EVENEMENTS_TEMPS_REEL = new Set(["kanban", "carte_change", "app_change", "discovery", "outil", "file_execution", "activite_ia",
     "tnr_publie", "session", "graphe_change", "xray_change", "synchro", "step", "run_lance", "run_bilan", "run_image", "projet_change",
     "patrimoine_change", "mcp_image", "consigne"]);
+  /* Le projet actif est commun à tout l'atelier : changé ailleurs (autre onglet, script, agent), l'en-tête est rechargé
+     et un bandeau le dit, avec « Revenir » au projet d'avant. Un changement fait depuis cet onglet n'affiche rien. */
+  async function projetChange(nouveau) {
+    const avant = (S.projets || {}).actif || "";
+    const ici = S.projetChoisiIci === nouveau;
+    S.projetChoisiIci = null;
+    S.accueil = null;
+    await charger();
+    document.getElementById("qf-bandeau-projet")?.remove();
+    if (ici || !avant || !nouveau || avant === nouveau) return;
+    const nom = id => esc(((S.projets.projets || []).find(x => x.id === id) || {}).nom || id);
+    const b = document.createElement("div");
+    b.id = "qf-bandeau-projet";
+    b.className = "qf-bandeau-projet";
+    b.setAttribute("role", "alert");
+    b.innerHTML = `<span>Le projet actif est passé de <b>${nom(avant)}</b> à <b>${nom(nouveau)}</b> (changé depuis un autre onglet, un script ou un agent) :
+        l'écran montre maintenant ce projet.</span>
+      <button type="button" class="qf-bouton qf-petit" data-revenir>Revenir à ${nom(avant)}</button>
+      <button type="button" class="qf-lien-bouton" data-fermer aria-label="Fermer">✕</button>`;
+    document.body.appendChild(b);
+    b.querySelector("[data-fermer]").onclick = () => b.remove();
+    b.querySelector("[data-revenir]").onclick = async () => {
+      b.remove();
+      S.projetChoisiIci = avant;
+      try { await api("/api/projets/activer", {method: "POST", body: {id: avant}}); S.accueil = null; await charger(); afficher(); }
+      catch (err) { alert(err.message); }
+    };
+  }
   function connecterTempsReel() {
     let retard = null;
     const saisie = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
@@ -7050,6 +7420,7 @@
       const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
       ws.onmessage = m => {
         let ev; try { ev = JSON.parse(m.data); } catch { return; }
+        if (!ev.rejeu && ev.type === "projet_change") projetChange(ev.projet);
         if (!ev.rejeu && EVENEMENTS_TEMPS_REEL.has(ev.type)) redessiner();
       };
       ws.onclose = () => setTimeout(ouvrir, 3000);

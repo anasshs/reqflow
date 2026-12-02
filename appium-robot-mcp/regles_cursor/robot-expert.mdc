@@ -83,6 +83,23 @@ bloquant empêche l'approbation. Avant d'écrire : studio_socle (keywords, locat
   et l'absence de confirmation, jamais validationMessage : ce texte vient du navigateur et suit sa langue (« Please fill
   out this field. » en run, « Veuillez renseigner ce champ. » sur un poste français), pas l'application. Un champ
   pré-rempli (indicatif +212) n'est pas « vide » : relever required / valueMissing sur l'écran avant d'écrire l'assertion.
+- État de départ connu, toujours : l'application garde souvent son état d'un run à l'autre (noReset : utilisateur
+  mémorisé, composition de recherche, filtres, préférences). Le socle remet cet état en Test Setup (ex. vider la liste
+  des utilisateurs mémorisés) et le test remet explicitement ce qu'il modifie (« je ramène la recherche à 1 chambre et
+  1 adulte ») ; Test Teardown de déconnexion après chaque cas, même en échec, sans masquer l'échec. Jamais un test qui
+  suppose l'état laissé par le précédent.
+- Valeur qui dépend du jour (date, prix, disponibilité, solde) : jamais comparée à une valeur fixe du jeu de données.
+  Comparer à la valeur choisie pendant le test (retenue par Set Test Variable : date sélectionnée, nom de l'hôtel
+  touché dans la liste) ou, à défaut, vérifier sa présence et son format (« N DH », « JJ mois »).
+- Donnée client ou bancaire (numéro de compte, carte, RIB, nom du titulaire) : jamais dans un jeu de données, un locator
+  ou un test. Choisir « le premier compte de la liste » et vérifier par le format, pas par la valeur.
+- Bouton « actif » : l'arbre d'accessibilité peut déclarer enabled=true un bouton grisé à l'écran (Compose). Une
+  assertion « le bouton est actif » ne prouve rien : prouver l'activation par son effet (l'écran change après le
+  toucher), échec explicite sinon ; et renseigner d'abord ce qui l'active (champ obligatoire, compte à choisir).
+- Élément dont le texte est aussi celui d'un champ (suggestion qui reprend le texte saisi) : un locator sur le texte seul
+  touche le champ ; cibler la suggestion par sa classe et son rang ((//android.widget.TextView[@text='…'])[1]).
+- Écran commun à plusieurs parcours (code OTP, confirmation, chargement) : une seule page et un seul keyword de
+  vérification, réutilisés ; jamais un second écran pour le même écran vu depuis un autre parcours.
 - Nommage : test = phrase métier ; variables constantes en ${MAJUSCULES}, locales en ${minuscules}.
 
 ## Avant de soumettre

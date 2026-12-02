@@ -432,7 +432,7 @@ def liste_rouge_sur_le_chemin(p: dict) -> list[str]:
         app = p.get("app") or None
         r = classement.regles(app)
         motifs = (r.get("liste_rouge") or {}).get("textes") or carte.LISTE_ROUGE_DEFAUT
-        leves = set(r.get("liste_rouge_levee", {}).get(str(p.get("environnement") or "").strip(), []))
+        leves = classement.leves(r, str(p.get("environnement") or ""))
     except Exception:  # noqa: BLE001 — application inconnue : rien à signaler
         return []
     texte = f"{p.get('objectif') or ''}. {p.get('resultat_attendu') or ''}"
@@ -440,7 +440,8 @@ def liste_rouge_sur_le_chemin(p: dict) -> list[str]:
     autorisees = [str(x) for x in p.get("actions_autorisees") or []]
 
     def couvert(m: str) -> bool:  # « checkout » autorisé, ou un libellé qui contient le motif (« Shipping & Payment Info »)
-        return any(m.replace("\\b", "").lower() == a.lower() or re.search(m, a, re.I) for a in autorisees)
+        return any(m.replace("\\b", "").lower() == a.lower() or m == a.strip() or re.search(m, a, re.I)
+                   or m in classement.famille(a) for a in autorisees)
     return [m.replace("\\b", "") for m in motifs if m not in leves and not couvert(m) and re.search(m, texte, re.I)]
 
 
@@ -484,6 +485,16 @@ def options() -> dict:
                                      else list(e.get("plateformes") or [])} for e in carte.ecrans()), key=lambda x: (x["module"], x["nom"]))}
 
 
+def _deconnexion_env(p: dict) -> bool:
+    """La déconnexion est-elle levée de la liste rouge pour l'environnement du parcours (tous parcours confondus) ?"""
+    try:
+        from atelier.discovery import classement
+
+        return classement.deconnexion_autorisee(str(p.get("environnement") or ""), p.get("app") or None)
+    except Exception:  # noqa: BLE001 — application inconnue
+        return False
+
+
 def obtenir(pid: str) -> dict:
     p = _lire(pid)
     sessions = _sessions(p)
@@ -493,7 +504,7 @@ def obtenir(pid: str) -> dict:
             "point_depart_ecran": p.get("point_depart_ecran", ""), "point_arrivee_ecran": p.get("point_arrivee_ecran", ""), "acces_depart": acces_depart(p),
             "pilotes": PILOTES, "resultat_attendu": p.get("resultat_attendu", ""), "app": p.get("app", ""), "exigences": exigences,
             "actions_autorisees": list(p.get("actions_autorisees") or []), "liste_rouge_sur_le_chemin": liste_rouge_sur_le_chemin(p),
-            "donnees": donnees_, "controles": _controles(p, exigences, donnees_), "sessions": sessions, "ecrans": ecrans,
+            "deconnexion_autorisee": _deconnexion_env(p), "donnees": donnees_, "controles": _controles(p, exigences, donnees_), "sessions": sessions, "ecrans": ecrans,
             "ecrans_a_valider": sum(e.get("lien") == "à valider" for e in ecrans),
             "session_active": next((s["id"] for s in sessions if s["statut"] in ("En cours", "En pause")), ""),
             "historique": list(reversed(p.get("historique", [])))[:60], "demande_cursor": demande_cursor(p)}
@@ -1034,11 +1045,44 @@ def demande_cursor(p: dict) -> str:
             "discovery_terminer.")
 
 
-def confier_deroule(pid: str, appareil: str = "", pilote_force: str = "") -> dict:
+TITRE_DEROULE = "Dérouler le parcours · {nom}"
+
+
+def dernier_deroule(pid: str) -> dict | None:
+    """Dernière demande de déroulé de ce parcours confiée à l'agent : {id, statut, fini, resultat} (compte rendu), pour y
+    répondre et rejouer la Discovery depuis la fiche du parcours. None : jamais confié à l'agent."""
+    try:
+        from atelier.integrations import boite_cursor
+
+        titre = TITRE_DEROULE.format(nom=_lire(pid).get("nom") or "")
+        ds = [d for d in boite_cursor._lire() if str(d.get("titre") or "") == titre]
+    except Exception:  # noqa: BLE001 — boîte illisible : rien à montrer
+        return None
+    if not ds:
+        return None
+    d = ds[-1]
+    return {"id": d.get("id", ""), "statut": d.get("statut", ""), "cree": d.get("cree", ""), "fini": d.get("fini", ""),
+            "resultat": str(d.get("resultat") or "")[:12000], "retour": d.get("retour_automaticien", "")}
+
+
+def _consigne_retour(pid: str, retour: str) -> str:
+    """Réponse de l'automaticien au compte rendu du déroulé précédent : jointe à la nouvelle demande, avec ce compte rendu."""
+    prec = dernier_deroule(pid) or {}
+    cr = (prec.get("resultat") or "").strip()
+    # la réponse passe AVANT le compte rendu : une demande trop longue est coupée par la fin, jamais par la réponse
+    return (f" REJEU après le déroulé précédent ({prec.get('id') or '—'}).\n"
+            f"RÉPONSE DE L'AUTOMATICIEN AU COMPTE RENDU CI-DESSOUS (prioritaire sur tes déductions précédentes, applique-la) :\n<<<\n{retour}\n>>>\n"
+            "Ne refais pas ce qui est déjà acquis sans raison ; reprends là où la réponse t'oriente.\n"
+            f"Compte rendu du déroulé précédent :\n<<<\n{cr[:2500] or '(aucun)'}\n>>>")
+
+
+def confier_deroule(pid: str, appareil: str = "", pilote_force: str = "", retour: str = "") -> dict:
     """L'IA navigue (ia_confirme / ia) : la demande de déroulé part à l'agent choisi (Claude Code ou Cursor), suivie dans
-    Activité IA. QAFlow ne prend pas le téléphone : l'agent ouvre lui-même la session (un seul pilote à la fois)."""
+    Activité IA. QAFlow ne prend pas le téléphone : l'agent ouvre lui-même la session (un seul pilote à la fois).
+    retour : réponse de l'automaticien au compte rendu du déroulé précédent (rejouer la Discovery en en tenant compte)."""
     from atelier.integrations import boite_cursor
 
+    retour = str(retour or "").strip()[:3000]
     p = _lire(pid)
     if pilote_force:  # « IA en parallèle » : ce déroulé seulement, la fiche du parcours ne change pas
         if pilote_force not in ("ia", "ia_confirme") or not appareil:
@@ -1050,12 +1094,20 @@ def confier_deroule(pid: str, appareil: str = "", pilote_force: str = "") -> dic
     if not ctl["pret"]:
         raise ValueError("Parcours pas prêt : " + " ".join(ctl["bloquants"]))
     texte = demande_cursor(p) + (f" Appareil à utiliser : {appareil} (start_session avec ce udid)." if appareil else "")
+    if retour:
+        texte += _consigne_retour(pid, retour)
     attendus = ["discovery_parcours_cadre", "start_session", "discovery_demarrer", "goto_screen", "discovery_verifier",
                 "discovery_terminer"]
-    d = boite_cursor.deposer(f"Dérouler le parcours · {p['nom']}", texte, attendus, ecran=f"#session/{pid}")
+    d = boite_cursor.deposer(TITRE_DEROULE.format(nom=p["nom"]), texte, attendus, ecran=f"#session/{pid}")
+    if retour:
+        try:  # la réponse reste lisible sur la fiche, à côté du compte rendu qu'elle suit
+            boite_cursor._modifier(d["id"], retour_automaticien=retour)
+        except Exception:  # noqa: BLE001
+            pass
     with _verrou:
         q = _lire(pid)
-        _journal(q, "déroulé confié à l'IA", detail=f"{PILOTES[pilote(q)]} · demande {d['id']}")
+        _journal(q, "déroulé rejoué avec ta réponse au compte rendu" if retour else "déroulé confié à l'IA",
+                 detail=f"{PILOTES[pilote(q)]} · demande {d['id']}" + (f" · « {retour[:200]} »" if retour else ""))
         q["modifie"] = _maintenant()
         _ecrire(q)
     return {"demande": d["id"], "agent": boite_cursor.nom_agent(), "mode": d.get("mode", ""), "pilote": pilote(p),

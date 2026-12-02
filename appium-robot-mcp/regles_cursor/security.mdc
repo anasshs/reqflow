@@ -15,5 +15,9 @@ Ces règles sont aussi imposées par le serveur : un refus n'est pas une erreur 
 - Aucun commit, push ou merge request depuis Cursor : l'automaticien les fait dans l'atelier (suites approuvées et
   stables). Aucune fusion Git automatique.
 - Fichiers : uniquement dans le projet de tests ; jamais d'écrasement sans overwrite=True explicitement demandé.
+- Écrire uniquement par les outils de l'atelier (write_project_file, génération, maintenance_*) : jamais par l'éditeur,
+  un outil d'édition de fichiers ou le terminal, même si l'agent en a la possibilité. Le code va où l'atelier le place
+  (dépôt de l'application, ex. robot/), jamais à la racine du projet de tests choisie à la main. Même comportement quel
+  que soit l'agent (Cursor ou Claude Code).
 - Base de données : requêtes de la liste blanche seulement (find_test_data), lecture seule.
 - Un arrêt par l'automaticien (« Arrêté par l'automaticien ») : ne rien relancer, attendre ses instructions.

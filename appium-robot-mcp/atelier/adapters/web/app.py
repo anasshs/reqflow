@@ -1784,6 +1784,23 @@ async def connaissance_regles():
     return await asyncio.to_thread(_call, qaflow.regles_connaissance)
 
 
+def _valider_regles(ids: list, valider: bool) -> dict:
+    """Validation par la QA d'une sélection de règles : l'énoncé actuel de chacune est gardé avec sa validation."""
+    from atelier.discovery import profil
+    from atelier.domain import utilisateurs
+    from atelier.intelligence import qaflow
+
+    textes = {r["id"]: r.get("texte", "") for r in qaflow.regles_connaissance()["regles"]}
+    inconnues = [i for i in ids if i not in textes]
+    if inconnues:
+        raise KeyError(f"Règle inconnue : {', '.join(map(str, inconnues[:5]))}")
+    try:
+        par = (utilisateurs.courant() or {}).get("nom", "")
+    except Exception:  # noqa: BLE001 — sans compte : « automaticien »
+        par = ""
+    return profil.valider_regles([{"id": i, "texte": textes[i]} for i in ids], valider, par)
+
+
 @app.post("/api/connaissance/regle")
 async def connaissance_regle(req: Request):
     """Ajouter, modifier ou retirer une règle du profil ; lier un scénario à une vérification."""
@@ -1794,7 +1811,8 @@ async def connaissance_regle(req: Request):
     ops = {"enregistrer": lambda: profil.enregistrer_regle(b.get("regle") or {}),
            "supprimer": lambda: profil.supprimer_regle(str(b.get("id") or "")),
            "lier": lambda: profil.lier_scenario(str(b.get("regle_id") or ""), str(b.get("verification") or ""), str(b.get("cle") or ""),
-                                                bool(b.get("lier", True)))}
+                                                bool(b.get("lier", True))),
+           "valider": lambda: _valider_regles(b.get("ids") or [], bool(b.get("valider", True)))}
     if op not in ops:
         raise HTTPException(404, f"Opération inconnue : {op}")
     return await asyncio.to_thread(_call, ops[op])
@@ -1860,6 +1878,98 @@ async def qaflow_jeux_robot():
     return await asyncio.to_thread(lambda: [{"jeu": j["jeu"], "fichier": j["fichier"]} for j in _call(jdd_mod.jeux_robot)])
 
 
+def _qui() -> str:
+    try:
+        from atelier.domain import utilisateurs
+
+        return (utilisateurs.courant() or {}).get("nom", "")
+    except Exception:  # noqa: BLE001 — sans compte : « automaticien »
+        return ""
+
+
+@app.post("/api/qaflow/chat")
+async def qaflow_chat(req: Request):
+    """QA Agent Assistant : message en langage naturel → réponse immédiate (voie rapide), action à confirmer, ou demande
+    confiée à l'agent (réponse à suivre par /api/qaflow/chat/demande/<id>)."""
+    from atelier.intelligence import assistant_qa
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, assistant_qa.message, str(b.get("texte") or ""))
+
+
+@app.get("/api/qaflow/chat/historique")
+async def qaflow_chat_historique():
+    from atelier.intelligence import assistant_qa
+
+    return await asyncio.to_thread(_call, assistant_qa.historique)
+
+
+@app.get("/api/qaflow/chat/demande/{did}")
+async def qaflow_chat_demande(did: str):
+    from atelier.intelligence import assistant_qa
+
+    return await asyncio.to_thread(_call, assistant_qa.suite_demande, did)
+
+
+@app.post("/api/qaflow/chat/agir")
+async def qaflow_chat_agir(req: Request):
+    """Action confirmée dans le chat : executer (run réel à la file), automatiser, couvrir (demandes à l'agent)."""
+    from atelier.intelligence import assistant_qa
+
+    a = (await req.json()).get("action") or {}
+    if a.get("type") == "executer":
+        ids = [str(x) for x in a.get("tests") or []]
+        if not ids:
+            raise HTTPException(400, "Aucun test à exécuter.")
+        sel = _call(robot_moteur.selection_tests, ids)
+        from atelier.generation import maintenance
+
+        r = await asyncio.to_thread(_call, _mettre_en_file, {"target": sel["cible"], "tests": ids, "xray_mode": "aucun"}, "High", "",
+                                    maintenance.NOM_JOB_VERIFICATION)
+        assistant_qa._journal("assistant", f"Run {r.get('run_id', '')} mis en file.", voie="action")
+        return {"reponse": f"Run réel {r.get('run_id', '')} mis en file d'exécution : suis-le dans Activité IA ou Exécution.",
+                "run": r.get("run_id", ""), "lien": f"#execution/{r.get('run_id', '')}"}
+    a["par"] = _qui()  # une validation faite depuis le chat est la décision de l'utilisateur connecté
+    return await asyncio.to_thread(_call, assistant_qa.agir, a)
+
+
+@app.get("/api/qaflow/alertes")
+async def qaflow_alertes(normales: bool = False):
+    """Bugs possibles : règles contredites, constats d'anomalie signalés, échecs dus à l'application."""
+    from atelier.intelligence import alertes
+
+    return await asyncio.to_thread(_call, alertes.lister, normales)
+
+
+@app.get("/api/qaflow/alertes/compteur")
+async def qaflow_alertes_compteur():
+    from atelier.intelligence import alertes
+
+    return {"a_traiter": await asyncio.to_thread(alertes.compteur)}
+
+
+@app.post("/api/qaflow/alertes/signaler")
+async def qaflow_alerte_signaler(req: Request):
+    """Constat d'anomalie signalé par la QA (depuis une règle) : {titre, detail, ecran, regle, preuve}."""
+    from atelier.intelligence import alertes
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, alertes.signaler, str(b.get("titre") or ""), str(b.get("detail") or ""),
+                                   str(b.get("ecran") or ""), str(b.get("regle") or ""), str(b.get("preuve") or ""), _qui())
+
+
+@app.post("/api/qaflow/alertes/decider")
+async def qaflow_alerte_decider(req: Request):
+    """{id, decision: bug | normal | a_revoir, commentaire} ; {id, rouvrir: true} annule la décision."""
+    from atelier.intelligence import alertes
+
+    b = await req.json()
+    if b.get("rouvrir"):
+        return await asyncio.to_thread(_call, alertes.rouvrir, str(b.get("id") or ""))
+    return await asyncio.to_thread(_call, alertes.decider, str(b.get("id") or ""), str(b.get("decision") or ""),
+                                   str(b.get("commentaire") or ""), _qui())
+
+
 @app.get("/api/qaflow/questions")
 async def qaflow_questions(ouvertes: bool = True):
     from atelier.integrations import questions_agent
@@ -1883,10 +1993,48 @@ async def qaflow_question_action(qid: str, action: str, req: Request):
         r = _call(questions_agent.repondre, qid, str(b.get("reponse") or ""), str(b.get("choix") or ""), par)
     elif action == "annuler":
         r = _call(questions_agent.annuler, qid, str(b.get("motif") or ""))
+    elif action == "retenir":  # la réponse devient une décision jointe aux prochaines demandes (application ou tous)
+        from atelier.integrations import decisions_retenues
+
+        return await asyncio.to_thread(_call, decisions_retenues.retenir, qid, str(b.get("portee") or ""), str(b.get("texte") or ""))
     else:
         raise HTTPException(404, f"Action inconnue : {action}")
     emit({"type": "activite_ia"})
     return r
+
+
+@app.get("/api/qaflow/decisions")
+async def qaflow_decisions():
+    """Décisions retenues en vigueur (application courante, tous les projets) et réponses à rattraper."""
+    from atelier.integrations import decisions_retenues
+
+    def _vue():
+        return {**decisions_retenues.lister(), "a_retenir": decisions_retenues.a_retenir(), "portees": decisions_retenues.PORTEES}
+    return await asyncio.to_thread(_call, _vue)
+
+
+@app.post("/api/qaflow/decisions")
+async def qaflow_decision_ajouter(req: Request):
+    """Décision écrite directement : {texte, portee}."""
+    from atelier.integrations import decisions_retenues
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, decisions_retenues.ajouter, str(b.get("texte") or ""), str(b.get("portee") or ""))
+
+
+@app.post("/api/qaflow/decisions/{did}/retirer")
+async def qaflow_decision_retirer(did: str):
+    from atelier.integrations import decisions_retenues
+
+    return await asyncio.to_thread(_call, decisions_retenues.retirer, did)
+
+
+@app.post("/api/qaflow/decisions/ecarter/{qid}")
+async def qaflow_decision_ecarter(qid: str):
+    """Réponse à ne pas retenir : elle sort du rattrapage (réponse propre à sa demande, ou dépassée)."""
+    from atelier.integrations import decisions_retenues
+
+    return await asyncio.to_thread(_call, decisions_retenues.ecarter, qid)
 
 
 @app.get("/api/qaflow/scenario/{cle}")
@@ -1911,7 +2059,8 @@ async def qaflow_deroule_ia(pid: str, req: Request):
     from atelier.discovery import parcours_utilisateur
 
     b = await req.json()
-    r = await asyncio.to_thread(_call, parcours_utilisateur.confier_deroule, pid, str(b.get("appareil") or ""), str(b.get("pilote") or ""))
+    r = await asyncio.to_thread(_call, parcours_utilisateur.confier_deroule, pid, str(b.get("appareil") or ""), str(b.get("pilote") or ""),
+                                str(b.get("retour") or ""))
     if b.get("plateforme") and b.get("appareil") and _flux_suit(b["plateforme"], b["appareil"]):
         state["flux"] = {"platform": b["plateforme"], "udid": b["appareil"]}
     emit({"type": "activite_ia"})
@@ -3328,6 +3477,18 @@ async def discovery_cadrage_enregistrer(req: Request):
                                 {k: b[k] for k in parcours_utilisateur.LIBELLES if k in b})
     emit({"type": "carte_change"})
     return _avec_bdd(r)
+
+
+@app.post("/api/discovery/deconnexion")
+async def discovery_deconnexion(req: Request):
+    """Autorise (ou remet en liste rouge) la déconnexion sur un environnement : {environnement, autoriser}."""
+    from atelier.discovery import classement
+
+    b = await req.json()
+    r = await asyncio.to_thread(_call, classement.autoriser_deconnexion, str(b.get("environnement") or ""),
+                                bool(b.get("autoriser", True)), b.get("app") or None)
+    emit({"type": "carte_change"})
+    return r
 
 
 @app.get("/api/discovery/cadrage/{pid}")

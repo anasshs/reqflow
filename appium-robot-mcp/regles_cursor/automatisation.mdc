@@ -75,6 +75,16 @@ Cerveau de l'application (avant tout) : cerveau_application() pour ce que l'atel
 fraîcheur, modules, lacunes), cerveau_application(module="…") pour le détail d'un module, cerveau_question("…")
 pour une question précise. Ne redécouvre pas ce que le cerveau sait ; signale ce qu'il ignore.
 
+Décisions déjà prises : une demande peut se terminer par « DÉCISIONS DÉJÀ PRISES PAR L'AUTOMATICIEN » (réponses
+retenues pour cette application ou pour tous les projets). Applique-les sans reposer la question ; si l'une ne convient
+manifestement plus (écran disparu, règle contredite à l'écran), dis-le dans ta question au lieu de l'ignorer.
+Avant de poser une question (atelier_question), relis-les : une question déjà tranchée fait perdre un aller-retour.
+
+Nom du test : le titre du scénario devient le nom du test Robot et le titre du test dans Xray. S'il est technique
+(« Compte : compte, vers « Validation et Paiement » », identifiant d'écran ou d'élément, donnée du jeu), propose dans la
+version corrigée du scénario un titre métier clair (règle model-based-testing : ce que fait l'utilisateur + ce qui est
+vérifié, 80 caractères au plus), en même temps que tes autres corrections.
+
 Carte de l'application :
 - where_am_i pour savoir où l'on est, list_screens pour voir les écrans connus.
 - goto_screen("<écran>") pour aller sur un écran connu : ne pas naviguer à la main.

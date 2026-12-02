@@ -393,9 +393,10 @@
             <td class="lib">${esc(String(x.cree || "").slice(0, 16).replace("T", " "))}</td><td><button class="btn petit" data-ann-boite="${esc(x.id)}">Annuler</button></td></tr>`).join("")}</table></div>` : ""}
         ${bo.envoi === "cli" ? `<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px"><p><b>Ligne de commande : ce que Cursor a le droit d'appeler</b></p>
           <p>${bo.cli.permissions.erreur ? `<span class="pill ko">${esc(bo.cli.permissions.erreur)}</span>` : bo.cli.permissions.accordee ? '<span class="pill ok">outils de l\'atelier autorisés</span>' : '<span class="pill ko">outils de l\'atelier non autorisés</span>'}
+            ${bo.cli.permissions.ecritures_bloquees ? '<span class="pill ok">écritures directes bloquées</span>' : '<span class="pill warn">écritures directes permises</span>'}
             <span class="lib mono">${esc(bo.cli.permissions.fichier)} · ${esc(bo.cli.permissions.jeton)}</span></p>
           <p class="lib">Sans fenêtre, personne ne peut approuver un appel : Cursor refuse alors chaque outil de l'atelier et rien n'est déposé. L'autorisation ne couvre que les outils de l'atelier, ni les commandes du poste ni l'écriture de fichiers.</p>
-          <div class="btns">${bo.cli.permissions.accordee ? "" : '<button class="btn primaire" id="ag-cli-autoriser">Autoriser les outils de l\'atelier</button>'}
+          <div class="btns">${bo.cli.permissions.accordee && bo.cli.permissions.ecritures_bloquees ? "" : '<button class="btn primaire" id="ag-cli-autoriser">Autoriser les outils de l\'atelier</button>'}
             <button class="btn" id="ag-cli-verif" title="Lance « agent mcp list » dans le projet de tests : dit si le serveur de l'atelier est chargé ou à approuver">Vérifier la ligne de commande</button></div>
           <div id="ag-cli-r" class="lib"></div>
           <label style="display:flex;gap:8px;align-items:flex-start;padding:8px 0 3px"><input type="checkbox" id="ag-cli-force" ${bo.cli.force ? "checked" : ""}>

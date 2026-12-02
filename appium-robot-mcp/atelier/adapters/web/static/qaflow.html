@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QAFlow</title>
-<meta name="description" content="QAFlow : concevoir des parcours de test, les automatiser et piloter leur exécution">
+<title>QA Intelligent</title>
+<meta name="description" content="QA Intelligent : concevoir des parcours de test, les automatiser et piloter leur exécution">
 <link rel="icon" href="data:,">
 <script>
   (function () {
@@ -18,7 +18,7 @@
 </head>
 <body>
 <header class="qf-entete">
-  <a class="qf-logo" href="#accueil" aria-label="QAFlow, accueil"><span class="qf-logo-marque" aria-hidden="true"></span>QAFlow</a>
+  <a class="qf-logo" href="#accueil" aria-label="QA Intelligent, accueil"><span class="qf-logo-marque" aria-hidden="true"></span>QA Intelligent</a>
   <label class="qf-app"><span>Application courante</span><select id="qf-app" aria-label="Application courante"></select></label>
   <label class="qf-app"><span>Projet</span><select id="qf-projet" aria-label="Projet de tests actif"></select></label>
   <span class="qf-contexte" id="qf-contexte"></span>
@@ -31,19 +31,23 @@
   </div>
 </header>
 <nav class="qf-nav" aria-label="Navigation">
-  <a href="#accueil" data-nav="accueil"><span aria-hidden="true">⌂</span>Accueil</a>
-  <a href="#connaissance" data-nav="connaissance"><span aria-hidden="true">◎</span>Connaissance</a>
-  <a href="#parcours" data-nav="concevoir"><span aria-hidden="true">◇</span>Parcours</a>
-  <a href="#automatiser" data-nav="automatiser"><span aria-hidden="true">&lt;/&gt;</span>Automatisation</a>
-  <a href="#tests" data-nav="tests"><span aria-hidden="true">✓</span>Tests</a>
-  <a href="#design" data-nav="design"><span aria-hidden="true">✎</span>Test Design</a>
-  <a href="#execution" data-nav="execution"><span aria-hidden="true">▶</span>Exécution</a>
-  <a href="#releases" data-nav="releases"><span aria-hidden="true">⇪</span>Release Notes</a>
-  <a href="#graphe" data-nav="graphe"><span aria-hidden="true">✳</span>Knowledge Graph</a>
-  <a href="#chatbot" data-nav="chatbot"><span aria-hidden="true">✉</span>Chatbot</a>
-  <a href="#rapports" data-nav="rapports"><span aria-hidden="true">▤</span>Rapports</a>
-  <a href="#consommation" data-nav="consommation"><span aria-hidden="true">◷</span>Consommation</a>
-  <a href="#parametres" data-nav="parametres"><span aria-hidden="true">⚙</span>Paramètres</a>
+  <a href="#accueil" data-nav="accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v10h4.5v-6h4v6h4.5V10"/></svg>Accueil</a>
+  <p class="qf-nav-groupe">Concevoir</p>
+  <a href="#connaissance" data-nav="connaissance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h13v-4M9 8h6M9 12h4"/></svg>Connaissance</a>
+  <a href="#parcours" data-nav="concevoir"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12M15 6a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0M18 9a9 9 0 0 1-9 9"/></svg>Parcours</a>
+  <a href="#design" data-nav="design"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h10l4 4v12H5zM9 10h6M9 14h6M9 18h3"/></svg>Test Design</a>
+  <a href="#graphe" data-nav="graphe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0M10 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 6h8M7 8l4 8M17 8l-4 8"/></svg>Knowledge Graph</a>
+  <p class="qf-nav-groupe">Automatiser</p>
+  <a href="#automatiser" data-nav="automatiser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/></svg>Automatisation</a>
+  <a href="#tests" data-nav="tests"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0"/></svg>Tests</a>
+  <a href="#chatbot" data-nav="chatbot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/></svg>Chatbot</a>
+  <p class="qf-nav-groupe">Piloter</p>
+  <a href="#alertes" data-nav="alertes" class="qf-nav-alertes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20zM12 9v5M12 17h.01"/></svg>Alertes<b id="qf-alertes-n" class="qf-nav-badge" hidden aria-label="alertes à trancher"></b></a>
+  <a href="#execution" data-nav="execution"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M10 8l6 4-6 4z"/></svg>Exécution</a>
+  <a href="#releases" data-nav="releases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12V4h8l10 10-8 8zM7.5 8.5h.01"/></svg>Release Notes</a>
+  <a href="#rapports" data-nav="rapports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Rapports</a>
+  <a href="#consommation" data-nav="consommation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3 2"/></svg>Consommation</a>
+  <a href="#parametres" data-nav="parametres" class="qf-nav-bas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Paramètres</a>
 </nav>
 <main class="qf-principal" id="qf-principal" tabindex="-1"></main>
 <!-- Menu de droite : seulement les écrans qui n'ont PAS d'entrée dans le menu de gauche (Exécution, Tests et Rapports y sont déjà) -->
@@ -54,6 +58,17 @@
   <a href="#plans" data-nav="plans" aria-label="Plans de test : Plans, campagnes, périmètres TNR"><i aria-hidden="true">☰</i><span class="qf-info"><b>Plans de test</b><span>Plans, campagnes, périmètres TNR</span></span></a>
   <a href="#resultats" data-nav="resultats" aria-label="Résultats et anomalies : Échecs qualifiés, anomalies"><i aria-hidden="true">⚠</i><span class="qf-info"><b>Résultats et anomalies</b><span>Échecs qualifiés, anomalies</span></span></a>
 </aside>
+<button type="button" class="qf-chat-bouton" id="qf-chat-bouton" aria-controls="qf-chat" aria-expanded="false" title="QA Agent Assistant : demande en langage naturel">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/></svg><span>QA Agent Assistant</span></button>
+<section class="qf-chat" id="qf-chat" role="dialog" aria-labelledby="qf-chat-titre" hidden>
+  <header><b id="qf-chat-titre">QA Agent Assistant</b><small class="qf-vide">bugs, tests, connaissance, actions</small>
+    <button type="button" class="qf-icone" id="qf-chat-fermer" aria-label="Fermer l'assistant">✕</button></header>
+  <div class="qf-chat-fil" id="qf-chat-fil" aria-live="polite"></div>
+  <div class="qf-chat-idees" id="qf-chat-idees"></div>
+  <form class="qf-chat-saisie" id="qf-chat-form"><textarea id="qf-chat-texte" rows="2" maxlength="1500" placeholder="Ex. : affiche les bugs du plan SQ-12 · exécute le test Réserver · que sait-on de l'écran OTP ?" aria-label="Ta demande"></textarea>
+    <button class="qf-bouton qf-petit" aria-label="Envoyer">Envoyer</button></form>
+</section>
+<footer class="qf-pied" aria-label="Pied de page"><span class="qf-pied-marque">Attijariwafa <b>bank</b></span><span class="qf-pied-sep" aria-hidden="true"></span><span class="qf-pied-outil">QA Intelligent</span></footer>
 <div class="qf-chargement" id="qf-chargement" role="status" aria-live="polite" hidden><i class="qf-cb-roue" aria-hidden="true"></i><span>Chargement…</span></div>
 <div class="qf-voile" id="qf-voile" hidden></div>
 <section class="qf-panneau" id="qf-panneau-activite" role="dialog" aria-modal="true" aria-labelledby="qf-activite-titre" hidden>

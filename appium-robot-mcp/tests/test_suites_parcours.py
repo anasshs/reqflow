@@ -370,6 +370,8 @@ def test_un_test_deja_dans_la_suite_du_parcours_se_met_a_jour(banque):
     assert bloc_11 in apres and "Contrôler Le Plafond" in apres and apres.count("Virement au plafond\n") == 1
 
     apercu = facade.studio_generer_depuis_bdd("DEMO-13")
+    # la sauvegarde (studio/remplaces/) n'est pas une suite du dépôt : la suite du parcours reste la vraie suite
+    assert apercu["chemin"] == chemin, apercu["chemin"]
     with pytest.raises(PermissionError, match="maintenance"):
         bdd.ecrire_generation({**bdd.charger("DEMO-13"), "statut": "validé"}, apercu, remplacer=True)
     assert pj.lire_fichier(chemin) == apres

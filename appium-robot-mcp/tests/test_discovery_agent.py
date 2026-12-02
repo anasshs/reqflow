@@ -138,6 +138,41 @@ def test_agent_autorise_par_environnement_et_liste_rouge_levee(app):
     assert {x["quoi"] for x in j} == {"agent autorisé sur les actions sensibles", "liste rouge levée"}
 
 
+def test_deconnexion_autorisee_par_le_parcours_ou_l_environnement(app):
+    """Le bouton btnLogout n'est désigné que par le motif « logout » : autoriser « déconnexion » (cadrage du parcours, ou
+    environnement, nom sans casse) vaut pour toute la famille ; l'exploration autonome garde la liste rouge complète."""
+    from atelier.discovery import classement
+
+    logout = {"key": "btnLogout", "libelle": "", "type": "bouton"}
+    assert not classement.autorise(logout, "guidee", "recette")["autorise"]                        # liste rouge
+    assert classement.autorise(logout, "guidee", "recette", autorisees=["d[ée]connex"])["autorise"]  # motif du cadrage
+    assert classement.autorise(logout, "guidee", "recette", autorisees=["Déconnexion"])["autorise"]  # mot de la famille
+    assert not classement.autorise(logout, "guidee", "recette", autorisees=["Confirmer"])["autorise"]
+    assert not classement.autorise({"key": "btn_ok", "libelle": "Confirmer le virement"}, "guidee", "recette",
+                                   autorisees=["d[ée]connex"])["autorise"]                           # rien d'autre n'est ouvert
+    r = classement.autoriser_deconnexion("Recette")
+    assert r["deconnexion_autorisee"] and classement.deconnexion_autorisee("recette")
+    assert classement.autorise(logout, "guidee", "RECETTE")["autorise"]                             # environnement sans casse
+    assert not classement.autorise(logout, "exploration", "recette")["autorise"]
+    assert not classement.autorise({"key": "b", "libelle": "Valider", "type": "bouton"}, "guidee", "recette")["autorise"]
+    assert classement.journal_autorisations()[0]["quoi"] == "liste rouge levée"
+    assert not classement.autoriser_deconnexion("recette", False)["deconnexion_autorisee"]
+    assert not classement.autorise(logout, "guidee", "recette")["autorise"]
+    with pytest.raises(ValueError, match="Environnement"):
+        classement.autoriser_deconnexion("")
+
+
+def test_environnement_sans_aucune_classe_ne_retombe_pas_sur_la_politique_par_defaut(app):
+    """Une liste vide pour un environnement veut dire « rien n'est permis » (ex. production) ; seul un environnement non
+    réglé reçoit la politique par défaut."""
+    from atelier.discovery import classement
+
+    saisie = {"key": "champ_montant", "libelle": "Montant", "type": "champ"}
+    assert classement.autorise(saisie, "guidee", "inconnu")["autorise"]                      # défaut : controlled permis
+    classement.maj_regles(environnements={"production": []})
+    assert not classement.autorise(saisie, "guidee", "production")["autorise"]
+
+
 def test_ecran_courant_dit_a_l_agent_ce_que_son_action_ferait(app):
     """La lecture de l'écran donne à l'agent la classe et l'autorisation de l'environnement de la session, pour
     l'agent : en recette (agent autorisé, liste rouge levée), « Paiements et transferts » est permis, comme le tap."""

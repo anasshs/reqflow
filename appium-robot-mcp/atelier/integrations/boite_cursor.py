@@ -286,7 +286,7 @@ def _cli_claude() -> dict:
         args += f" --model {modele}"
     accordee = "mcp__appium-robot" in args or "mcp__" + SERVEUR_MCP in args
     return {"agent": "claude_code", "commande": trouvee or candidats[0], "trouvee": bool(trouvee), "arguments": args, "force": False,
-            "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "900") or 900),
+            "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "") or DELAI_CLI_S),
             "mcp_du_projet": (projet.PROJECT_DIR / ".mcp.json").exists(),
             "permissions": {"fichier": "arguments (--allowedTools)", "jeton": "mcp__" + SERVEUR_MCP, "accordee": accordee, "erreur": ""},
             "connecte": _claude_connecte(),
@@ -306,7 +306,7 @@ def cli() -> dict:
     if force and "--force" not in shlex.split(args):
         args += " --force"
     return {"agent": "cursor", "commande": trouvee or candidats[0], "trouvee": bool(trouvee), "arguments": args, "force": force,
-            "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "900") or 900),
+            "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "") or DELAI_CLI_S),
             "mcp_du_projet": (projet.PROJECT_DIR / ".cursor" / "mcp.json").exists(), "permissions": permissions_cli(),
             "installer": "Cursor › Paramètres › installer l'agent en ligne de commande (agent), ou ATELIER_CURSOR_CLI"}
 
@@ -318,7 +318,15 @@ def cli() -> dict:
 #   2. les outils de l'atelier sont autorisés dans .cursor/cli.json du projet de tests (jeton Mcp(appium-robot:*)).
 # Seuls les outils de l'atelier sont autorisés : ni commande du poste, ni écriture de fichier (pas de --force).
 SERVEUR_MCP = "appium-robot"
+# délai d'un agent lancé en ligne de commande (ATELIER_CURSOR_CLI_DELAI pour le changer) : une automatisation mobile
+# enchaîne génération, dry-run et runs réels sur l'appareil, puis rejoue les tests impactés — 15 min ne suffisaient pas
+DELAI_CLI_S = 2700
 JETON_MCP = f"Mcp({SERVEUR_MCP}:*)"
+# Écritures directes de Cursor interdites : le code passe par les outils de l'atelier (write_project_file, génération,
+# maintenance), qui gardent leurs contrôles (projet de tests seulement, pas d'écrasement implicite, revue). Claude Code
+# est déjà borné par --allowedTools ; ce refus rend Cursor équivalent. Jeton relevé dans la documentation publique de
+# Cursor (motifs glob de Write) ; la priorité d'un refus sur --force n'y est pas garantie.
+JETON_ECRITURE = "Write(**)"
 
 
 def _fichier_permissions():
@@ -327,18 +335,21 @@ def _fichier_permissions():
 
 def permissions_cli() -> dict:
     """Les outils de l'atelier sont-ils autorisés pour l'agent en ligne de commande, dans ce projet de tests ?"""
-    f, erreur, permises = _fichier_permissions(), "", []
+    f, erreur, permises, refusees = _fichier_permissions(), "", [], []
     if f.exists():
         try:
-            permises = list(((json.loads(f.read_text("utf-8")) or {}).get("permissions") or {}).get("allow") or [])
+            perms = (json.loads(f.read_text("utf-8")) or {}).get("permissions") or {}
+            permises, refusees = list(perms.get("allow") or []), list(perms.get("deny") or [])
         except (ValueError, OSError, AttributeError) as e:
             erreur = f"fichier illisible : {e}"[:200]
     accordee = any(p in (JETON_MCP, f"Mcp({SERVEUR_MCP}:*)", "Mcp(*:*)") for p in permises)
-    return {"fichier": ".cursor/cli.json", "jeton": JETON_MCP, "accordee": accordee, "erreur": erreur}
+    return {"fichier": ".cursor/cli.json", "jeton": JETON_MCP, "accordee": accordee, "erreur": erreur,
+            "ecritures_bloquees": JETON_ECRITURE in refusees}
 
 
 def autoriser_outils_cli() -> dict:
-    """Ajoute le jeton des outils de l'atelier à .cursor/cli.json du projet ; les autres permissions sont conservées."""
+    """Ajoute le jeton des outils de l'atelier à .cursor/cli.json du projet, et refuse les écritures directes de fichiers
+    (Write(**)) : Cursor écrit par les outils de l'atelier, comme Claude Code. Les autres permissions sont conservées."""
     f = _fichier_permissions()
     conf = {}
     if f.exists():
@@ -353,6 +364,9 @@ def autoriser_outils_cli() -> dict:
     perms.setdefault("deny", [])
     if JETON_MCP not in perms["allow"]:
         perms["allow"].append(JETON_MCP)
+    if JETON_ECRITURE not in perms["deny"]:
+        perms["deny"].append(JETON_ECRITURE)
+    perms["allow"] = [p for p in perms["allow"] if not p.startswith("Write(")]  # une écriture permise contredirait le refus
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(conf, ensure_ascii=False, indent=2) + "\n", "utf-8")
     return permissions_cli()
@@ -579,6 +593,14 @@ def deposer(titre: str, texte: str, attendus: list[str] | None = None, ecran: st
     texte = str(texte or "").strip()
     if not texte:
         raise ValueError("Demande vide.")
+    try:  # décisions retenues des réponses précédentes : l'agent ne repose pas une question déjà tranchée
+        from atelier.integrations import decisions_retenues
+
+        retenues = decisions_retenues.consigne()
+    except Exception:  # noqa: BLE001 — sans décisions lisibles, la demande part telle quelle
+        retenues = ""
+    if retenues and "DÉCISIONS DÉJÀ PRISES PAR L'AUTOMATICIEN" not in texte:  # une reprise reprend le texte déjà complété
+        texte = texte[:12000 - len(retenues)] + retenues
     regle = not mode
     mode = mode or envoi()
     if regle and mode == "boite" and not _derniere_ecoute()["active"]:
@@ -782,7 +804,8 @@ def terminer(did: str, resume: str = "", echec: bool = False) -> dict:
         raise KeyError(f"Demande inconnue : {did}")
     if d["statut"] != "prise":
         raise ValueError(f"Demande {d['statut']} : seule une demande prise se termine.")
-    resume = " ".join(str(resume or "").split())[:1200]
+    # lignes gardées (listes, blocs Fait / Bloqué) ; 4 000 caractères : une réponse au chat de l'assistant tient en entier
+    resume = "\n".join(" ".join(l.split()) for l in str(resume or "").splitlines() if l.strip())[:4000]
     a_rejouer = _impactes_non_rejoues(d)
     if a_rejouer:  # l'automaticien le voit dans le compte rendu : rien n'est caché
         resume += f" ⚠ {len(a_rejouer)} autre(s) test(s) partageant un fichier modifié ne sont pas rejoués : " + \

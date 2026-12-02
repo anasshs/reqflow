@@ -37,6 +37,9 @@ VERBES_ACTION = re.compile(
     r"effectu|confirm|valid|envoy|\bpa(y|i)(e|er|ez)\b|r[eè]gl(er|ez)\b|ajout|supprim|modifi|enregistr|souscri|sign|transf[eé]r|[eé]met|"
     r"oppos|bloqu|d[ée]bloqu|r[ée]sili|accept|command|recharg|initi|programm|nouveau|nouvelle|cr[ée]er|activer|d[ée]sactiver|"
     r"changer|r[ée]initialis|annuler|retirer|verser|ordonn", re.I)
+# familles d'actions de la liste rouge : autoriser ou lever l'une vaut pour toutes (« déconnexion » d'un cadrage couvre
+# aussi le bouton btnLogout, que seul le motif « logout » désigne)
+FAMILLES = {"deconnexion": (r"d[ée]connex", r"d[ée]connecter", r"logout")}
 # classes autorisées en guidé (action déclenchée depuis le Studio) quand l'environnement n'est pas déclaré
 POLITIQUE_DEFAUT = ["safe", "controlled"]
 CONTEXTES = ("exploration", "suggestion", "guidee")
@@ -104,8 +107,8 @@ def maj_regles(sensibles: list[str] | None = None, environnements: dict | None =
     from atelier.discovery import carte
 
     r = regles(app)
-    if liste_rouge_levee is not None:
-        rouge = set((carte.config_app(app).get("liste_rouge") or {}).get("textes") or [])
+    if liste_rouge_levee is not None:  # liste rouge de l'application, sinon celle par défaut (celle qui s'applique)
+        rouge = set((carte.config_app(app).get("liste_rouge") or {}).get("textes") or carte.LISTE_ROUGE_DEFAUT)
         nouveau = {}
         for env, motifs in liste_rouge_levee.items():
             env, m = str(env).strip(), [x.strip() for x in motifs or [] if str(x).strip()]
@@ -170,6 +173,34 @@ def maj_regles(sensibles: list[str] | None = None, environnements: dict | None =
     return r
 
 
+def deconnexion_autorisee(environnement: str, app: str | None = None) -> bool:
+    """La déconnexion (famille « déconnexion » de la liste rouge) est-elle levée pour cet environnement ?"""
+    return bool(environnement) and bool(leves(regles(app), environnement) & set(FAMILLES["deconnexion"]))
+
+
+def autoriser_deconnexion(environnement: str, autoriser: bool = True, app: str | None = None) -> dict:
+    """Lève (ou remet) la déconnexion de la liste rouge pour un environnement : l'automaticien et l'agent peuvent alors
+    se déconnecter pendant une session (Discovery, vérification d'un test) sur cet environnement, quel que soit le
+    parcours. Décision humaine journalisée (discovery/autorisations.jsonl) ; l'exploration autonome ne la touche pas."""
+    from atelier.discovery import carte
+
+    env = str(environnement or "").strip()
+    if not env:
+        raise ValueError("Environnement obligatoire : la déconnexion s'autorise pour un environnement (ex. la recette).")
+    r = regles(app)
+    rouge = (carte.config_app(app).get("liste_rouge") or {}).get("textes") or carte.LISTE_ROUGE_DEFAUT
+    famille_ = [m for m in rouge if m in FAMILLES["deconnexion"]]
+    if autoriser and not famille_:  # rien à lever : sans ce message, la case se décocherait sans explication
+        raise ValueError("La liste rouge de cette application ne contient pas la déconnexion : elle n'a pas à être autorisée.")
+    cle = next((k for k in r["liste_rouge_levee"] if k.strip().lower() == env.lower()), env)
+    actuels = [m for m in r["liste_rouge_levee"].get(cle, []) if m not in FAMILLES["deconnexion"]]
+    nouveau = {k: v for k, v in r["liste_rouge_levee"].items() if k != cle}
+    if autoriser or actuels:
+        nouveau[cle] = sorted(set(actuels) | (set(famille_) if autoriser else set()))
+    maj_regles(app=app, liste_rouge_levee=nouveau)
+    return {"environnement": cle, "deconnexion_autorisee": deconnexion_autorisee(cle, app)}
+
+
 def marquer(cle: str, classe: str, app: str | None = None) -> dict:
     """Classement manuel d'un élément (par sa clé) ; « auto » retire le classement manuel."""
     from atelier.discovery import carte
@@ -187,16 +218,47 @@ def marquer(cle: str, classe: str, app: str | None = None) -> dict:
     return r
 
 
+def famille(motif_ou_mot: str) -> tuple[str, ...]:
+    """Motifs de la famille d'actions que désigne un motif de liste rouge (« d[ée]connex ») ou un mot
+    (« déconnexion », « Se déconnecter », « logout ») ; vide hors famille."""
+    x = str(motif_ou_mot or "").strip()
+    for motifs in FAMILLES.values():
+        if x in motifs or any(re.search(m, x, re.I) for m in motifs):
+            return motifs
+    return ()
+
+
+def env_cle(d: dict, environnement: str):
+    """Valeur d'un réglage par environnement, nom comparé sans casse ni espaces (« Android_plateform » = « android_plateform »)."""
+    e = str(environnement or "").strip().lower()
+    return next((v for k, v in (d or {}).items() if str(k).strip().lower() == e), None) if e else None
+
+
+def leves(r: dict, environnement: str) -> set[str]:
+    """Motifs de liste rouge levés pour l'environnement, familles comprises."""
+    out = set(env_cle(r.get("liste_rouge_levee") or {}, environnement) or [])
+    return out | {m for x in list(out) for m in famille(x)}
+
+
 def autorisee_par_le_parcours(element: dict, autorisees) -> str:
     """Action autorisée par le cadrage du parcours de la session (motif de liste rouge comme « checkout », ou libellé
-    comme « Ajouter au panier ») qui désigne cet élément ; vide sinon. Comparaison sans casse, sur la clé et le libellé."""
+    comme « Ajouter au panier ») qui désigne cet élément ; vide sinon. Comparaison sans casse, sur la clé et le libellé.
+    Un motif de la liste rouge (« d[ée]connex ») vaut comme motif ; une famille (« déconnexion ») vaut pour tous ses motifs."""
     if not autorisees:
         return ""
-    txt = f"{element.get('key', '')} {element.get('libelle', '')}".lower()
+    from atelier.discovery import carte
+
+    brut = f"{element.get('key', '')} {element.get('libelle', '')}"
+    txt = brut.lower()
     txt_mots = re.sub(r"[_\W]+", " ", txt)
     for a in autorisees:
         x = str(a or "").strip().lower()
-        if x and (x in txt or re.sub(r"[_\W]+", " ", x).strip() in txt_mots):
+        if not x:
+            continue
+        if x in txt or re.sub(r"[_\W]+", " ", x).strip() in txt_mots:
+            return str(a)
+        motifs = set(famille(a)) | ({str(a).strip()} if str(a).strip() in carte.LISTE_ROUGE_DEFAUT else set())
+        if any(re.search(m, brut, re.I) for m in motifs):
             return str(a)
     return ""
 
@@ -213,11 +275,11 @@ def interdit(element: dict, app: str | None = None, r: dict | None = None, envir
         return element.get("key")
     if environnement and exploration_libre(environnement, r):  # sans restriction : seules les clés interdites une à une restent
         return ""
-    leves = set(r["liste_rouge_levee"].get(environnement, [])) if environnement else set()
+    levés = leves(r, environnement) if environnement else set()
     if autorisee_par_le_parcours(element, autorisees):
         return ""  # le cadrage du parcours autorise explicitement cette action (décision humaine journalisée)
     txt = f"{element.get('key', '')} {element.get('libelle', '')}"
-    return next((m for m in (lr.get("textes") or carte.LISTE_ROUGE_DEFAUT) if m not in leves and re.search(m, txt, re.I)), "")
+    return next((m for m in (lr.get("textes") or carte.LISTE_ROUGE_DEFAUT) if m not in levés and re.search(m, txt, re.I)), "")
 
 
 def classer(element: dict, app: str | None = None, r: dict | None = None, environnement: str = "", autorisees=()) -> dict:
@@ -264,7 +326,9 @@ def autorise(element: dict, contexte: str = "guidee", environnement: str = "", c
     if contexte in ("exploration", "suggestion"):
         ok = classe == "safe"
         return {**c, "autorise": ok, "motif": "" if ok else f"Action {LIBELLES[classe]} : jamais en {contexte}, à faire à la main."}
-    permises = r["environnements"].get(environnement, POLITIQUE_DEFAUT)
+    permises = env_cle(r["environnements"], environnement)
+    if permises is None:  # environnement non réglé ; une liste vide, elle, veut dire « rien n'est permis »
+        permises = POLITIQUE_DEFAUT
     if classe not in permises:
         return {**c, "autorise": False,
                 "motif": f"Action {LIBELLES[classe]} non autorisée sur l'environnement « {environnement or 'non précisé'} » "
@@ -272,7 +336,7 @@ def autorise(element: dict, contexte: str = "guidee", environnement: str = "", c
     if par_parcours:
         return {**c, "autorise": True, "motif": "", "par_parcours": par_parcours}
     if classe == "sensitive" and agent:
-        a = r["agent_sensible"].get(environnement)
+        a = env_cle(r["agent_sensible"], environnement)
         if not a:
             return {**c, "autorise": False, "confirmation": True,
                     "motif": f"Action sensible : réservée à l'automaticien sur « {environnement or 'environnement non précisé'} » "

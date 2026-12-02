@@ -783,10 +783,49 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "Cursor (MC
         el["confiance"], el["niveau"] = cm.confiance(el), cm.niveau(el)
         faits.append(f"{coll}/{eid}")
     tranches = _confirmer_par_le_profil(m)
-    if faits or tranches:
-        r["modele"] = cm.sauver(m, f"{len(faits) + len(tranches)} proposition(s) tranchée(s) par les règles du profil")
+    r["prealables"] = _deposer_prealables(m, (propositions or {}).get("prealables") or [], source)
+    if faits or tranches or r["prealables"]["lies"]:
+        r["modele"] = cm.sauver(m, f"{len(faits) + len(tranches)} proposition(s) tranchée(s) par les règles du profil"
+                                   + (f", {len(r['prealables']['lies'])} préalable(s) lié(s)" if r["prealables"]["lies"] else ""))
     r["valides_par_le_profil"] = faits + [x for x in tranches if x not in faits]
     return r
+
+
+def _deposer_prealables(m: dict, prealables: list, source: str) -> dict:
+    """Préalables observés en Discovery (« Réserver ne s'active qu'avec l'e-mail et le compte ») :
+    [{"transition": "<id>", "requiert": ["<condition : id ou libellé>"], "realise_par": ["<id de transition>"]}].
+    La transition « requiert » la condition, chaque transition de « realise_par » la « réalise » : les chemins proposés
+    passent alors d'abord par elle (_avec_prealables). Une condition inconnue (ni id ni libellé du modèle) ou une
+    transition inconnue est ignorée et signalée, jamais inventée."""
+    def norm(x):
+        return " ".join(str(x or "").lower().split())
+    par_libelle = {norm(c.get("libelle")): k for k, c in m["conditions"].items()}
+    lies, ignores = [], []
+    for p in prealables:
+        if not isinstance(p, dict):
+            continue
+        tid = str(p.get("transition") or "")
+        if tid not in m["transitions"]:
+            ignores.append(f"transition inconnue : {tid}")
+            continue
+        for c in p.get("requiert") or []:
+            cid = c if c in m["conditions"] else par_libelle.get(norm(c))
+            if not cid:
+                ignores.append(f"condition inconnue : {c}")
+                continue
+            t = m["transitions"][tid]
+            if cid not in (t.get("requiert") or []):
+                t["requiert"] = [*(t.get("requiert") or []), cid]
+            for rid in p.get("realise_par") or []:
+                if rid not in m["transitions"]:
+                    ignores.append(f"transition inconnue : {rid}")
+                    continue
+                r = m["transitions"][rid]
+                if cid not in (r.get("realise") or []):
+                    r["realise"] = [*(r.get("realise") or []), cid]
+            t["prealables_source"] = source
+            lies.append(f"{tid} requiert {cid}")
+    return {"lies": lies, "ignores": ignores}
 
 
 def _confirmer_par_le_profil(m: dict) -> list[str]:
@@ -915,6 +954,8 @@ def _fusionner(ancien: dict | None, neuf: dict) -> dict:
                 if el.get("validation") == "rejeté" or el.get("valide_par"):
                     n[k].update({x: el[x] for x in ("validation", "valide_par", "motif_rejet") if x in el})
                 n[k]["cree"] = el.get("cree", n[k]["cree"])
+                # préalables observés en Discovery (requiert / réalise) : liés par l'agent, ils ne viennent pas des sources
+                n[k].update({x: el[x] for x in ("requiert", "realise", "prealables_source") if el.get(x)})
             elif el.get("validation") == "rejeté":
                 n[k] = el  # gardé pour ne pas être reproposé ; jamais exploité
     for k, h in (ancien.get("hypotheses") or {}).items():
@@ -1111,7 +1152,49 @@ def _par_strategie(strategie: str, m: dict, etats: dict, trans: dict, st: dict, 
         etablis = {tuple(p) for p, _ in cand if all(t in etab_t for t in p)}
     else:
         raise ValueError(f"Stratégie inconnue : {strategie} ({', '.join(STRATEGIES)})")
-    return _abreger(strategie, _minimiser(strategie, _reduire(cand), trans, cibles, etablis)[: lim["chemins"]], trans, st)
+    choisis = _abreger(strategie, _minimiser(strategie, _reduire(cand), trans, cibles, etablis)[: lim["chemins"]], trans, st)
+    return [(_avec_prealables(x[0], trans, st, m), *x[1:]) for x in choisis]
+
+
+def _requis(t: dict, m: dict | None) -> list[str]:
+    """Conditions que la transition exige (préalables observés en Discovery), sauf celles que le QA a rejetées."""
+    conds = (m or {}).get("conditions") or {}
+    return [c for c in t.get("requiert") or [] if (conds.get(c) or {}).get("validation") != "rejeté"]
+
+
+def _avec_prealables(p: list[str], trans: dict, st: dict, m: dict | None = None) -> list[str]:
+    """Le chemin passe d'abord par ce qu'exige chaque transition : avant une transition qui « requiert » une condition
+    pas encore réalisée sur le chemin, la plus courte boucle qui la « réalise » (une transition qui la réalise) et revient
+    au même état est insérée. Ex. « Réserver » requiert l'e-mail et le compte : Validation → Informations de voyage →
+    Validation, puis Validation → Compte → Validation, avant « Réserver ». Une condition sans boucle connue reste telle
+    quelle (le chemin ne l'invente pas)."""
+    if not p or not any(_requis(trans[t], m) for t in p if t in trans):
+        return p
+    out, realisees = [], set()
+    for tid in p:
+        t = trans.get(tid) or {}
+        for c in _requis(t, m):
+            if c in realisees:
+                continue
+            s = t["de"]
+            meilleur = None
+            for rid, r in trans.items():
+                if c not in (r.get("realise") or []):
+                    continue
+                aller = [] if r["de"] == s else _plus_court(st, trans, [s], lambda x, cible=r["de"]: x == cible)
+                retour = [] if r["vers"] == s else _plus_court(st, trans, [r["vers"]], lambda x: x == s)
+                if aller is None or retour is None:
+                    continue
+                boucle = aller + [rid] + retour
+                if meilleur is None or len(boucle) < len(meilleur):
+                    meilleur = boucle
+            if meilleur:
+                out += meilleur
+                for x in meilleur:
+                    realisees |= set(trans[x].get("realise") or [])
+        out.append(tid)
+        realisees |= set(t.get("realise") or [])
+    return out
 
 
 def _abreger(strategie: str, choisis: list, trans: dict, st: dict) -> list:

@@ -48,11 +48,44 @@ def test_run_de_deux_tests_precis_et_verifie_seulement_en_run_reel(demo):
     assert tests[INVALIDE]["verifie"] and tests[INCONNU]["verifie"]
     autre = tests[f"{SUITE}::Déconnexion"]
     assert not autre["verifie"] and autre["dernier"] is None  # seulement un dry run : « jamais exécuté »
-    # une page modifiée après le run : la vérification ne vaut plus
+    # un keyword AJOUTÉ à la page partagée (pour un autre test) : rien de ce que le test exécute ne change, il reste vérifié
+    import os
+    import time
+
     page = demo / "resources" / "socle" / "connexion.resource"
-    page.write_text(page.read_text("utf-8") + "\n", "utf-8")
+    page.write_text(page.read_text("utf-8") + "\nje consulte l'aide\n    [Documentation]    Nouveau keyword d'un autre test.\n"
+                    "    Cliquer Sur    css=#aide\n", "utf-8")
+    plus_tard = time.time() + 5
+    os.utime(page, (plus_tard, plus_tard))  # nettement après le run
+    tests = {t["id"]: t for t in _suite(maintenance.vue())["tests"]}
+    assert tests[INVALIDE]["verifie"] and not tests[INVALIDE]["perime"]
+    # un keyword qu'il UTILISE modifié après le run : la vérification ne vaut plus
+    texte = page.read_text("utf-8").replace("Saisit identifiant et mot de passe du jeu de données, puis valide la connexion.\n",
+                                            "Saisit identifiant et mot de passe du jeu de données, puis valide la connexion.\n"
+                                            "    Sleep    0.1s\n")
+    page.write_text(texte, "utf-8")
+    os.utime(page, (plus_tard + 5, plus_tard + 5))
     tests = {t["id"]: t for t in _suite(maintenance.vue())["tests"]}
     assert not tests[INVALIDE]["verifie"] and tests[INVALIDE]["perime"]
+
+
+def test_empreinte_change_avec_les_reglages_de_la_suite_pas_avec_un_keyword_ajoute(projet):
+    from atelier.execution.depot_robot import lire_depot
+    from atelier.generation import maintenance
+
+    (projet / "tests").mkdir(exist_ok=True)
+    f = projet / "tests" / "t.robot"
+    base = ("*** Settings ***\nTest Setup    Log    avant\n\n*** Variables ***\n${DELAI}    5s\n\n"
+            "*** Test Cases ***\nT\n    je fais\n\n*** Keywords ***\nje fais\n    Log    ${DELAI}\n")
+    f.write_text(base, "utf-8")
+    emp = lambda: maintenance.empreinte_test(lire_depot(), "tests/t.robot::T")  # noqa: E731
+    e0 = emp()
+    f.write_text(base + "\nautre chose\n    Log    x\n", "utf-8")
+    assert emp() == e0                                                       # keyword ajouté : rien à rejouer
+    f.write_text(base.replace("Log    avant", "Log    apres"), "utf-8")
+    assert emp() != e0                                                       # Test Setup changé
+    f.write_text(base.replace("5s", "40s"), "utf-8")
+    assert emp() != e0                                                       # variable changée
 
 
 def test_valider_exige_la_verification_sinon_une_derogation(demo):

@@ -45,6 +45,9 @@ def libelle_du_locator(locator: str) -> str:
             return m.group(1).strip()
     return ""
 
+NOM_TECHNIQUE = re.compile(r"\w+(?:_\w+)+")  # identifiant d'écran (snake_case), pas un libellé lisible
+
+
 def _lisible(e: dict) -> str:
     return (e.get("nom") or e.get("titre") or e["id"]).replace("_", " ")
 
@@ -80,7 +83,10 @@ def aligner_noms_ecrans(ids: list[str] | None = None, anciens: list[str] | None 
                 if cibles and e["id"] not in cibles:
                     continue
                 nouveau = _lisible(e)
-                vieux = {e.get("titre") or "", e["id"], et["ecran"], *(e.get("alias") or []), *(e.get("ids_fusionnes") or []), *(anciens or [])}
+                # le titre affiché à l'écran (« Planifie ton hébergement ») est un libellé juste : il n'est pas remplacé par
+                # un nom technique (« planifie_hebergement » donné par l'agent), qui abîmerait le texte du scénario
+                titre = "" if NOM_TECHNIQUE.fullmatch(e.get("nom") or "") else (e.get("titre") or "")
+                vieux = {titre, e["id"], et["ecran"], *(e.get("alias") or []), *(e.get("ids_fusionnes") or []), *(anciens or [])}
                 vieux = sorted({v for x in vieux if x for v in (x, x.replace("_", " "))} - {nouveau}, key=len, reverse=True)
                 texte = et.get("texte") or ""
                 for v in vieux:

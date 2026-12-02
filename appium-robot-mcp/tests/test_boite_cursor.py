@@ -250,11 +250,12 @@ def test_ligne_de_commande_serveur_approuve_et_outils_autorises(boite, projet, m
     # autorisation : les seuls outils de l'atelier, les permissions existantes du projet sont conservées
     f = Path(projet) / ".cursor" / "cli.json"
     f.parent.mkdir(exist_ok=True)
-    f.write_text(json.dumps({"permissions": {"allow": ["Read(**)"], "deny": ["Shell(rm)"]}, "autre": 1}), "utf-8")
-    assert boite.cli()["permissions"]["accordee"] is False
-    assert boite.autoriser_outils_cli()["accordee"] is True
+    f.write_text(json.dumps({"permissions": {"allow": ["Read(**)", "Write(src/**)"], "deny": ["Shell(rm)"]}, "autre": 1}), "utf-8")
+    assert boite.cli()["permissions"]["accordee"] is False and boite.cli()["permissions"]["ecritures_bloquees"] is False
+    p = boite.autoriser_outils_cli()
+    assert p["accordee"] is True and p["ecritures_bloquees"] is True       # Cursor écrit par l'atelier, comme Claude Code
     conf = json.loads(f.read_text("utf-8"))
-    assert conf == {"permissions": {"allow": ["Read(**)", "Mcp(appium-robot:*)"], "deny": ["Shell(rm)"]}, "autre": 1}
+    assert conf == {"permissions": {"allow": ["Read(**)", "Mcp(appium-robot:*)"], "deny": ["Shell(rm)", "Write(**)"]}, "autre": 1}
     boite.autoriser_outils_cli()
     assert json.loads(f.read_text("utf-8")) == conf                          # sans doublon
     assert boite.verifier_cli(faux("appium-robot: ready\n"))["a_faire"] == ""

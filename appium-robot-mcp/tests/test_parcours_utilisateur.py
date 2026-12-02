@@ -423,6 +423,34 @@ def test_deroule_confie_a_l_agent(banque, monkeypatch):
     assert "Les comptes s'affichent" in vus["x"] and "Tu navigues seul" in vus["x"]
 
 
+def test_rejouer_la_discovery_avec_ta_reponse_au_compte_rendu(banque, monkeypatch):
+    """Depuis la fiche du parcours : le dernier compte rendu de l'agent est lu ; le cadrage modifié et ta réponse à ce
+    compte rendu partent avec la nouvelle demande (compte rendu précédent compris), réponse gardée et journalisée."""
+    from atelier.discovery import parcours_utilisateur as pu
+    from atelier.integrations import boite_cursor
+
+    p = pu.enregistrer("", {"nom": "Consulter", "plateforme": "web", "pilote": "ia", "resultat_attendu": "Les comptes s'affichent"})
+    assert pu.dernier_deroule(p["id"]) is None
+    boite = [{"id": "DC-1", "titre": "Dérouler le parcours · Autre", "statut": "terminée", "resultat": "autre"},
+             {"id": "DC-2", "titre": "Dérouler le parcours · Consulter", "statut": "terminée", "resultat": "Condition 2 non observée."}]
+    monkeypatch.setattr(boite_cursor, "_lire", lambda: boite)
+    vus = {}
+    monkeypatch.setattr(boite_cursor, "deposer", lambda titre, texte, *a, **k: vus.update(t=titre, x=texte) or boite.append(
+        {"id": "DC-3", "titre": titre, "statut": "nouvelle"}) or {"id": "DC-3", "mode": "boite"})
+    monkeypatch.setattr(boite_cursor, "_modifier", lambda did, **c: next(d for d in boite if d["id"] == did).update(c))
+    assert pu.dernier_deroule(p["id"])["resultat"] == "Condition 2 non observée."
+
+    pu.enregistrer(p["id"], {"resultat_attendu": "Le solde de chaque compte s'affiche"})  # cadrage mis à jour
+    pu.confier_deroule(p["id"], "", retour="Le compte épargne n'est visible qu'après un défilement.")
+    assert "Le solde de chaque compte s'affiche" in vus["x"] and "Condition 2 non observée." in vus["x"]
+    assert "RÉPONSE DE L'AUTOMATICIEN" in vus["x"] and "après un défilement" in vus["x"]
+    d = pu.dernier_deroule(p["id"])
+    assert d["id"] == "DC-3" and d["retour"].startswith("Le compte épargne")
+    assert pu._lire(p["id"])["historique"][-1]["action"].startswith("déroulé rejoué")
+    pu.confier_deroule(p["id"], "")                                     # sans réponse : demande habituelle
+    assert "RÉPONSE DE L'AUTOMATICIEN" not in vus["x"]
+
+
 def test_etapes_deja_automatisees_vers_le_point_de_depart(banque, projet):
     """Les tests du dépôt qui arrivent déjà sur l'écran de départ donnent les étapes à reproduire (préambule Given / And) :
     l'étape la plus juste l'emporte, puis la plus courante."""
@@ -662,3 +690,24 @@ def test_un_ecran_renomme_porte_son_nouveau_nom_dans_le_bdd(banque):
     carte.fusionner(recap, saisie)                                                                                                 # le récapitulatif est absorbé
     assert textes()[3] == "l'écran virement saisie est affiché" and bdd.charger("scn_virement")["scenarios"][0]["etapes"][3]["ecran"] == saisie
     assert parcours_bdd.aligner_noms_ecrans()["etapes"] == 0                                                                       # tout est déjà à jour
+
+
+def test_un_nom_technique_ne_remplace_pas_le_titre_affiche_dans_le_bdd(banque):
+    """L'agent nomme un écran d'un identifiant (« planifie_hebergement ») : l'étape qui le désigne par son titre affiché
+    (« Planifie ton hébergement ») garde ce texte ; celle qui le désigne par un ancien nom prend le nouveau."""
+    from atelier.discovery import carte
+    from atelier.generation import bdd
+
+    saisie = banque["virement_saisie"]
+    e = carte.ecran(saisie)
+    e["titre"] = titre = "Planifie ton hébergement"
+    carte._save_ecran(e)
+    m = bdd.creer("scn_titre")
+    m["scenarios"] = [{"id": "sc1", "nom": "Hôtel", "type": "principal", "tags": [], "depuis": "", "etapes": [
+        bdd._etape("Alors", f"l'écran « {titre} » s'affiche", ecran=saisie),
+        bdd._etape("Alors", f"l'écran « {carte.ecran(saisie)['id']} » s'affiche", ecran=saisie)]}]
+    bdd.sauver(m)
+    carte.renommer(saisie, "planifie_hebergement")
+    textes = [e["texte"] for e in bdd.charger("scn_titre")["scenarios"][0]["etapes"]]
+    assert textes[0] == f"l'écran « {titre} » s'affiche"                 # le titre affiché est gardé
+    assert textes[1] == "l'écran « planifie hebergement » s'affiche"    # un identifiant périmé prend le nom courant

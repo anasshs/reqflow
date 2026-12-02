@@ -47,6 +47,18 @@ se comporter ; les chemins disent comment le vérifier. Ne pas confondre les tro
   la traçabilité modèle → chemin → scénario. Trois décisions face à l'existant : Réutilisation (déjà couvert : rien
   n'est créé, le dire avec le scénario cité), Complémentaire (prolonge ou varie un scénario), Nouveau. Rien n'est
   fusionné ni validé par l'agent.
+- Titre d'un cas ou d'un scénario : une phrase métier claire, compréhensible par quelqu'un qui ne connaît ni le modèle
+  ni l'application. Forme : ce que fait l'utilisateur + ce qui est vérifié (« Réserver un hôtel jusqu'au code de
+  confirmation », « Ajouter un enfant à la réservation », « Se déconnecter : retour à la connexion par mot de passe
+  seul »). Interdit : le gabarit technique « <écran> : <action>, vers « <écran> » », un identifiant (e_…, bouton_…,
+  btnLogout), un nom d'écran en snake_case, une donnée du jeu (nom d'hôtel, ville, montant), un mot répété
+  (« Compte : compte »). 80 caractères au plus ; deux variantes d'un même parcours se distinguent par ce qui change
+  (« … avec deux chambres », « … sans e-mail : bouton Réserver inactif »). Le titre proposé par l'atelier n'est qu'un
+  point de départ : le corriger dans la version proposée du scénario (Fonctionnalité et Scénario), jamais en silence.
+- Constat qui paraît être un bug (valeur incohérente, unité fausse, nombre affiché différent de la saisie, bouton
+  grisé mais déclaré actif, message absent) : vérification déposée avec "ecart" (vu contre attendu) et sa "preuve".
+  Elle passe en rouge et dans le menu Alertes, où la QA tranche (bug, normal, à revoir) ; jamais rangé en règle
+  « supposée » où personne ne le verrait.
 - Chaque transition porte ses préconditions et postconditions sourcées (preconditions_liste, postconditions_liste) :
   s'en servir pour les « Étant donné » et les « Alors » ; une postcondition « à confirmer » ne se transforme jamais en
   résultat inventé. Les hypothèses sont triées par risque métier : commencer par les « élevé ».

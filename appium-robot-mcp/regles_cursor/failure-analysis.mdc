@@ -5,6 +5,12 @@ alwaysApply: false
 - Lire l'échec : parse_robot_output (test, keyword fautif, message), puis l'écran et le locator concernés (screen_info).
 - Classer la cause probable : défaut applicatif, défaut du script, locator obsolète, environnement, réseau, données
   de test, synchronisation, indéterminée ; dire sur quoi repose le diagnostic.
+- Indisponibilité d'environnement (popup « Service indisponible, veuillez réessayer », erreur serveur, délai d'un
+  service tiers, intermittente : le rejeu passe) : ce n'est ni un défaut du test ni, à défaut de preuve, un défaut de
+  l'application. Ne pas modifier le test pour l'absorber, ne pas lancer de maintenance, ne pas la qualifier en
+  Application Defect : la classer « environnement » avec le texte affiché et la capture, et proposer de rejouer plus tard.
+  Lire « textes_ecran » de parse_robot_output (ce que l'écran affichait à l'échec) AVANT de conclure à une attente
+  trop courte ou à un locator obsolète.
 - Comparer avec les exécutions précédentes avant de conclure à une régression : failure_connaissance(echec_id) donne
   l'écran / le composant touché, les autres échecs du même composant, les anomalies déjà connues et si c'est une
   régression (récurrente ou non) ; failure_connaissance() liste les composants en échec.

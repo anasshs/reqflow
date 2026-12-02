@@ -551,6 +551,37 @@ def test_verifications_preuve_obligatoire_et_prouve_calcule(boutique, monkeypatc
     assert d == {"deposees": 1, "constats": 0, "ignorees": 1} and len(profil.lire()["verifications"][rid]) == 3
 
 
+def test_la_qa_valide_une_regle_observee_sans_run(boutique, monkeypatch):
+    """La QA a vu la règle fonctionner : elle la valide d'un geste (« validé », pas « prouvé »), la validation résiste à un
+    nouvel enregistrement du profil, un énoncé modifié la rend « à revalider », et elle se retire."""
+    from atelier.discovery import profil
+    from atelier.generation import bdd, maintenance
+    from atelier.intelligence import qaflow
+
+    profil.enregistrer({**PROFIL, "regles": [{"texte": "Le panier vide n'a pas de Checkout.", "ecran": "Panier", "statut": "observé"},
+                                             {"texte": "Le total inclut la TVA.", "ecran": "Panier"}]})
+    ids = {r["texte"]: r["id"] for r in profil.lire()["regles"]}
+    monkeypatch.setattr(bdd, "lister", lambda: [])
+    monkeypatch.setattr(maintenance, "cycle_bdd", lambda *a, **k: {})
+    monkeypatch.setattr(qaflow, "_regles_du_graphe", lambda app: [])
+    regle = lambda t: next(r for r in qaflow.regles_connaissance()["regles"] if r["texte"] == t)  # noqa: E731
+    vide = "Le panier vide n'a pas de Checkout."
+    assert regle(vide)["a_valider"] and regle(vide)["statut_affiche"] == "observé"
+    profil.valider_regles([{"id": ids[vide], "texte": vide}], par="QA")
+    r = regle(vide)
+    assert r["statut_affiche"] == "validé" and r["validation_qa"]["par"] == "QA" and not r["a_valider"]
+    assert qaflow.regles_connaissance()["compte"]["valide"] == 1
+    profil.enregistrer({"technique": "application monopage"})                                     # autre section enregistrée
+    assert regle(vide)["statut_affiche"] == "validé"                                              # la validation reste
+    profil.enregistrer_regle({"id": ids[vide], "texte": "Le panier vide n'a aucun bouton Checkout.", "ecran": "Panier", "statut": "observé"})
+    r = regle("Le panier vide n'a aucun bouton Checkout.")
+    assert r["a_revalider"] and r["statut_affiche"] == "observé"                                  # énoncé changé : à revalider
+    profil.valider_regles([{"id": r["id"], "texte": r["texte"]}], valider=False)
+    assert not regle("Le panier vide n'a aucun bouton Checkout.")["a_revalider"]
+    with pytest.raises(ValueError, match="Aucune règle"):
+        profil.valider_regles([])
+
+
 def test_lien_propose_par_l_agent_ne_prouve_rien_avant_confirmation(boutique, monkeypatch):
     """Un scénario cité par l'agent est un lien PROPOSÉ : la vérification n'est pas prouvée tant que le QA ne l'a pas
     confirmé ; confirmé, il compte ; écarté, il disparaît."""

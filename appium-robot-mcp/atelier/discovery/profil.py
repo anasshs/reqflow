@@ -133,7 +133,42 @@ def lire(app: str | None = None) -> dict:
             "regles": [r for r in (_regle(x, connus, par_nom) for x in p.get("regles") or []) if r], "technique": str(p.get("technique") or ""),
             "verifications": {str(k): list(v or []) for k, v in (p.get("verifications") or {}).items()},
             "equivalences": {str(k): str(v) for k, v in (p.get("equivalences") or {}).items()},
+            # même clé que le stockage : enregistrer() réécrit le profil depuis lire(), rien ne doit s'y perdre
+            "validations_qa": {str(k): dict(v) for k, v in (p.get("validations_qa") or {}).items() if isinstance(v, dict)},
             "maj": p.get("maj", "")}
+
+
+def valider_regles(regles: list[dict], valider: bool = True, par: str = "", app: str | None = None) -> dict:
+    """La QA valide d'un geste une règle qu'elle a vue fonctionner (observée en Discovery), sans attendre un run : la
+    règle passe « validé » (décision humaine, tracée : qui, quand, sur quel énoncé). Ce n'est PAS « prouvé » (qui reste
+    calculé par un test fiabilisé). Un énoncé modifié depuis la validation est « à revalider ».
+    regles : [{"id", "texte"}] (le texte actuel, gardé avec la validation)."""
+    from datetime import datetime
+
+    from atelier.discovery import carte
+
+    app = app or carte.app_courante()
+    if not app:
+        raise ValueError("Aucune application : la déclarer d'abord.")
+    brut = dict((carte.config_app(app) or {}).get("profil") or {})
+    vals = dict(brut.get("validations_qa") or {})
+    maintenant = datetime.now().astimezone().isoformat(timespec="seconds")
+    faits = []
+    for r in regles or []:
+        rid = str((r or {}).get("id") or "").strip()
+        if not rid:
+            continue
+        if valider:
+            vals[rid] = {"par": par or "automaticien", "date": maintenant, "texte": str(r.get("texte") or "")[:2000]}
+        else:
+            vals.pop(rid, None)
+        faits.append(rid)
+    if not faits:
+        raise ValueError("Aucune règle choisie.")
+    brut["validations_qa"] = vals
+    brut["maj"] = maintenant
+    carte.maj_app(app, profil=brut)
+    return {"valider": valider, "regles": faits}
 
 
 def _propre(champs: dict, ecrans_actuels: list | None = None) -> dict:
@@ -274,6 +309,15 @@ def enregistrer_regle(champs: dict, app: str | None = None) -> dict:
     if ancien and ancien in p["verifications"] and nouvelle["id"] != ancien:  # ses vérifications suivent la règle modifiée
         p["verifications"][nouvelle["id"]] = p["verifications"].pop(ancien)
         _ecrire_verifications(p["verifications"], app)
+    if ancien and ancien in p["validations_qa"] and nouvelle["id"] != ancien:  # sa validation aussi : elle sera « à revalider »
+        from atelier.discovery import carte
+
+        a = app or carte.app_courante()
+        brut = dict((carte.config_app(a) or {}).get("profil") or {})
+        vals = dict(brut.get("validations_qa") or {})
+        vals[nouvelle["id"]] = vals.pop(ancien, p["validations_qa"][ancien])
+        brut["validations_qa"] = vals
+        carte.maj_app(a, profil=brut)
     regles = [r for r in regles if r["id"] != nouvelle["id"]] + [nouvelle]
     return next(r for r in enregistrer({"regles": regles}, app)["regles"] if r["id"] == nouvelle["id"])
 

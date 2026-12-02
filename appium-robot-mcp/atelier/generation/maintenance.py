@@ -71,6 +71,79 @@ def _modifie_le(fichiers: set[str], dates: dict | None = None) -> float:
     return max((dates[f] for f in fichiers), default=0.0)
 
 
+def _lignes(f: str, cache: dict) -> list[str]:
+    if f not in cache:
+        try:
+            cache[f] = projet.safe_path(f).read_text("utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            cache[f] = []
+    return cache[f]
+
+
+def _sections_communes(lignes: list[str]) -> list[str]:
+    """Lignes utiles des sections *** Settings *** et *** Variables *** d'un fichier Robot."""
+    import re
+
+    out, dedans = [], False
+    for x in lignes:
+        m = re.match(r"\s*\*+\s*([A-Za-z ]+?)\s*\*", x)
+        if m:
+            dedans = m.group(1).strip().lower() in ("settings", "setting", "variables", "variable")
+            continue
+        if dedans and x.strip() and not x.lstrip().startswith("#"):
+            out.append(x.rstrip())
+    return out
+
+
+def empreinte_test(inv: dict, tid: str, cache: dict | None = None) -> str:
+    """Empreinte de ce que le test EXÉCUTE : son propre bloc, le corps de chaque keyword qu'il appelle (transitivement) et
+    la valeur des locators qu'il utilise. Un keyword AJOUTÉ à une page partagée, ou un autre test ajouté à la suite, ne la
+    change pas : le test n'a pas à être rejoué pour autant."""
+    import hashlib
+
+    from atelier.execution.depot_robot import dependances_test
+
+    cache = {} if cache is None else cache
+    t = inv["tests"][tid]
+    d = dependances_test(inv, tid)
+    blocs = [t] + [inv["keywords"][k] for k in sorted(d.get("keywords", [])) if k in inv["keywords"]]
+    h = hashlib.sha1()
+    for b in blocs:
+        lignes = _lignes(b["fichier"], cache)
+        debut, fin = int(b.get("ligne") or 1), int(b.get("fin") or b.get("ligne") or 1)
+        h.update(f"{b['fichier']}::{b['nom']}\n".encode())
+        h.update("\n".join(x.rstrip() for x in lignes[debut - 1:fin] if x.strip()).encode())
+    # sections *** Settings *** et *** Variables *** des fichiers utilisés : Test Setup / Teardown, imports, délais…
+    # changent aussi ce que le test exécute (un keyword ajouté, lui, n'y touche pas)
+    for f in sorted({b["fichier"] for b in blocs}):
+        h.update(f"\n{f}::sections\n".encode())
+        h.update("\n".join(_sections_communes(_lignes(f, cache))).encode())
+    locs = {(e, c) for e, c in d.get("locators", [])}
+    for lid in sorted(k for k, l in inv["locators"].items() if (l["ecran"], l["cle"]) in locs):
+        loc = inv["locators"][lid]
+        h.update(f"\n{lid}={loc.get('valeur', '')}|{'|'.join(loc.get('secours') or [])}".encode())
+    return h.hexdigest()
+
+
+def _f_empreintes():
+    return projet.PROJECT_DIR / "studio" / "empreintes_tests.json"
+
+
+def _modifie_selon_empreinte(inv: dict, tid: str, par_date: float, memoire: dict, cache: dict) -> float:
+    """Date de la dernière modification de ce que le test exécute. Tant que son empreinte ne change pas, la date reste celle
+    où elle a changé pour la dernière fois, même si un fichier qu'il utilise a été modifié ailleurs (ajout d'un keyword).
+    Sans mémoire (premier passage), la date des fichiers vaut : jamais plus optimiste qu'avant."""
+    rec = memoire.get(tid)
+    if rec and par_date <= rec.get("vu", 0):  # aucun fichier touché depuis le dernier calcul : rien à relire
+        return rec["depuis"]
+    h = empreinte_test(inv, tid, cache)
+    if rec and rec.get("h") == h:
+        rec["vu"] = par_date
+        return rec["depuis"]
+    memoire[tid] = {"h": h, "depuis": par_date, "vu": par_date}
+    return par_date
+
+
 def vue() -> dict:
     """Suites et tests du dépôt : état simple, dernier résultat réel, vérifié ou non, consomme une donnée ou non."""
     from atelier.execution import robot
@@ -89,6 +162,13 @@ def vue() -> dict:
     except Exception:  # noqa: BLE001 — sans scénarios BDD lisibles
         cles_bdd = set()
     suites, dates = [], {}
+    import json
+
+    try:
+        memoire = json.loads(_f_empreintes().read_text("utf-8"))
+    except (OSError, ValueError):
+        memoire = {}
+    avant, contenus = json.dumps(memoire, sort_keys=True), {}
     for f in sorted({t["fichier"] for t in inv["tests"].values() if not t["fichier"].startswith(HORS_DEPOT)}):
         r = revues.get(f) or {}
         etat = ETATS.get(r.get("statut", ""), "À valider") if r.get("en_workflow") else "Existant"
@@ -99,7 +179,7 @@ def vue() -> dict:
         tests = []
         for tid, t in sorted(((k, v) for k, v in inv["tests"].items() if v["fichier"] == f), key=lambda x: x[1].get("ligne", 0)):
             dernier = reels.get(tid)
-            modifie = _modifie_le(_fichiers_du_test(inv, tid), dates)
+            modifie = _modifie_selon_empreinte(inv, tid, _modifie_le(_fichiers_du_test(inv, tid), dates), memoire, contenus)
             changes = reprouver.get(tid) or []
             if changes:  # écran du test modifié par un build : comme une modification du test, la preuve est à refaire
                 modifie = max(modifie, max(_date(c["date"]) for c in changes))
@@ -114,6 +194,13 @@ def vue() -> dict:
                           "historique": [r["statut"] for r in historique.get(tid) or []][-6:]})
         suites.append({"fichier": f, "etat": etat, "statut": r.get("statut", ""), "en_workflow": bool(r.get("en_workflow")),
                        "modifie_depuis_validation": bool(r.get("modifie_depuis_validation")) or pages_modifiees, "tests": tests})
+    memoire = {k: v for k, v in memoire.items() if k in inv["tests"]}  # tests disparus : oubliés
+    if json.dumps(memoire, sort_keys=True) != avant:
+        try:
+            _f_empreintes().parent.mkdir(parents=True, exist_ok=True)
+            _f_empreintes().write_text(json.dumps(memoire, ensure_ascii=False), "utf-8")
+        except OSError:  # mémoire non écrite : la date des fichiers vaudra au prochain passage (prudent)
+            pass
     compte = {e: sum(1 for s in suites for _ in s["tests"] if s["etat"] == e) for e in ("À valider", "Validé", "Écarté", "Existant")}
     return {"suites": suites, "compte": compte}
 

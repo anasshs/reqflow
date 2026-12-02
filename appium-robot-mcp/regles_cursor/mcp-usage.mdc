@@ -31,6 +31,11 @@ Les outils sont regroupés par préfixe ; choisir le plus précis :
   test_design_doublons_a_juger → test_design_juger_doublons, xray_redondances_a_juger → xray_juger_redondances,
   coverage_liens_a_juger → coverage_juger_liens, coverage_orphelins_a_classer → coverage_classer_orphelins,
   discovery_correlations_a_juger → discovery_juger_correlations. Justification obligatoire ; lire les refus renvoyés.
+- Comportement (MBT) : mbt_modele, mbt_chemins, mbt_deposer_propositions (préalables compris), mbt_generer_bdd.
+- Maintenance d'un test : maintenance_modifier_bdd, maintenance_rapporter ; écrire un fichier : write_project_file
+  (jamais par l'éditeur ni le terminal).
+- Question à l'automaticien quand un choix lui revient : atelier_question (relire d'abord les décisions déjà prises),
+  atelier_reponse pour lire sa réponse.
 - Parcours : parcours_lister, parcours_initialiser, parcours_etat, parcours_etape, parcours_reprendre.
 - Règles et transparence : cursor_regles (instructions actives de ce projet), agent_annoncer.
 

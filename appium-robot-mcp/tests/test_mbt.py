@@ -397,6 +397,47 @@ def test_preconditions_postconditions_et_risque(appli):
     assert crit and "score de risque" in crit[0]["justification"]
 
 
+def test_les_prealables_observes_entrent_dans_les_chemins(appli):
+    """« Réserver » ne s'active qu'avec l'e-mail renseigné (observé en Discovery) : une fois le préalable déposé par
+    l'agent, le chemin passe par « Informations de voyage » puis revient, avant « Réserver » ; une reconstruction du modèle
+    garde ce lien ; une condition inconnue n'est pas inventée."""
+    from atelier.discovery import connaissance
+    from atelier.intelligence import mbt
+
+    u = "https://banque.exemple.test"
+    vir = next(e for e in appli.ecrans() if e["nom"] == "virement")
+    infos = appli.observer([_el("bouton_valider_infos", "Valider", "bouton")], "web", u + "/virement/infos", build="1.0")
+    otp = appli.observer([_el("champ_code", "Code", "champ")], "web", u + "/virement/otp", build="1.0")
+    appli.renommer(infos["id"], "informations_voyage", "Comptes")
+    appli.renommer(otp["id"], "code_confirmation", "Comptes")
+    appli.enregistrer_transition(vir["id"], infos["id"], "web", {"type": "tap", "cle": "lien_modifier", "libelle": "Modifier"})
+    appli.enregistrer_transition(infos["id"], vir["id"], "web", {"type": "tap", "cle": "bouton_valider_infos", "libelle": "Valider"})
+    appli.enregistrer_transition(vir["id"], otp["id"], "web", {"type": "tap", "cle": "bouton_reserver", "libelle": "Réserver"})
+    connaissance.vider_cache()
+    m = mbt.construire("module", "Comptes")
+    tid = lambda de, vers: next(k for k, t in m["transitions"].items() if t["de"] == f"E-{de}" and t["vers"] == f"E-{vers}")  # noqa: E731
+    reserver, valider = tid("virement", "code_confirmation"), tid("informations_voyage", "virement")
+    st = mbt._structure(m, m["etats"], m["transitions"])
+    direct = mbt._plus_court(st, m["transitions"], st["initiaux"], lambda x: x == "E-virement") + [reserver]
+    assert mbt._avec_prealables(direct, m["transitions"], st, m) == direct                    # sans préalable : rien d'inséré
+
+    r = mbt.deposer_propositions(m["id"], {"conditions": [{"libelle": "E-mail voyageur renseigné", "justification": "Discovery"}],
+                                           "prealables": [{"transition": reserver, "requiert": ["E-mail voyageur renseigné", "inconnue"],
+                                                           "realise_par": [valider]}]})
+    assert r["prealables"]["lies"] and r["prealables"]["ignores"] == ["condition inconnue : inconnue"]
+    mbt.vider_cache()
+    from atelier.domain import comportement as cm
+
+    m = cm.exiger(m["id"])
+    boucle = [tid("virement", "informations_voyage"), valider]
+    assert mbt._avec_prealables(direct, m["transitions"], st, m) == direct[:-1] + boucle + [reserver]  # la boucle avant « Réserver »
+    c = next(c for c in mbt.analyser(m["id"], "transitions", inclure_couverts=True)["chemins"] if reserver in c["transitions"])
+    i = c["transitions"].index(reserver)
+    assert c["transitions"][i - 2:i] == boucle                                                  # et dans les cas proposés
+    m = mbt.construire("module", "Comptes")                                                     # reconstruction : le lien reste
+    assert m["transitions"][reserver]["requiert"] and m["transitions"][valider]["realise"] == m["transitions"][reserver]["requiert"]
+
+
 def test_impact_d_une_us_pour_la_non_regression(appli):
     """Avis § 8 : une évolution rattachée à une US touche les transitions qui portent ses critères ; les scénarios
     générés depuis ces transitions sont renvoyés pour le périmètre de non-régression."""

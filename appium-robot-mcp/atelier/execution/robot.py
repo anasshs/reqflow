@@ -158,8 +158,48 @@ def deepest_fail(item, path: list[str]) -> list[str]:
     return path
 
 
+def _sources_ecran(item) -> list[str]:
+    """Arbres d'écran (« <hierarchy … ») journalisés sous un élément du résultat, dans l'ordre du run."""
+    out = []
+    for child in getattr(item, "body", []) or []:
+        texte = getattr(child, "message", None)
+        if getattr(child, "type", "") == "MESSAGE":  # un mot-clé a aussi un « message » (celui de son statut)
+            if isinstance(texte, str) and "<hierarchy" in texte[:300]:
+                out.append(texte)
+        else:
+            out += _sources_ecran(child)
+    return out
+
+
+def textes_ecran_echec(test, limite: int = 40) -> list[str]:
+    """Textes affichés à l'écran au moment de l'échec, lus dans l'arbre journalisé (le premier de la fin du test, sinon
+    le dernier du corps) : un agent qui ne voit pas la capture lit ainsi un popup d'erreur (« Service indisponible »)
+    au lieu de supposer une attente trop courte."""
+    import xml.etree.ElementTree as ET
+
+    def _lire(source):
+        try:
+            return ET.fromstring(source[source.index("<hierarchy"):])
+        except (ET.ParseError, ValueError):  # « ${x} = <hierarchy… » : la trace d'une affectation est tronquée
+            return None
+
+    # premier arbre lisible de la fin du test, sinon le dernier arbre lisible du corps
+    candidats = _sources_ecran(getattr(test, "teardown", None)) + list(reversed(_sources_ecran(test)))
+    racine = next((r for r in map(_lire, candidats) if r is not None), None)
+    if racine is None:
+        return []
+    vus = []
+    for n in racine.iter():
+        for attr in ("text", "content-desc"):
+            v = " ".join((n.get(attr) or "").split())
+            if v and v not in vus:
+                vus.append(v)
+    return vus[:limite]
+
+
 def parse_robot_output(output_xml: str = "results/mcp/output.xml") -> dict:
-    """Résumé d'un output.xml : stats + tests en échec avec message et keyword fautif."""
+    """Résumé d'un output.xml : stats + tests en échec avec message, keyword fautif et textes affichés à l'écran au
+    moment de l'échec (« textes_ecran », quand le run a journalisé l'arbre de l'écran)."""
     from robot.api import ExecutionResult
 
     result = ExecutionResult(str(projet.safe_path(output_xml)))
@@ -169,7 +209,8 @@ def parse_robot_output(output_xml: str = "results/mcp/output.xml") -> dict:
         if test.status == "FAIL":
             failures.append({"test": test.name, "tags": list(test.tags),
                              "message": test.message[:800],
-                             "keyword_en_echec": " > ".join(deepest_fail(test, []))})
+                             "keyword_en_echec": " > ".join(deepest_fail(test, [])),
+                             "textes_ecran": textes_ecran_echec(test)})
     return {"passes": total.passed, "echecs": total.failed,
             "skips": getattr(total, "skipped", 0), "tests_en_echec": failures}
 

@@ -212,7 +212,9 @@ def _parcours_detail(pid: str) -> dict:
     return {**{k: d.get(k) for k in ("id", "nom", "objectif", "point_depart", "point_depart_ecran", "acces_depart", "pilotes",
                                      "resultat_attendu", "plateforme", "environnement", "controles",
                                      "pilote", "profil_donnees", "auteur", "cree", "modifie", "noeud", "session_active",
-                                     "point_arrivee_ecran", "actions_autorisees", "liste_rouge_sur_le_chemin")},
+                                     "point_arrivee_ecran", "actions_autorisees", "liste_rouge_sur_le_chemin",
+                                     "deconnexion_autorisee")},
+            "dernier_deroule": parcours_utilisateur.dernier_deroule(pid),
             "statut": statut_parcours(d["statut"], len(d.get("sessions", [])), sc), "statut_atelier": d["statut"],
             "exigences": d.get("exigences", []), "ecrans": d.get("ecrans", []), "sessions": d.get("sessions", []),
             "donnees": d.get("donnees"), "scenarios": sc, "alertes": _alertes(d, sc) + sc_jdd["alertes"],
@@ -387,6 +389,8 @@ def activite(limite: int = 30) -> dict:
         if d.get("travail"):
             continue  # suivie dans son travail
         etat = _ETAT_BOITE.get(d.get("statut"), "en_attente")
+        if etat == "echec" and str(d.get("erreur") or "").startswith("Aucune fin après"):
+            etat = "interrompu"  # coupée par le délai de l'agent : le travail fait reste (pas un échec du test ni de l'agent)
         q = ouvertes.get(d["id"]) if etat == "en_cours" else None
         if q:
             etat = "a_decider"  # l'agent attend une réponse : le travail continue dès qu'elle est donnée
@@ -396,6 +400,20 @@ def activite(limite: int = 30) -> dict:
                        "action": {"type": "repondre", "libelle": q["question"][:160], "question": q["id"]} if q else None,
                        "lien": f"#automatisation/{d['id']}" if d["id"] in suivis and not q else f"#agent/{d['id']}",
                        "ecran": str(d.get("ecran") or "")})  # l'écran dont la demande met à jour les données
+    try:  # runs réels de la file d'exécution (vérification, campagne…) : en cours et en attente
+        from atelier.execution import centre
+
+        jobs = ([(centre.FILE.en_cours, "en_cours")] if centre.FILE.en_cours else []) + [(j, "en_attente") for j in centre.FILE.attente()]
+        for j, etat in jobs:
+            p = j.get("params") or {}
+            n = len(p.get("tests") or [])
+            taches.append({"id": j.get("id", ""), "source": "execution",
+                           "titre": f"Run réel · {j.get('nom') or 'exécution'}" + (f" ({n} élément(s))" if n else f" · {p.get('target') or ''}"),
+                           "etat": etat, "debut": j.get("entre_le", ""), "fin": "", "etapes": [],
+                           "dependance": "en file : un seul run à la fois sur l'appareil" if etat == "en_attente" else "",
+                           "livrables": {}, "erreur": "", "compte_rendu": "", "action": None, "lien": f"#execution/{j.get('id', '')}"})
+    except Exception:  # noqa: BLE001 — file illisible : le reste reste visible
+        pass
     try:
         s = sessions_discovery.active()
     except Exception:  # noqa: BLE001
@@ -488,6 +506,16 @@ CONSIGNE_MBT_IA = """Analyse comportementale (Model-Based Testing) du parcours �
    incohérences. N'invente jamais un message d'erreur ni une règle absente des textes fournis par mbt_modele.
 3. mbt_deposer_propositions(modele=<id du modèle>, propositions={{...}}) : dépose ce que tu proposes, avec une
    justification pour chaque élément (tout reste « à valider » par la QA).
+   PRÉALABLES : quand la Discovery (comptes rendus, règles observées) montre qu'une action ne marche qu'après d'autres
+   (ex. « Réserver » reste inactif tant que l'e-mail n'est pas renseigné et le compte à débiter choisi), dépose aussi
+   "prealables": [{{"transition": "<id de la transition de l'action>", "requiert": ["<condition : id ou libellé>"],
+   "realise_par": ["<id de la transition qui la réalise, ex. valider les informations de voyage>"]}}] (la condition doit
+   exister au modèle : dépose-la d'abord dans "conditions" si besoin). Les chemins proposés passeront alors par ces étapes
+   avant l'action : un scénario généré est complet, il ne bute plus sur un bouton inactif.
+   ANOMALIES : un constat qui paraît être un bug (valeur incohérente, unité fausse, nombre affiché qui ne correspond pas à
+   la saisie, bouton grisé mais déclaré actif, message absent) se dépose comme vérification avec "ecart": "<ce qui est
+   anormal, valeur vue contre valeur attendue>" et sa "preuve", sous la règle concernée (créée au besoin) : il apparaît
+   alors en rouge et dans le menu Alertes. Jamais comme une simple règle « supposée ».
 4. mbt_chemins(modele=<id du modèle>, strategie="transitions") : relis les chemins proposés après tes ajouts.
 Ne crée aucun scénario BDD : la QA choisit les chemins dans QAFlow. Termine par un compte rendu SANS narration, en
 quatre blocs exactement, chaque point sur une ligne (« - ») de 20 mots au plus, termes métier (pas d'identifiant technique) :
@@ -1005,9 +1033,18 @@ def regles_connaissance(app: str | None = None) -> dict:
         ecart = [v["ecart"] for v in vs if v.get("ecart")]
         if r.get("ecran") and profil._norm(r["ecran"]) in contredits:
             ecart.append(contredits[profil._norm(r["ecran"])])
+        val = p.get("validations_qa", {}).get(r["id"])
+        valide = bool(val) and str(val.get("texte") or "") == str(r.get("texte") or "")   # énoncé changé : à revalider
+        prouve_r = bool(vs) and all(v["statut_affiche"] == "prouvé" for v in vs)
         r.update(verifications=vs, ecarts=ecart,
                  a_verifier=sum(1 for v in vs if v["statut_affiche"] in ("supposé", "attendu")),
-                 statut_affiche=("prouvé" if vs and all(v["statut_affiche"] == "prouvé" for v in vs) else r["statut"]))
+                 validation_qa=val if valide else None, a_revalider=bool(val) and not valide,
+                 # prouvé (test fiabilisé) > validé (la QA l'a vu fonctionner) > statut déclaré ou observé
+                 statut_affiche="prouvé" if prouve_r else "validé" if valide else r["statut"],
+                 # vue (observée en Discovery, ou proposée par l'agent depuis ce qu'il a vu) mais pas encore validée ni prouvée
+                 a_valider=not prouve_r and not valide and r["statut"] in ("observé", "supposé") and not ecart)
+        compte["valide"] = compte.get("valide", 0) + (valide and not prouve_r)
+        compte["a_valider"] = compte.get("a_valider", 0) + r["a_valider"]
         compte["regles"] += 1
         compte["verifications"] += len(vs)
         compte["prouve"] += sum(1 for v in vs if v["statut_affiche"] == "prouvé")
@@ -1018,7 +1055,7 @@ def regles_connaissance(app: str | None = None) -> dict:
         compte["liens_proposes"] = compte.get("liens_proposes", 0) + sum(len(v["proposes"]) for v in vs)
     regles.sort(key=lambda r: (not r["ecarts"], not r["a_verifier"], bool(r["verifications"]) is False, r["module"], r["ecran"], r["texte"]))
     modules = sorted({r["module"] for r in regles if r["module"]})
-    return {"regles": regles, "compte": compte, "modules": modules, "types": list(profil.TYPES), "statuts": list(profil.STATUTS) + ["prouvé"],
+    return {"regles": regles, "compte": compte, "modules": modules, "types": list(profil.TYPES), "statuts": list(profil.STATUTS) + ["validé", "prouvé"],
             "ecrans": sorted({e["nom"] for e in p["ecrans"] if e.get("nom")} | {r["ecran"] for r in regles if r["ecran"]}),
             "scenarios": [{"cle": c, "titre": b.get("titre") or c, "niveau": niveau.get(c, "")} for c, b in list(statuts_bdd.items())[:400]]}
 

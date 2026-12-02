@@ -552,6 +552,9 @@ def mbt_deposer_propositions(modele: str, propositions: dict) -> dict:
     "regle_profil": "<la règle, texte exact fourni>" : cette règle (déclarée par l'automaticien) le valide, aucune question.
     Pour un élément DÉJÀ au modèle : "citations": [{"element": "transitions/<id>", "regle_profil": "<texte exact>",
     "sens": "confirme" | "contredit"}] — la règle le valide, ou le rejette (comportement contraire à la règle).
+    Préalables observés (une action qui ne marche qu'après d'autres) : "prealables": [{"transition": "<id>", "requiert":
+    ["<condition : id ou libellé>"], "realise_par": ["<id de transition>"]}] — les chemins proposés passent d'abord par
+    une transition qui réalise chaque condition requise, puis reviennent à l'action.
     Rapprochement : "verifications": [{"regle": "<identifiant R-… ou regle:…>", "texte", "statut": "observé" | "supposé",
     "preuve" (obligatoire pour observé), "scenarios": [clés BDD existantes], "donnees": [données de référence], "ecart"}] —
     rangées sous leur règle ; une vérification = une chose constatable (action, effet, message, absence, état, calcul,
