@@ -336,7 +336,9 @@ def chronologie(jours: int = 90, maintenant: datetime | None = None) -> dict:
             for r in runs.values():
                 n[centre._classe_xray(r.get("statut"))] += 1
             seuil_j = {"a_faire": SEUILS_STAGNE["a_faire_j"], "en_cours": SEUILS_STAGNE["en_cours_j"], "pause": SEUILS_STAGNE["pause_j"], "stopped": SEUILS_STAGNE["stopped_j"]}.get(x["classe"])
-            ex.append({**x, "resume": e.get("resume", ""), "responsable": e.get("assigne") or "", "mode": (entites.get(k) or {}).get("mode", ""), "tests": len(runs), **n,
+            ex.append({**x, "resume": e.get("resume", ""), "responsable": e.get("assigne") or (entites.get(k) or {}).get("assigne", ""),
+                       "mode": (entites.get(k) or {}).get("mode", ""), "tests": len(runs), **n,
+                       "environnements": [str(v) for v in e.get("environnements") or [] if v], "lu": (entites.get(k) or {}).get("importe", ""),
                        "anomalies": [b["cle"] for b in e.get("bugs") or [] if not b.get("ferme")],
                        "stagne": bool(seuil_j and x["depuis_s"] is not None and x["depuis_s"] >= seuil_j * 86400), "seuil_j": seuil_j})
         if debut_fenetre:  # dans la fenêtre : ce qui était encore en vie après son début
@@ -347,7 +349,11 @@ def chronologie(jours: int = 90, maintenant: datetime | None = None) -> dict:
             continue
         derniere = max((_dt(x["debut"]) for x in ex), default=None)
         sans_exec_j = (maintenant - derniere).total_seconds() / 86400 if derniere else None
+        ep = entites.get(cle) or {}
         lignes.append({**b, "resume": pc_.get("resume") or p.get("resume", ""), "roles": p.get("roles") or [], "executions": ex,
+                       # version Jira affectée (fixVersion) : c'est elle qui relie le plan à la livraison
+                       "versions": json.loads(ep.get("versions") or "[]") or list(pc_.get("versions") or []),
+                       "responsable": ep.get("assigne") or pc_.get("assigne", ""), "lu": ep.get("importe", ""),
                        # campagne en cours sans exécution récente : même règle que l'onglet « À surveiller »
                        "stagne": b["classe"] == "en_cours" and (sans_exec_j is None or sans_exec_j >= SEUILS_STAGNE["campagne_sans_execution_j"]),
                        "sans_execution_j": round(sans_exec_j, 1) if sans_exec_j is not None else None,

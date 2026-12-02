@@ -4189,6 +4189,7 @@
     if (ecran === "us") brancherUs(arg);
     if (ecran === "rapports" && String(arg || "").startsWith("performance")) brancherPerformance();
     if (ecran === "rapports" && arg === "pilotage") brancherPilotage();
+    if (ecran === "rapports" && String(arg || "").startsWith("kpi")) brancherKpi();
     if (ecran === "rapports" && arg === "surveillance") {
       const zs = $("#qf-sv-corps");
       if (zs) zs.onclick = ev => { const b = ev.target.closest("[data-sv-classe]"); if (b) { SV.classe = b.dataset.svClasse; zs.innerHTML = survCorps(S.surveillance); } };
@@ -6304,17 +6305,104 @@
     });
   }
 
+  /* Rapports › KPI d'un plan : un plan (ou une exécution, qui ouvre son plan) choisi dans une liste à auto-suggestion,
+     lu d'un coup d'œil : version Jira affectée, responsable, cadrage vs campagne, et pour chaque exécution son
+     environnement, son statut, son temps actif / en pause / arrêté, l'état de ses tests et la date de la dernière lecture.
+     Mêmes données que la frise (copie locale, /api/performance/chronologie) : rien n'est recalculé ni estimé ici. */
+  const KP = {choisi: ""};
+  const KP_STATUT = {a_cadrer: "gris", a_faire: "gris", en_cours: "bleu", pause: "orange", stopped: "rouge", cloture: "vert", termine: "vert", annule: "gris", autre: "gris"};
+  const kpDuree = s => s == null ? "—" : dureePf(s);
+  const kpJour = iso => iso ? new Date(iso).toLocaleDateString("fr-FR", {day: "2-digit", month: "short", year: "numeric"}) : "—";
+  function kpTemps(x) {  // temps passé par classe de statut, d'après les périodes (période en cours comprise)
+    const t = {};
+    for (const p of x.periodes || []) t[p.classe] = (t[p.classe] || 0) + (p.duree_s || 0);
+    return t;
+  }
+  function kpBarre(segs, total) {  // barre empilée : [{cls, val, titre}]
+    const t = total || segs.reduce((a, s) => a + (s.val || 0), 0);
+    if (!t) return `<div class="qf-kp-barre qf-kp-barre-vide">pas de durée mesurée</div>`;
+    return `<div class="qf-kp-barre">${segs.filter(s => s.val).map(s => `<span class="qf-kp-${s.cls}" style="flex:${s.val}" title="${esc(s.titre)}">${s.val / t >= .12 ? esc(s.court || "") : ""}</span>`).join("")}</div>`;
+  }
+  function kpPastille(classe, statut) { return `<span class="qf-kp-pastille qf-kp-p-${KP_STATUT[classe] || "gris"}">${esc(statut || "—")}</span>`; }
+  function kpCorps(c) {
+    const plans = c.plans || [];
+    const options = plans.flatMap(p => [`<option value="${esc(p.cle)}">Plan · ${esc(p.resume || "")}${(p.versions || []).length ? " · " + esc(p.versions.join(", ")) : ""}</option>`,
+      ...p.executions.map(x => `<option value="${esc(x.cle)}">Exécution · ${esc(x.resume || "")} (plan ${esc(p.cle)})</option>`)]).join("");
+    const plan = plans.find(p => p.cle === KP.choisi || p.executions.some(x => x.cle === KP.choisi));
+    const choix = `<div class="qf-kp-choix"><label for="qf-kp-cherche">Plan ou exécution</label>
+      <input id="qf-kp-cherche" list="qf-kp-liste" placeholder="Clé, titre ou version Jira…" value="${esc(KP.choisi)}" autocomplete="off">
+      <datalist id="qf-kp-liste">${options}</datalist></div>`;
+    if (!plan) return choix + vide(plans.length ? "Choisis un plan ou une exécution pour voir ses indicateurs." : "Aucun plan suivi.");
+    const m = plan.mesures || {}, tp = kpTemps(plan);
+    const cadrage = m.cadrage_s ?? (plan.classe === "a_cadrer" ? plan.depuis_s : null);
+    const campagne = m.campagne_s ?? (tp.en_cours || null);
+    const ex = plan.executions;
+    const tests = ex.reduce((a, x) => ({n: a.n + (x.tests || 0), ok: a.ok + x.reussi, ko: a.ko + x.echec, ne: a.ne + x.non_execute, au: a.au + x.autre}), {n: 0, ok: 0, ko: 0, ne: 0, au: 0});
+    const pct = v => tests.n ? Math.round(100 * v / tests.n) : 0;
+    const arret = ex.reduce((a, x) => { const t = kpTemps(x); return a + (t.pause || 0) + (t.stopped || 0); }, 0);
+    const actif = ex.reduce((a, x) => a + (kpTemps(x).en_cours || 0), 0);
+    const tete = `<div class="qf-carte qf-kp-tete"><div><div class="qf-kp-cle">${lienXray(plan.cle)} ${kpPastille(plan.classe, plan.statut)}${plan.stagne ? ' <span class="qf-kp-pastille qf-kp-p-rouge">stagne</span>' : ""}</div>
+        <h2>${esc(plan.resume || plan.cle)}</h2></div>
+      <dl class="qf-kp-meta"><div><dt>Version Jira</dt><dd>${(plan.versions || []).map(v => `<span class="qf-kp-version">${esc(v)}</span>`).join(" ") || "—"}</dd></div>
+        <div><dt>Responsable</dt><dd>${esc(plan.responsable || "—")}</dd></div>
+        <div><dt>Créé le</dt><dd>${kpJour(plan.debut)}</dd></div>
+        <div><dt>À jour au</dt><dd>${kpJour(plan.lu || c.fin)}</dd></div></dl></div>`;
+    const tuiles = `<div class="qf-kp-tuiles">
+      <div class="qf-kp-tuile"><span>Cadrage</span><b>${kpDuree(cadrage)}</b><small>${m.cadrage_s == null && cadrage != null ? "en cours" : "avant la campagne"}</small></div>
+      <div class="qf-kp-tuile"><span>Campagne</span><b>${kpDuree(campagne)}</b><small>${m.campagne_s != null ? "clôturée" : campagne != null ? "en cours" : "pas commencée"}</small></div>
+      <div class="qf-kp-tuile"><span>Exécution active</span><b>${kpDuree(actif || null)}</b><small>somme des exécutions</small></div>
+      <div class="qf-kp-tuile ${arret ? "qf-kp-alerte" : ""}"><span>Arrêt / pause</span><b>${kpDuree(arret || null)}</b><small>${ex.filter(x => ["pause", "stopped"].includes(x.classe)).length} exécution(s) interrompue(s)</small></div>
+      <div class="qf-kp-tuile"><span>Tests réussis</span><b>${pct(tests.ok)} %</b><small>${tests.ok} / ${tests.n} · ${tests.ko} en échec</small></div></div>`;
+    const cycle = `<div class="qf-carte"><h3>Cadrage vs campagne</h3>
+      ${kpBarre([{cls: "cadrage", val: cadrage, court: "Cadrage " + kpDuree(cadrage), titre: "Cadrage"}, {cls: "campagne", val: campagne, court: "Campagne " + kpDuree(campagne), titre: "Campagne"}])}
+      <div class="qf-kp-legende"><i class="qf-kp-cadrage"></i>Cadrage<i class="qf-kp-campagne"></i>Campagne</div>
+      <h3 style="margin-top:14px">Tests du plan</h3>
+      ${kpBarre([{cls: "ok", val: tests.ok, court: tests.ok + " réussis", titre: "Réussis"}, {cls: "ko", val: tests.ko, court: tests.ko + " échecs", titre: "En échec"},
+                 {cls: "au", val: tests.au, court: String(tests.au), titre: "Autre statut"}, {cls: "ne", val: tests.ne, court: tests.ne + " à exécuter", titre: "Non exécutés"}])}
+      <div class="qf-kp-legende"><i class="qf-kp-ok"></i>Réussi<i class="qf-kp-ko"></i>Échec<i class="qf-kp-au"></i>Autre<i class="qf-kp-ne"></i>Non exécuté</div></div>`;
+    const lignes = ex.map(x => {
+      const t = kpTemps(x);
+      return `<tr class="${x.cle === KP.choisi ? "qf-kp-choisie" : ""}"><td>${lienXray(x.cle)}<div class="qf-kp-resume">${esc(x.resume || "")}</div></td>
+        <td>${(x.environnements || []).map(e => `<span class="qf-kp-env">${esc(e)}</span>`).join(" ") || "—"}</td>
+        <td>${esc(x.responsable || "—")}</td>
+        <td>${kpPastille(x.classe, x.statut)}${x.stagne ? '<div class="qf-kp-stagne">stagne</div>' : ""}</td>
+        <td>${kpBarre([{cls: "attente", val: t.a_faire, titre: "À faire " + kpDuree(t.a_faire)}, {cls: "actif", val: t.en_cours, court: kpDuree(t.en_cours), titre: "Actif " + kpDuree(t.en_cours)},
+                       {cls: "pause", val: t.pause, court: kpDuree(t.pause), titre: "Pause " + kpDuree(t.pause)}, {cls: "stop", val: t.stopped, court: kpDuree(t.stopped), titre: "Stopped " + kpDuree(t.stopped)}])}</td>
+        <td>${kpBarre([{cls: "ok", val: x.reussi, court: String(x.reussi), titre: "Réussis"}, {cls: "ko", val: x.echec, court: String(x.echec), titre: "Échecs"},
+                       {cls: "au", val: x.autre, titre: "Autre"}, {cls: "ne", val: x.non_execute, court: String(x.non_execute), titre: "Non exécutés"}])}<small>${x.tests} tests</small></td>
+        <td>${kpJour(x.lu || c.fin)}</td></tr>`;
+    }).join("");
+    const table = `<div class="qf-carte qf-table-defile"><h3>Exécutions du plan <small class="qf-vide">${ex.length}</small></h3>
+      <table class="qf-table qf-kp-table"><thead><tr><th>Exécution</th><th>Environnement</th><th>Assignée à</th><th>Statut</th><th>Temps : attente · actif · pause · arrêt</th><th>Tests</th><th>À jour au</th></tr></thead>
+      <tbody>${lignes || `<tr><td colspan="7">${vide("Aucune exécution rattachée.")}</td></tr>`}</tbody></table>
+      <div class="qf-kp-legende"><i class="qf-kp-attente"></i>À faire<i class="qf-kp-actif"></i>Actif<i class="qf-kp-pause"></i>Pause<i class="qf-kp-stop"></i>Stopped</div></div>`;
+    return choix + tete + tuiles + `<div class="qf-kp-grille">${cycle}${table}</div>`;
+  }
+  function brancherKpi() {
+    const z = $("#qf-kp-corps");
+    if (!z) return;
+    z.addEventListener("change", ev => {
+      if (ev.target.id !== "qf-kp-cherche") return;
+      KP.choisi = ev.target.value.trim().toUpperCase();
+      z.innerHTML = kpCorps(S.chronologie);
+    });
+  }
+
   /* Rapports : couverture, exécutions, performance, ce qu'il faut surveiller, pilotage dans le temps. */
   async function ecranRapports(arg) {
     const perf = String(arg || "").startsWith("performance");
     if (perf) PF.section = arg.endsWith("/executions") ? "execs" : arg.endsWith("/plans") ? "plans" : arg.endsWith("/debit") ? "debit" : PF.section;
-    const onglet = perf ? "performance" : ["executions", "surveillance", "pilotage"].includes(arg) ? arg : "couverture";
+    if (String(arg || "").startsWith("kpi/")) KP.choisi = decodeURIComponent(arg.slice(4)).toUpperCase();
+    const onglet = perf ? "performance" : String(arg || "").startsWith("kpi") ? "kpi" : ["executions", "surveillance", "pilotage"].includes(arg) ? arg : "couverture";
     const nav = `<nav class="qf-onglets" aria-label="Rapports"><a href="#rapports/couverture" ${onglet === "couverture" ? 'aria-current="page"' : ""}>Couverture</a>
       <a href="#rapports/executions" ${onglet === "executions" ? 'aria-current="page"' : ""}>Exécutions</a>
       <a href="#rapports/performance" ${onglet === "performance" ? 'aria-current="page"' : ""}>Performance des campagnes</a>
       <a href="#rapports/surveillance" ${onglet === "surveillance" ? 'aria-current="page"' : ""}>À surveiller</a>
-      <a href="#rapports/pilotage" ${onglet === "pilotage" ? 'aria-current="page"' : ""}>Digital Center QA — Pilotage</a></nav>`;
+      <a href="#rapports/pilotage" ${onglet === "pilotage" ? 'aria-current="page"' : ""}>Digital Center QA — Pilotage</a>
+      <a href="#rapports/kpi" ${onglet === "kpi" ? 'aria-current="page"' : ""}>KPI d'un plan</a></nav>`;
     let corps;
+    if (onglet === "kpi") { S.chronologie = await api("/api/performance/chronologie?jours=0"); corps = `<div id="qf-kp-corps">${kpCorps(S.chronologie)}</div>`; }
+    else
     if (onglet === "pilotage") { S.chronologie = await api(`/api/performance/chronologie?jours=${GT.jours}`); GT.maj = new Date(); corps = `<div id="qf-gt-corps">${gtCorps(S.chronologie)}</div>`; }
     else
     if (onglet === "surveillance") { S.surveillance = await api("/api/surveillance"); corps = `<div id="qf-sv-corps">${survCorps(S.surveillance)}</div>`; }
