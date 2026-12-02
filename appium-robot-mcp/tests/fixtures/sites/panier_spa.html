@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Panier</title></head>
+<body>
+<!-- Boutique fictive : le paiement se charge dans la même page, quelques secondes après le clic (sans recharger l'onglet). -->
+<main id="contenu">
+  <h1>Votre panier</h1>
+  <label for="email">E-mail</label> <input id="email" type="email">
+  <button id="continuer" onclick="setTimeout(paiement, 3000)">Continuer</button>
+</main>
+<script>
+function paiement() {
+  document.getElementById("contenu").innerHTML =
+    '<h1>Paiement</h1><label for="numero">Numéro de carte</label> <input id="numero"><button id="regler">Terminer</button>';
+}
+</script>
+</body>
+</html>

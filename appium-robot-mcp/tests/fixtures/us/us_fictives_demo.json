@@ -1,0 +1,46 @@
+{
+  "squad": {"cle": "PARA", "nom": "Squad fictive ParaBank (validation)"},
+  "us": [
+    {
+      "cle": "PARA-10",
+      "resume": "Créer un compte client avec le formulaire d'inscription",
+      "epic": {"cle": "PARA-1", "resume": "Inscription en ligne d'un client"},
+      "description": "En tant que nouveau client, je veux créer mon compte depuis le lien Register de l'accueil, afin d'accéder à mes services en ligne.",
+      "criteres": "Tous les champs du formulaire Register sont renseignés avec des valeurs valides et un identifiant unique.\nAprès REGISTER, le message « Your account was created successfully. You are now logged in. » s'affiche.\nLe client est connecté automatiquement : le menu Account Services est visible."
+    },
+    {
+      "cle": "PARA-11",
+      "resume": "Refuser l'inscription quand l'identifiant existe déjà",
+      "epic": {"cle": "PARA-1", "resume": "Inscription en ligne d'un client"},
+      "description": "En tant que banque, je veux qu'un identifiant ne serve qu'à un seul client.",
+      "criteres": "Avec un identifiant déjà utilisé, le compte n'est pas créé.\nLe message « This username already exists. » s'affiche sur le formulaire.\nLe client peut corriger l'identifiant et renvoyer le formulaire."
+    },
+    {
+      "cle": "PARA-12",
+      "resume": "Refuser l'inscription quand la confirmation du mot de passe diffère",
+      "epic": {"cle": "PARA-1", "resume": "Inscription en ligne d'un client"},
+      "description": "En tant que nouveau client, je veux être prévenu si ma confirmation ne correspond pas, pour ne pas me tromper de mot de passe.",
+      "criteres": "Si la confirmation est différente du mot de passe saisi, le compte n'est pas créé.\nLe message « Passwords did not match. » s'affiche."
+    },
+    {
+      "cle": "PARA-13",
+      "resume": "Signaler chaque champ obligatoire manquant du formulaire d'inscription",
+      "epic": {"cle": "PARA-1", "resume": "Inscription en ligne d'un client"},
+      "description": "En tant que nouveau client, je veux savoir quel champ il me manque quand j'envoie le formulaire incomplet.",
+      "criteres": "Chaque champ obligatoire laissé vide affiche son message (ex. « First name is required. »).\nLe compte n'est pas créé tant qu'un champ obligatoire manque."
+    },
+    {
+      "cle": "PARA-14",
+      "resume": "Imposer un mot de passe robuste à l'inscription",
+      "epic": {"cle": "PARA-1", "resume": "Inscription en ligne d'un client"},
+      "description": "En tant que banque, je veux que le mot de passe choisi à l'inscription soit assez robuste.",
+      "criteres": "Un mot de passe trop faible est refusé."
+    },
+    {
+      "cle": "PARA-20",
+      "resume": "Consulter le solde de mes comptes",
+      "description": "En tant que client connecté, je veux voir la liste de mes comptes et leur solde sur la page Accounts Overview.",
+      "criteres": "La page Accounts Overview liste chaque compte avec son solde et le total."
+    }
+  ]
+}
