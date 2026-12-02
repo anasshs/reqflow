@@ -6282,6 +6282,16 @@
         else if (b.dataset.gtPlier) GT.ouverts = new Set(b.dataset.gtPlier === "1" ? S.chronologie.plans.map(p => p.cle) : []);
         else if (b.dataset.gtFiltre !== undefined) GT.filtre = GT.filtre === b.dataset.gtFiltre ? "" : b.dataset.gtFiltre;
         else if (b.dataset.gtFermer !== undefined) { GT.choisi = ""; GT.inconnu = null; }
+        else if (b.dataset.kpRattacher) {  // écriture dans Xray : seulement sur ce clic, après confirmation
+          const execs = b.dataset.kpExecs.split(","), plan = b.dataset.kpRattacher;
+          if (!confirm(`Rattacher ${execs.join(", ")} au plan ${plan} dans Xray ?`)) return;
+          b.disabled = true; b.textContent = "Rattachement…";
+          api("/api/performance/rattacher", {method: "POST", body: {plan, executions: execs}}).then(async r => {
+            S.chronologie = await api(`/api/performance/chronologie?jours=${GT.jours}`); GT.choisi = plan; GT.ouverts.add(plan); redessiner();
+            if (r.refusees.length) alert(`Non rattachées : ${r.refusees.map(x => x.cle + " (" + x.raison + ")").join(", ")}`);
+          }).catch(e => { alert(e.message); b.disabled = false; b.textContent = `Rattacher au plan ${plan}`; });
+          return;
+        }
         else if (b.dataset.gtPlein !== undefined) plein(!GT.plein);
         else return;
         return redessiner();
@@ -6389,7 +6399,9 @@
     const sug = g.plans_suggeres || [];
     return `<div class="qf-carte qf-kp-tete qf-kp-orphelin"><div><div class="qf-kp-cle"><span class="qf-kp-pastille qf-kp-p-orange">Sans plan de test</span>${(g.versions || []).map(v => `<span class="qf-kp-version">${esc(v)}</span>`).join("")}</div>
         <h2>${g.executions.length} exécution(s) rattachée(s) à aucun plan suivi</h2>
-        <p class="qf-kp-aide">${sug.length ? `Plan probable, car il porte la même version Jira : ${sug.map(p => `<b>${lienXray(p.cle)}</b> ${esc(p.resume || "")}`).join(", ")}. Ajoute ces exécutions à ce plan dans Xray : elles entreront dans ses indicateurs à la prochaine lecture.`
+        <p class="qf-kp-aide">${sug.length ? `Plan probable, car il porte la même version Jira : ${sug.map(p => `<b>${lienXray(p.cle)}</b> ${esc(p.resume || "")}`).join(", ")}. Rattache-les à ce plan : elles entreront dans ses indicateurs.</p>
+          <div class="qf-kp-actions">${sug.map(p => `<button type="button" class="qf-bouton qf-petit" data-kp-rattacher="${esc(p.cle)}" data-kp-execs="${esc(g.executions.map(x => x.cle).join(","))}">Rattacher les ${g.executions.length} exécution(s) au plan ${esc(p.cle)}</button>`).join("")}
+          <small class="qf-vide">Écrit dans Xray, seulement sur ton clic.</small></div><p class="qf-kp-aide" hidden>`
           : (g.versions || []).length ? "Aucun plan suivi ne porte cette version Jira : crée le plan de la version dans Xray, ou ajoute-lui la version, puis rattache-y ces exécutions."
           : "Ces exécutions n'ont pas de version Jira : renseigne leur fixVersion pour que l'atelier propose le plan de la version."}</p></div>
       <button type="button" class="qf-icone qf-kp-fermer" data-gt-fermer aria-label="Fermer" title="Fermer">✕</button></div>`;

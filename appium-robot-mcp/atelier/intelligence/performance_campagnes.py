@@ -403,6 +403,33 @@ def _orphelines(pat: dict, slug: str, execs_par_plan: dict, lignes: list, barre,
     return out
 
 
+def rattacher(plan: str, executions: list[str], xray=None) -> dict:
+    """Rattache des Test Executions à un Test Plan DANS XRAY (addTestExecutionsToTestPlan), sur clic de l'utilisateur :
+    jamais automatiquement. Vérifie que le plan est bien un Test Plan et chaque clé une Test Execution, puis met à jour
+    la copie locale (le Pilotage les montre aussitôt dans le plan). Une clé refusée n'empêche pas les autres."""
+    from atelier.integrations.xray import XrayClient
+    from atelier.intelligence import patrimoine_xray
+
+    xray = xray or XrayClient()
+    plan = str(plan or "").strip().upper()
+    info = xray.resolve(plan)
+    if info.get("type") != "plan":
+        raise ValueError(f"{plan} n'est pas un Test Plan Xray.")
+    ids, refusees = {}, []
+    for k in dict.fromkeys(str(x).strip().upper() for x in executions or [] if str(x).strip()):
+        r = xray.resolve(k)
+        (ids.__setitem__(k, r["issueId"]) if r.get("type") == "execution" else refusees.append({"cle": k, "raison": "pas une Test Execution"}))
+    if ids:
+        xray.add_execs_to_plan(info["issueId"], list(ids.values()))
+        data = patrimoine_xray.charger()
+        if data:
+            for e in data.get("executions") or []:
+                if e.get("cle") in ids and plan not in [p.get("cle") if isinstance(p, dict) else p for p in e.get("plans") or []]:
+                    e.setdefault("plans", []).append(plan)
+            patrimoine_xray.enregistrer(data, data.get("source") or "xray")  # la source de la copie ne change pas
+    return {"plan": plan, "rattachees": sorted(ids), "refusees": refusees}
+
+
 def identifier(cle: str) -> dict:
     """Ce qu'est un ticket pour le pilotage, d'après la copie locale (sans appel réseau) : plan de test, exécution,
     test, exigence ou inconnu. Sert à dire clairement « ce n'est pas un plan de test » quand on en cherche un."""

@@ -4699,6 +4699,14 @@ async def performance_debit(depuis: str = "", jusqu: str = "", application: str 
     return await asyncio.to_thread(_call, performance_campagnes.debit, f)
 
 
+@app.post("/api/performance/rattacher")
+async def performance_rattacher(request: Request):
+    """Rattache des exécutions à un plan dans Xray, sur clic de l'utilisateur (jamais automatique)."""
+    from atelier.intelligence import performance_campagnes
+    b = await request.json()
+    return await asyncio.to_thread(_call, performance_campagnes.rattacher, b.get("plan", ""), b.get("executions") or [])
+
+
 @app.get("/api/performance/identifier")
 async def performance_identifier(cle: str = ""):
     """Le type d'un ticket (plan, exécution, test, exigence, inconnu) d'après la copie locale."""
