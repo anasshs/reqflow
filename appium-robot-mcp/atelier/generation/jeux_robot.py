@@ -206,12 +206,25 @@ ENV_EXEMPLE = ".env.exemple"
 MARQUE_ENV = "# généré par l'atelier : modèle du fichier .env (copie-le en .env, puis mets tes valeurs ; .env n'est jamais commité)"
 
 
+def _env_par_defaut(tous: dict) -> str:
+    """Environnement lu par défaut hors atelier : « recette » s'il a des jeux, sinon le seul (ou le premier) environnement
+    qui a un fichier data/jdd/<env>.yaml ou des secrets. Un .env.exemple qui pointerait vers un fichier absent ne lirait rien."""
+    dossier = projet.racine_code() / "data" / "jdd"
+    envs = sorted({f.stem for f in dossier.glob("*.yaml")} | set(tous or {})) if dossier.exists() else sorted(tous or {})
+    return "recette" if "recette" in envs or not envs else envs[0]
+
+
 def assurer_env_exemple(tous: dict | None = None) -> str:
     """Écrit .env.exemple : le nom de chaque secret à fournir (jamais une valeur) et l'environnement lu. Un fichier
     modifié à la main est gardé. Rend « écrit », « à jour » ou « gardé à la main »."""
+    from atelier.generation import projet_robot
+
     tous = secrets_du_projet() if tous is None else tous
     lignes = [MARQUE_ENV, "# Liste complète des secrets et de leur rôle : data/secrets.yaml. Guide : LANCER_LES_TESTS.md.", "",
-              "# Environnement des jeux de données (data/jdd/<environnement>.yaml)", "JDD_ENV=recette", ""]
+              "# Environnement des jeux de données (data/jdd/<environnement>.yaml)", f"JDD_ENV={_env_par_defaut(tous)}", ""]
+    if projet_robot._cible()["mobile"]:
+        lignes += ["# Appareil (udid donné par « adb devices ») : vide = le seul appareil branché", "DEVICE=",
+                   "# Serveur Appium : vide = http://127.0.0.1:4723", "APPIUM_URL=", ""]
     vus = set()
     for env, secrets in tous.items():
         nouveaux = [(n, r) for n, r in secrets.items() if n not in vus]
