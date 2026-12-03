@@ -955,8 +955,12 @@ async def cursor_envoi(req: Request):
     from atelier.integrations import boite_cursor
 
     b = await req.json()
-    if b.get("agent") and b["agent"] != boite_cursor.agent():
+    change_agent = bool(b.get("agent")) and b["agent"] != boite_cursor.agent()
+    if change_agent:
         _call(boite_cursor.regler_agent, b["agent"])  # Cursor ou Claude Code traite les demandes de l'atelier
+        # le formulaire renvoie le mode et le modèle de l'ANCIEN agent : regler_agent a choisi le mode qui marche pour le
+        # nouveau ; les garder ferait échouer l'enregistrement (ligne de commande absente…) et la page resterait figée
+        b.pop("envoi", None), b.pop("modele", None), b.pop("modele_cursor", None)
     if "ia_cursor" in b and bool(b["ia_cursor"]) != boite_cursor.etat()["ia"]["boutons_cursor"]:
         _call(boite_cursor.regler_ia, bool(b["ia_cursor"]))  # Cursor est l'IA de l'atelier : affiche les boutons « Demander à Cursor »
     if "modele" in b and str(b["modele"] or "") != boite_cursor.modele_agent():
@@ -971,6 +975,15 @@ async def cursor_envoi(req: Request):
         # remplacer ; le garder ferait échouer tout l'enregistrement et la page resterait sur Cursor
         envoi = boite_cursor.envoi()
     return _call(boite_cursor.regler_envoi, envoi)
+
+
+@app.get("/api/cursor/pret")
+async def cursor_pret():
+    """L'agent de l'atelier prendra-t-il une demande maintenant ? (même réponse que « agent » de l'accueil). En hébergé,
+    le chemin est relayé au poste : c'est l'agent du PC qui compte, pas le serveur, qui n'en a pas."""
+    from atelier.integrations import boite_cursor
+
+    return await asyncio.to_thread(_call, lambda: {**boite_cursor.pret(), "nom": boite_cursor.nom_agent()})
 
 
 @app.get("/api/cursor/modeles")

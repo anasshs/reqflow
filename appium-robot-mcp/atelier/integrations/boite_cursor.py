@@ -219,6 +219,8 @@ def regler_agent(a: str) -> dict:
     if a != "cursor" and envoi() in ENVOIS_CURSOR_SEUL:
         c = cli()
         _ecrire_reglages(envoi="cli" if c["trouvee"] and c.get("connecte", True) else "boite")
+    elif a == "cursor" and envoi() == "cli" and not _ligne_prete():
+        _ecrire_reglages(envoi="lien")  # ligne de commande de Cursor absente du poste : ses demandes s'ouvrent dans Cursor
     return etat()
 
 

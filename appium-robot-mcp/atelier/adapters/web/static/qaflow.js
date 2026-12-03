@@ -3679,6 +3679,14 @@
 
   /* Paramètres › IA de l'atelier : quel agent (Claude Code, Cursor) traite les demandes, comment elles lui parviennent,
      s'il est l'IA de l'atelier (jugements, MBT, releases, testabilité), et l'état de sa liaison MCP. */
+  /* Accueil + état de l'agent. En hébergé, l'accueil est calculé par le serveur (base), mais l'agent est celui du PC :
+     /api/cursor/pret est relayé au connecteur du poste quand il est en ligne, et c'est lui qui fait foi. */
+  async function chargerAccueil() {
+    const [a, p] = await Promise.all([api("/api/qaflow/accueil"), api("/api/cursor/pret").catch(() => null)]);
+    if (p && a && !a.erreur) a.agent = p;
+    return a;
+  }
+
   async function carteIa() {
     const [b, ag] = await Promise.all([api("/api/cursor/boite").catch(() => null), api("/api/agents-ia").catch(() => null)]);
     if (!b) return "";
@@ -3743,9 +3751,12 @@
         await api("/api/cursor/envoi", {method: "POST", body: {agent: f.agent.value, envoi: f.envoi.value, ...(f.modele ? {modele: f.modele.value} : {}),
           ...(f.modele_cursor ? {modele_cursor: f.modele_cursor.value} : {}), ...(f.ia_cursor.disabled ? {} : {ia_cursor: f.ia_cursor.checked})}});
         await api("/api/agents-ia/installer", {method: "POST", body: {agent: f.agent.value === "claude_code" ? "claude_code" : "cursor"}}).catch(() => null);
-        S.accueil = await api("/api/qaflow/accueil").catch(() => S.accueil); entete();
+        S.accueil = await chargerAccueil().catch(() => S.accueil); entete();
         afficher();
-      } catch (err) { dire(err.message); }
+      } catch (err) {  // une partie a pu être enregistrée (l'agent) : la carte est relue, puis l'erreur est dite
+        S.accueil = await chargerAccueil().catch(() => S.accueil); entete();
+        await afficher(); const r2 = $("#qf-ia-res"); if (r2) r2.textContent = err.message;
+      }
     };
     $("#qf-ia-verifier").onclick = async ev => {
       ev.target.disabled = true; dire("Vérification auprès de l'agent…");
@@ -7844,7 +7855,7 @@
 
   /* ------------------------------------------------------------------ démarrage */
   async function charger() {
-    try { S.accueil = await api("/api/qaflow/accueil"); } catch (e) { S.accueil = {erreur: e.message}; }
+    try { S.accueil = await chargerAccueil(); } catch (e) { S.accueil = {erreur: e.message}; }
     S.projets = await api("/api/projets").catch(() => S.projets || {projets: [], actif: ""});
     entete();
     majCompteurHypotheses();

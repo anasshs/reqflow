@@ -601,3 +601,35 @@ def test_mesure_des_agents_dans_le_journal(boite, projet, monkeypatch, tmp_path)
     assert consommation.tableau()["totaux"]["appels"] == avant                            # à part des appels de l'atelier
     cc = consommation._agents(journal.appels(correlation="DC-test"))
     assert cc[1]["agent"] == "cursor" and cc[1]["tokens"] == 120 and cc[1]["mesures"] == 1
+
+
+def test_bascule_claude_vers_cursor_depuis_la_page(boite, projet, monkeypatch, tmp_path):
+    """Claude Code (ligne de commande) → Cursor depuis Paramètres › IA : le formulaire renvoie le mode et le modèle de
+    Claude Code ; l'enregistrement aboutit même si la ligne de commande de Cursor manque sur le poste."""
+    from fastapi.testclient import TestClient
+
+    from web_app_loader import charger_app_web
+
+    monkeypatch.delenv("IA_FOURNISSEUR", raising=False)
+    boite.regler_agent("claude_code")
+    boite._ecrire_reglages(envoi="cli")
+    monkeypatch.setenv("ATELIER_CURSOR_CLI", "commande-cursor-absente")
+    c = TestClient(charger_app_web(), base_url="http://127.0.0.1:8765")
+    assert c.get("/").status_code == 200
+    r = c.post("/api/cursor/envoi", json={"agent": "cursor", "envoi": "cli", "modele": "", "ia_cursor": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["agent"] == "cursor" and boite.agent() == "cursor" and r.json()["envoi"] == "lien"
+
+
+def test_etat_de_l_agent_seul(boite, projet, monkeypatch):
+    """/api/cursor/pret : l'état de l'agent sans l'accueil (en hébergé, relayé au poste qui a l'agent)."""
+    from fastapi.testclient import TestClient
+
+    from atelier.domain import postes_heberges
+    from web_app_loader import charger_app_web
+
+    boite.regler_agent("claude_code")
+    c = TestClient(charger_app_web(), base_url="http://127.0.0.1:8765")
+    assert c.get("/").status_code == 200
+    r = c.get("/api/cursor/pret").json()
+    assert r["nom"] == "Claude Code" and "pret" in r and postes_heberges.relaye("/api/cursor/pret")
