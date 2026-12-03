@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -38,13 +39,18 @@ RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api
           "/api/action", "/api/connecter", "/api/patrimoine", "/api/xray", "/api/jira", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester",
           # parcours US (Jira lu par le poste) et demandes à l'agent (Claude Code / Cursor du poste, MCP de son atelier)
           "/api/testabilite", "/api/qaflow/agent", "/api/qaflow/chat", "/api/agent", "/api/cursor", "/api/agents-ia",
-          "/api/mcp/activite")
+          "/api/mcp/activite",
+          # données de test (référentiel de la Discovery, jeux des tests) : jamais dans la base, lues et écrites sur le poste
+          "/api/donnees", "/api/donnees-tests", "/api/jdd", "/api/jdd-variantes", "/api/qaflow/donnees-saisie")
+# Chemins à paramètre qui touchent aux données de test d'un parcours
+RELAIS_MOTIFS = (re.compile(r"^/api/qaflow/parcours/[^/]+/(jdd|donnee)(/.*)?$"),
+                 re.compile(r"^/api/kanban/parcours/[^/]+/(jdd|donnee)$"))
 # Opérations du magasin de connaissance que le connecteur peut demander (synchronisation de son projet avec la base)
 OPERATIONS_BASE = ("lister", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
 
 
 def relaye(chemin: str) -> bool:
-    return any(chemin == p or chemin.startswith(p + "/") for p in RELAIS)
+    return any(chemin == p or chemin.startswith(p + "/") for p in RELAIS) or any(m.match(chemin) for m in RELAIS_MOTIFS)
 
 
 def _maintenant() -> datetime:

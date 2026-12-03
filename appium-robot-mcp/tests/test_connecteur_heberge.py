@@ -316,3 +316,25 @@ def test_images_selon_le_reglage_du_projet(cloud, monkeypatch, tmp_path):
     assert deposer(vignette).get("ignoree") and base.images == {}
     assert c.get("/api/carte/vignette/e_0123abcd_android.png").status_code == 404
     assert c.post("/api/projets/hebergement", json={"images": "toutes"}).status_code == 400
+
+
+def test_donnees_de_test_relayees_au_poste():
+    # jeux de données et référentiel : jamais dans la base, donc lus et écrits par l'atelier du poste
+    for c in ("/api/qaflow/donnees-saisie", "/api/qaflow/parcours/PU-virement/jdd", "/api/qaflow/parcours/PU-virement/donnee",
+              "/api/qaflow/parcours/PU-virement/donnee/retirer", "/api/kanban/parcours/PU-1/jdd",
+              "/api/kanban/parcours/PU-1/donnee", "/api/donnees/propositions", "/api/donnees-tests", "/api/jdd",
+              "/api/jdd/recette", "/api/jdd-variantes", "/api/discovery/donnees"):
+        assert ph.relaye(c), c
+    for c in ("/api/qaflow/parcours/PU-virement", "/api/kanban/parcours/PU-1/enrichir", "/api/qaflow/parcours"):
+        assert not ph.relaye(c), c
+
+
+def test_referentiel_des_donnees_a_cote_des_jeux(tmp_path, monkeypatch):
+    from atelier.discovery import donnees
+    from atelier.domain import projet
+
+    monkeypatch.setattr(projet, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(projet, "racine_code", lambda *a: tmp_path / "Automatisation")
+    assert donnees._def_dir() == tmp_path / "Automatisation" / "data" / "discovery"
+    (tmp_path / "data" / "discovery").mkdir(parents=True)  # référentiel rangé avant le dossier Automatisation
+    assert donnees._def_dir() == tmp_path / "data" / "discovery"

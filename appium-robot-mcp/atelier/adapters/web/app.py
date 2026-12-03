@@ -3653,6 +3653,16 @@ async def discovery_cadrage_enregistrer(req: Request):
     b = await req.json()
     r = await asyncio.to_thread(_call, parcours_utilisateur.enregistrer, b.get("id", ""),
                                 {k: b[k] for k in parcours_utilisateur.LIBELLES if k in b})
+    if not b.get("id") and isinstance(b.get("jdd"), dict):  # création : jeu de données nouveau ou existant
+        from atelier.discovery import donnees
+
+        def jeu():
+            try:
+                return donnees.jdd_a_la_creation(r["id"], b["jdd"])
+            except (ValueError, KeyError) as e:  # le parcours est créé : le jeu se choisit ensuite dans son onglet
+                return {"erreur": str(e).strip("'")}
+        jdd_creation = await asyncio.to_thread(jeu)
+        r = {**await asyncio.to_thread(_call, parcours_utilisateur.obtenir, r["id"]), "jdd_creation": jdd_creation}
     emit({"type": "carte_change"})
     return _avec_bdd(r)
 

@@ -528,10 +528,19 @@ def options() -> dict:
     return {"application": {"slug": app, "nom": cfg.get("nom", app)}, "plateformes": cfg.get("plateformes") or [],
             "profils": [{"nom": x["nom"], "nature": x["nature"], "description": x["description"], "variables": len(x["variables"])}
                         for x in donnees.profils()],
-            "environnements": envs, "pilotes": PILOTES,
+            "environnements": envs, "pilotes": PILOTES, "jeux_tests": _jeux_tests(),
             "ecrans": sorted({e.get("nom") or e.get("titre") or e["id"] for e in carte.ecrans()}),
             # point de départ choisi parmi les écrans connus : l'agent y va directement (goto_screen)
             "ecrans_carte": ecrans_pour_depart()}
+
+
+def _jeux_tests() -> list[dict]:
+    from atelier.discovery import donnees
+
+    try:
+        return donnees.jeux_existants()
+    except Exception:  # noqa: BLE001 — pas de dossier de jeux : seuls les profils sont proposés
+        return []
 
 
 def ecrans_pour_depart() -> list[dict]:

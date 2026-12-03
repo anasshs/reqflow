@@ -57,7 +57,13 @@ _CHOIX: dict = {}     # profil et environnement choisis hors session Discovery
 
 # =========================================================================== stockage
 def _def_dir():
-    return projet.PROJECT_DIR / os.environ.get("DISCOVERY_DONNEES_DIR", "data/discovery")
+    """Référentiel des données : à côté des jeux des tests (data/ du dossier du code, Automatisation/ par défaut).
+    Un référentiel déjà rangé à la racine du projet (avant le dossier Automatisation) y reste lu tant que le nouveau
+    n'existe pas."""
+    rel = os.environ.get("DISCOVERY_DONNEES_DIR", "data/discovery")
+    d = projet.racine_code() / rel
+    ancien = projet.PROJECT_DIR / rel
+    return ancien if not d.exists() and ancien.is_dir() and ancien != d else d
 
 
 def _etat_dir():
@@ -232,7 +238,7 @@ def _profil_du_parcours(parcours: str) -> str:
     p = pu._lire(parcours)
     if p.get("profil_donnees"):
         return p["profil_donnees"]
-    nom = "PARCOURS_" + re.sub(r"[^A-Z0-9_]", "_", parcours.upper().removeprefix("PU-"))[:50]
+    nom = _nom_profil_parcours(parcours)
     if nom not in profils_dict():
         enregistrer_profil(nom, [], f"Données du parcours {p.get('nom') or parcours}, proposées pendant sa Discovery.", "profil")
     pu.enregistrer(parcours, {"profil_donnees": nom})
@@ -312,14 +318,14 @@ def enregistrer_saisie(cle: str, valeur, nom: str = "", type_: str = "texte", se
             "reference": "{{var:" + cle + "}}", "jdd": jdd_du_parcours(parcours) if parcours else None}
 
 
-def ajouter_depuis_jeu(parcours: str, jeu: str, champ: str, cle: str = "") -> dict:
+def ajouter_depuis_jeu(parcours: str, jeu: str, champ: str, cle: str = "", env: str = "") -> dict:
     """Le champ d'un jeu des tests (data/jdd/<env>.yaml, ou dictionnaire &{JEU} du dépôt Robot) rejoint les données du
     parcours. La valeur est lue ici, jamais par le navigateur : un secret d'un jeu YAML va au coffre ; un champ sensible
     d'un jeu Robot (ou qui renvoie à une autre variable) devient une référence {{env:…}}, sans recopier de valeur."""
     from atelier.execution import jdd
 
     try:
-        brut = (jdd.lire(_env_du_parcours(parcours), jeu) or {}).get("donnees") or {}
+        brut = (jdd.lire(env or _env_du_parcours(parcours), jeu) or {}).get("donnees") or {}
     except (FileNotFoundError, KeyError):
         brut = {}
     if champ in brut:
@@ -330,6 +336,93 @@ def ajouter_depuis_jeu(parcours: str, jeu: str, champ: str, cle: str = "") -> di
         valeur, _reference = jdd.valeur_robot(jeu, champ)
         secret = False  # valeur non sensible, ou simple référence {{env:…}} : rien à mettre au coffre
     return enregistrer_saisie((cle or champ).upper(), valeur, f"{jeu}.{champ}", "texte", secret, parcours, "saisie")
+
+
+def jeux_existants() -> list[dict]:
+    """Jeux des tests qu'un nouveau parcours peut reprendre : data/jdd/<env>.yaml (par environnement) et dictionnaires
+    &{JEU} du dépôt Robot. Noms et nombre de champs seulement, aucune valeur."""
+    from atelier.execution import jdd
+
+    out = []
+    for env in jdd.environnements():
+        try:
+            out += [{"jeu": j["jeu"], "env": env, "description": j.get("description", ""), "champs": len(j["champs"]),
+                     "source": f"data/jdd/{env}.yaml"} for j in jdd.lister(env)]
+        except Exception:  # noqa: BLE001 — fichier illisible : ses jeux ne sont pas proposés
+            continue
+    try:
+        connus = {j["jeu"] for j in out}
+        out += [{"jeu": j["jeu"], "env": "", "description": "", "source": j.get("fichier") or "dépôt Robot",
+                 "champs": len([c for c in j["champs"] if c["champ"] != "description"])}
+                for j in jdd.jeux_robot() if j["jeu"] not in connus]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _nom_profil_parcours(parcours: str) -> str:
+    return "PARCOURS_" + re.sub(r"[^A-Z0-9_]", "_", parcours.upper().removeprefix("PU-"))[:50]
+
+
+def jdd_a_la_creation(parcours: str, choix: dict) -> dict:
+    """Jeu de données choisi en créant le parcours :
+    - « nouveau » : un jeu vide au nom donné (PARCOURS_<NOM> par défaut), rempli pendant la session ou dans l'onglet
+      Jeux de données ;
+    - « profil » : un profil du référentiel déjà existant, partagé avec les autres parcours qui l'utilisent ;
+    - « jeu » : un jeu des tests existant (data/jdd/<env>.yaml ou &{JEU} du dépôt Robot), copié dans le jeu du parcours.
+      L'original n'est jamais modifié ; un champ calculé au run ({{…}}) n'est pas recopié : il est signalé, à saisir.
+    Tout se passe sur le poste : les valeurs ne quittent jamais le référentiel local."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    choix = choix or {}
+    mode = str(choix.get("mode") or "").strip()
+    if mode in ("", "aucun"):
+        return {"mode": "aucun"}
+    if mode == "profil":
+        nom = str(choix.get("profil") or "").strip().upper()
+        if nom not in profils_dict():
+            raise ValueError(f"Profil de données inconnu : {nom or '(aucun choisi)'}.")
+        pu.enregistrer(parcours, {"profil_donnees": nom})
+        _tracer("jeu de données repris à la création du parcours", nom, parcours=parcours)
+        return {"mode": mode, "profil": nom}
+    if mode not in ("nouveau", "jeu"):
+        raise ValueError("Jeu de données : nouveau, profil existant ou jeu des tests existant.")
+    nom = str(choix.get("nom") or "").strip().upper() or _nom_profil_parcours(parcours)
+    if not CLE.match(nom):
+        raise ValueError("Nom du jeu de données : majuscules, chiffres et _ (ex. PARCOURS_VIREMENT).")
+    if nom in profils_dict():
+        raise ValueError(f"Le jeu {nom} existe déjà : le choisir dans « Utiliser un jeu existant », ou donner un autre nom.")
+    jeu = str(choix.get("jeu") or "").strip()
+    if mode == "jeu" and not jeu:
+        raise ValueError("Choisir le jeu des tests à reprendre.")
+    pu_nom = pu._lire(parcours).get("nom") or parcours
+    enregistrer_profil(nom, [], f"Données du parcours {pu_nom}" + (f", reprises du jeu {jeu}." if jeu else "."), "profil")
+    pu.enregistrer(parcours, {"profil_donnees": nom})
+    if mode == "nouveau":
+        _tracer("jeu de données créé avec le parcours", nom, parcours=parcours)
+        return {"mode": mode, "profil": nom}
+    from atelier.execution import jdd
+
+    env = str(choix.get("env") or "").strip()
+    if env:
+        champs = list(((jdd.lire(env, jeu) or {}).get("donnees") or {}).keys())
+    else:
+        j = next((x for x in jdd.jeux_robot() if x["jeu"] == jeu), None)
+        if not j:
+            raise ValueError(f"Jeu des tests introuvable : {jeu}.")
+        champs = [c["champ"] for c in j["champs"] if c["champ"] != "description"]
+    repris, a_saisir = [], []
+    for champ in champs:
+        cle = re.sub(r"[^A-Z0-9_]", "_", champ.upper())[:60]
+        try:
+            if not CLE.match(cle):
+                raise ValueError("nom de champ")
+            ajouter_depuis_jeu(parcours, jeu, champ, cle, env)
+            repris.append(cle)
+        except (ValueError, KeyError):
+            a_saisir.append(champ)
+    _tracer("jeu de données repris d'un jeu des tests", nom, parcours=parcours, jeu=jeu, environnement=env)
+    return {"mode": mode, "profil": nom, "jeu": jeu, "repris": repris, "a_saisir": a_saisir}
 
 
 def ajouter_au_parcours(parcours: str, cle: str) -> str:

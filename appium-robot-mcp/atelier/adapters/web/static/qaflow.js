@@ -1427,11 +1427,41 @@
         <div class="qf-grille2"><label>Plateforme *<select name="plateforme" required>${opt(o.plateformes || [])}</select></label>
           <label>Environnement<input name="environnement" maxlength="60" list="qf-envs" placeholder="recette"><datalist id="qf-envs">${opt(o.environnements || [], x => x.nom || x, x => x.nom || x)}</datalist></label></div>
         ${champsDepartArrivee(o, {})}
-        <label>Profil de données<select name="profil_donnees"><option value="">Aucun</option>${opt(o.profils || [], x => x.nom, x => x.nom)}</select></label>
+        ${choixJdd(o)}
         ${choixPilote(o.pilotes || {}, "moi")}
         <p class="qf-erreur" id="qf-erreur" role="alert" hidden></p>
         <div class="qf-boutons"><button class="qf-bouton" type="submit">Créer le parcours</button><a class="qf-bouton qf-secondaire" href="#concevoir">Annuler</a></div>
       </form>`;
+  }
+
+  /* Jeu de données du parcours, choisi à la création : un nouveau jeu (rempli pendant la session ou dans l'onglet Jeux de
+     données), un profil existant du référentiel (partagé), ou une copie d'un jeu des tests (data/jdd, dépôt Robot : l'original
+     n'est pas modifié). Les valeurs restent sur le poste : en hébergé, la création passe par le connecteur. */
+  function choixJdd(o) {
+    const profils = o.profils || [], jeux = o.jeux_tests || [];
+    const groupes = {};
+    jeux.forEach(j => (groupes[j.source] = groupes[j.source] || []).push(j));
+    const ligne = (v, titre, aide, contenu = "") => `<label class="qf-pilote"><input type="radio" name="jdd_mode" value="${v}" ${v === "nouveau" ? "checked" : ""}>
+        <span><b>${titre}</b><small class="qf-vide">${aide}</small>${contenu}</span></label>`;
+    return `<fieldset class="qf-pilotes" id="qf-jdd-creation"><legend>Jeu de données</legend>
+      ${ligne("nouveau", "Créer un nouveau jeu", "Vide au départ : rempli pendant la session (valeurs saisies ou proposées par l'IA) ou dans l'onglet Jeux de données.",
+        `<input name="jdd_nom" maxlength="60" placeholder="Nom (par défaut PARCOURS_&lt;NOM DU PARCOURS&gt;)" style="margin-top:4px" pattern="[A-Za-z][A-Za-z0-9_]*" title="Lettres, chiffres et _">`)}
+      ${profils.length ? ligne("profil", "Utiliser un jeu existant du référentiel", "Partagé : une valeur changée ici change aussi pour les autres parcours qui l'utilisent.",
+        `<select name="jdd_profil" style="margin-top:4px">${profils.map(x => `<option value="${esc(x.nom)}">${esc(x.nom)} · ${x.variables} donnée(s)${x.description ? " · " + esc(x.description.slice(0, 60)) : ""}</option>`).join("")}</select>`) : ""}
+      ${jeux.length ? ligne("jeu", "Reprendre un jeu des tests", "Ses champs sont copiés dans le jeu du parcours ; l'original n'est pas modifié. Un champ calculé au run est à saisir ensuite.",
+        `<select name="jdd_jeu" style="margin-top:4px">${Object.entries(groupes).map(([src, l]) => `<optgroup label="${esc(src)}">${l.map(j =>
+          `<option value="${esc(j.env + "|" + j.jeu)}">${esc(j.jeu)} · ${j.champs} champ(s)${j.description ? " · " + esc(j.description.slice(0, 60)) : ""}</option>`).join("")}</optgroup>`).join("")}</select>`) : ""}
+      ${ligne("aucun", "Plus tard", "Aucun jeu pour l'instant : la première donnée saisie en session crée le jeu du parcours.")}
+      <small class="qf-vide">Les valeurs restent sur ce poste, jamais dans la base partagée.</small></fieldset>`;
+  }
+
+  // champs du formulaire de création → choix du jeu de données envoyé avec le cadrage
+  function jddDuFormulaire(corps) {
+    const mode = corps.jdd_mode || "aucun", [env, jeu] = String(corps.jdd_jeu || "").split("|");
+    const jdd = {mode, nom: mode === "nouveau" || mode === "jeu" ? corps.jdd_nom || "" : "", profil: mode === "profil" ? corps.jdd_profil : "",
+      env: mode === "jeu" ? env : "", jeu: mode === "jeu" ? jeu : ""};
+    ["jdd_mode", "jdd_nom", "jdd_profil", "jdd_jeu"].forEach(k => delete corps[k]);
+    return jdd;
   }
 
   /* Point de départ : un écran connu de la carte (l'agent y va directement en rejouant le chemin connu) ou, à défaut,
@@ -1570,9 +1600,14 @@
       e.preventDefault();
       const corps = Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v).trim()]));
       if (corps.point_depart_ecran) corps.point_depart = "";  // le nom de l'écran choisi devient le point de départ
+      corps.jdd = jddDuFormulaire(corps);
       try {
         const p = await api("/api/discovery/cadrage", {method: "POST", body: corps});
-        location.hash = `#parcours/${encodeURIComponent(p.id)}`;
+        const j = p.jdd_creation || {};
+        if (j.erreur) alert(`Parcours créé, mais le jeu de données n'a pas pu être préparé : ${j.erreur}
+Choisis-le dans l'onglet Jeux de données du parcours.`);
+        else if ((j.a_saisir || []).length) alert(`Jeu ${j.profil} créé depuis ${j.jeu} : ${j.repris.length} donnée(s) reprise(s). À saisir dans l'onglet Jeux de données (valeurs calculées au run ou secrètes) : ${j.a_saisir.join(", ")}.`);
+        location.hash = `#parcours/${encodeURIComponent(p.id)}${j.profil ? "/jdd" : ""}`;
       } catch (err) { const z = $("#qf-erreur"); z.textContent = err.message; z.hidden = false; }
     };
   }
