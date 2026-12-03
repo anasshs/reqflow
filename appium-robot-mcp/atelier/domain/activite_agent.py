@@ -10,7 +10,7 @@ import re
 
 SENSIBLE = re.compile(r"(?i)(password|passwd|mot_?de_?passe|mdp|secret|token|jeton|api_?key|pin|iban|cvv|text|texte|valeurs?)")
 # outils qui changent ce qu'on voit à l'écran : une image est envoyée à l'atelier juste après
-ACTIONS_ECRAN = {"start_session", "open_url", "tap", "type_text", "swipe", "press_back", "wait_for", "goto_screen", "explore",
+ACTIONS_ECRAN = {"start_session", "open_url", "tap", "type_text", "type_on_keypad", "swipe", "press_back", "wait_for", "goto_screen", "explore",
                  "discovery_demarrer", "screenshot", "element_at", "get_screen_elements", "capture_screen_locators"}
 # famille affichée (couleur, icône) dans la vue « Cursor en direct »
 FAMILLES = [("ecran", ACTIONS_ECRAN | {"stop_session", "where_am_i", "screen_info", "name_screen", "list_screens", "check_locator"}),
@@ -24,7 +24,8 @@ FAMILLES = [("ecran", ACTIONS_ECRAN | {"stop_session", "where_am_i", "screen_inf
 # étape du cycle de référence (domain/cycle.py) où l'outil fait avancer le travail ; les lectures générales n'en ont pas
 ETAPES_OUTILS = {
     "cadrer": {"discovery_parcours_cadre", "map_apps", "map_create_app", "discovery_donnees_catalogue", "plan_de_test"},
-    "explorer": {"start_session", "discovery_demarrer", "discovery_ecran_courant", "where_am_i", "tap", "type_text", "swipe",
+    "explorer": {"start_session", "discovery_demarrer", "discovery_ecran_courant", "where_am_i", "tap", "type_text",
+                 "type_on_keypad", "swipe",
                  "press_back", "open_url", "wait_for", "goto_screen", "explore", "screenshot", "get_screen_elements",
                  "get_page_source", "element_at", "capture_screen_locators", "name_screen", "discovery_proposer",
                  "discovery_donnees_pour_champs", "discovery_donnee", "discovery_donnee_definir", "discovery_donnees_contexte",
@@ -158,6 +159,7 @@ PHRASES = {
     "test_design_juger_doublons": lambda a: f"Cursor dit pour chaque cas de l'US {_a(a, 'cle')} : réutiliser, faire évoluer ou créer (à décider)",
     "atelier_demande_suivante": lambda a: "Cursor attend la prochaine demande déposée dans l'atelier",
     "atelier_demande_terminee": lambda a: f"Cursor rend compte de la demande {_a(a, 'id')}",
+    "atelier_demande_impact": lambda a: f"Cursor vérifie ce que la demande {_a(a, 'id')} a changé dans l'existant",
     "discovery_donnees_catalogue": lambda a: "Cursor consulte le référentiel de données (variables, profils, générateurs)",
     "discovery_donnees_pour_champs": lambda a: f"Cursor cherche les données des champs de l'écran {_a(a, 'ecran')}",
     "discovery_donnee": lambda a: f"Cursor demande la variable {_a(a, 'cle')}",

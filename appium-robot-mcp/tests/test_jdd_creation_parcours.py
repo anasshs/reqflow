@@ -84,3 +84,16 @@ def test_route_de_creation(pu, monkeypatch, tmp_path):
     assert r.json()["profil_donnees"] == "PARCOURS_AJOUT_BENEFICIAIRE" and r.json()["jdd_creation"]["mode"] == "nouveau"
     r = c.post("/api/discovery/cadrage", json={"nom": "Autre", "plateforme": plat, "jdd": {"mode": "profil", "profil": "ABSENT"}})
     assert r.status_code == 200 and "inconnu" in r.json()["jdd_creation"]["erreur"]   # parcours créé, jeu à choisir ensuite
+
+
+def test_profil_rattache_mais_absent_recree(pu):
+    from atelier.discovery import donnees
+
+    p = _creer(pu, "Virement perdu")
+    pu.enregistrer(p["id"], {"profil_donnees": ""})
+    f = pu._d() / f"{p['id']}.json"
+    import json
+    d = json.loads(f.read_text("utf-8")); d["profil_donnees"] = "PARCOURS_PERDU"; f.write_text(json.dumps(d), "utf-8")
+    donnees.enregistrer_variable("MONTANT", {"nom": "Montant", "type": "texte"})
+    assert donnees.ajouter_au_parcours(p["id"], "MONTANT") == "PARCOURS_PERDU"
+    assert donnees.profils_dict()["PARCOURS_PERDU"]["variables"] == ["MONTANT"]

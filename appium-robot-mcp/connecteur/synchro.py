@@ -37,6 +37,16 @@ class BaseParAPI:
     def lister(self, projet: str, **_):
         return self._op("lister") or []
 
+    def versions(self) -> list[dict] | None:
+        """(cle, version) de tous les fichiers, sans leur texte ; None si l'API hébergée ne connaît pas l'opération."""
+        try:
+            return self._op("versions") or []
+        except RuntimeError:
+            return None
+
+    def lire_docs(self, cles: list[str]) -> list[dict]:
+        return self._op("lire_docs", cles=cles) or []
+
     def inserer(self, projet: str, cle: str, doc: dict, par: str, **_):
         return self._op("inserer", cle=cle, doc=doc)
 
@@ -82,8 +92,16 @@ class Synchro:
         """Recopie les fichiers plus récents dans la base, si le fichier du poste n'a pas changé depuis sa dernière
         synchronisation (sinon conflit signalé au prochain pousser)."""
         recus = 0
+        legere = getattr(self.base, "versions", None)
+        liste = legere() if legere else None
+        if liste is not None:  # liste légère : seul le texte des fichiers plus récents que le manifeste est relu
+            a_lire = [d["cle"] for d in liste if stockage.dans_le_perimetre(d["cle"])
+                      and not ((self.manifeste.get(d["cle"]) or {}).get("version", -1) >= d["version"])]
+            liste = self.base.lire_docs(a_lire) if a_lire else []
+        else:
+            liste = self.base.lister("")
         with self.verrou:
-            for d in self.base.lister(""):
+            for d in liste:
                 rel, v = d["cle"], d["version"]
                 connu = self.manifeste.get(rel)
                 if not stockage.dans_le_perimetre(rel) or (connu and connu["version"] >= v):

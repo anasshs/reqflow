@@ -721,6 +721,12 @@ def deposer(titre: str, texte: str, attendus: list[str] | None = None, ecran: st
          "attendus": [str(a) for a in (attendus or [])][:8], "ecran": str(ecran or "")[:200], "mode": mode,
          "statut": "en attente", "cree": _maintenant(), **({"prioritaire": True} if prioritaire else {}),
          **({"agent": agent} if agent in ("claude_code", "cursor") else {}), **({"travail": travail} if travail else {})}
+    try:  # photo de l'existant avant que l'agent n'y touche : l'écart dira ce qu'il a modifié et ce qui est à rejouer
+        from atelier.generation import garde_existant
+
+        garde_existant.prendre(d["id"])
+    except Exception:  # noqa: BLE001 — dépôt illisible : la demande part quand même, l'écart dira « pas de photo »
+        pass
     with _exclusif():
         l = _lire()
         l.append(d)
@@ -800,8 +806,11 @@ def annuler(did: str) -> dict:
 
 def reprendre_au_demarrage() -> list[str]:
     """Au démarrage de l'atelier : une demande restée « prise » en ligne de commande n'a plus de processus (l'atelier
-    s'est arrêté pendant qu'elle tournait). Elle est dite interrompue au lieu de rester « en cours » pour toujours."""
-    l = [d["id"] for d in _lire() if d["statut"] == "prise" and d.get("mode") == "cli" and d["id"] not in _PROCESSUS]
+    s'est arrêté pendant qu'elle tournait). Elle est dite interrompue au lieu de rester « en cours » pour toujours.
+    Une demande en pause sur une question à l'automaticien (« suspendue ») n'avait plus de processus : elle reste
+    prise, et la réponse la relance."""
+    l = [d["id"] for d in _lire() if d["statut"] == "prise" and d.get("mode") == "cli" and d["id"] not in _PROCESSUS
+         and not d.get("suspendue")]
     for did in l:
         _modifier(did, statut="échouée", fini=_maintenant(), erreur="Interrompue : l'atelier a été arrêté pendant son traitement.")
     return l
@@ -906,21 +915,28 @@ def terminer(did: str, resume: str = "", echec: bool = False) -> dict:
         raise ValueError(f"Demande {d['statut']} : seule une demande prise se termine.")
     # lignes gardées (listes, blocs Fait / Bloqué) ; 4 000 caractères : une réponse au chat de l'assistant tient en entier
     resume = "\n".join(" ".join(l.split()) for l in str(resume or "").splitlines() if l.strip())[:4000]
-    a_rejouer = _impactes_non_rejoues(d)
-    if a_rejouer:  # l'automaticien le voit dans le compte rendu : rien n'est caché
-        resume += f" ⚠ {len(a_rejouer)} autre(s) test(s) partageant un fichier modifié ne sont pas rejoués : " + \
-                  ", ".join(a_rejouer[:6]) + ("…" if len(a_rejouer) > 6 else "") + "."
-    d = _modifier(did, statut="échouée" if echec else "terminée", fini=_maintenant(),
+    e = ecart_existant(d)
+    a_rejouer = [x["nom"] for x in e["a_rejouer_par_agent"] + e["a_rejouer_par_vous"]]
+    if e["existant_modifie"]:  # l'automaticien le voit dans le compte rendu et sur l'écran de la demande : rien n'est caché
+        resume += "\n⛔ Existant modifié par la demande (à vérifier avant d'approuver) : " + " ; ".join(
+            f"{x['type']} « {x['nom']} »" + (f" ({x['fichier']})" if x.get("fichier") else "") for x in e["existant_modifie"][:8]) + "."
+    if e["a_rejouer_par_vous"]:
+        resume += "\n⚠ Tests sensibles impactés, à rejouer par vous : " + ", ".join(x["nom"] for x in e["a_rejouer_par_vous"][:6]) + "."
+    d = _modifier(did, statut="échouée" if echec else "terminée", fini=_maintenant(), existant_modifie=e["existant_modifie"],
                   **{"erreur" if echec else "resultat": masquer_texte(resume, [])})
-    return {"id": did, "statut": d["statut"], "tests_impactes_non_rejoues": a_rejouer,
+    return {"id": did, "statut": d["statut"], "tests_impactes_non_rejoues": a_rejouer, "existant_modifie": e["existant_modifie"],
             "consigne": "Rappelle atelier_demande_suivante() pour attendre la demande suivante."}
 
 
-def _impactes_non_rejoues(d: dict) -> list[str]:
-    """Tests impactés (fichiers partagés avec les tests de la demande) encore à rejouer. Jamais bloquant."""
+def ecart_existant(d: dict) -> dict:
+    """Ce que la demande a modifié dans l'existant, et les tests existants dont l'exécution a changé (garde_existant).
+    Jamais bloquant pour terminer : l'écart est écrit dans le compte rendu."""
+    vide = {"photo": False, "existant_modifie": [], "a_rejouer_par_agent": [], "a_rejouer_par_vous": []}
     try:
+        from atelier.generation import garde_existant
         from atelier.intelligence import qaflow
 
-        return [x["nom"] for x in qaflow.impactes_de_la_demande(str(d.get("texte") or ""))]
+        propres = [i for t in qaflow.tests_de_la_demande(str(d.get("texte") or "")) for i in t["tests"]]
+        return garde_existant.ecart(d["id"], propres)
     except Exception:  # noqa: BLE001
-        return []
+        return vide

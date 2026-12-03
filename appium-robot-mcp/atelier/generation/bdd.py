@@ -602,6 +602,41 @@ def jeux_des_exemples(s: dict) -> list[str]:
     return [r[col].upper() for r in lignes[1:] if col is not None and col < len(r) and r[col]]
 
 
+_SOCLE_TYPE = {"mobile": re.compile(r"AppiumLibrary|Open Application"),
+               "web": re.compile(r"Library\s+(Browser|SeleniumLibrary)|Open Browser|New Browser|Navigateur", re.I)}
+
+
+def _socle_du_type(kws: dict, type_app: str = "") -> dict:
+    """Keywords du socle (Initialiser / Terminer Le Test…) définis dans plusieurs fichiers (socle web et socle mobile du
+    même dépôt) : la définition retenue est celle du type de l'application, pas la première lue (ordre alphabétique).
+    Sinon une suite Appium importerait le socle web et Robot ne saurait plus quel « Initialiser Le Test » appeler."""
+    cles = [k for k in ("initialiserletest", "terminerletest", "finaliserletest", "cloturerletest", "fermerletest", "localiser")
+            if k in kws and kws[k].get("doublons")]
+    if not cles:
+        return kws
+    try:
+        from atelier.generation import pom
+
+        ta = type_app or pom._type_app()
+    except Exception:  # noqa: BLE001
+        ta = type_app
+    motif = _SOCLE_TYPE.get("mobile" if ta in ("mobile", "web-selenium") else "web" if ta else "")
+    if not motif:
+        return kws
+    out = dict(kws)
+    for k in cles:
+        fichiers = [kws[k]["fichier"]] + [str(d).rsplit(":", 1)[0] for d in kws[k]["doublons"]]
+        for f in fichiers:
+            try:
+                texte = projet.safe_path(f).read_text("utf-8", errors="replace")
+            except (OSError, ValueError):
+                continue
+            if motif.search(texte):
+                out[k] = {**kws[k], "fichier": f}
+                break
+    return out
+
+
 def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type_app: str = "") -> dict:
     """Suite Robot qui suit les conventions : INITIALISATION (Initialiser Le Test + &{JDD_<NOM>}) puis
     les étapes BDD. Chaque étape est rapprochée d'un keyword existant du dépôt (réutilisation) ;
@@ -614,7 +649,7 @@ def generer_robot(m: dict, inventaire: dict | None = None, cible: str = "", type
     from atelier.execution import depot_robot
 
     inv = inventaire if inventaire is not None else depot_robot.lire_depot()
-    kws = inv["keywords"]
+    kws = _socle_du_type(inv["keywords"], type_app)
     rapprochement, confirmes = reutilisation(m, inv), set()  # mots, jugement d'une IA et décisions de l'automaticien
     a_creer, reutilises, resources, proches, ecran_de, etape_de = [], [], set(), {}, {}, {}
     lignes_tests = []

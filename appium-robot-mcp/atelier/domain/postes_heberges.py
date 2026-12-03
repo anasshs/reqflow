@@ -41,12 +41,28 @@ RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api
           "/api/testabilite", "/api/qaflow/agent", "/api/qaflow/chat", "/api/agent", "/api/cursor", "/api/agents-ia",
           "/api/mcp/activite",
           # données de test (référentiel de la Discovery, jeux des tests) : jamais dans la base, lues et écrites sur le poste
-          "/api/donnees", "/api/donnees-tests", "/api/jdd", "/api/jdd-variantes", "/api/qaflow/donnees-saisie")
-# Chemins à paramètre qui touchent aux données de test d'un parcours
-RELAIS_MOTIFS = (re.compile(r"^/api/qaflow/parcours/[^/]+/(jdd|donnee)(/.*)?$"),
-                 re.compile(r"^/api/kanban/parcours/[^/]+/(jdd|donnee)$"))
+          "/api/donnees", "/api/donnees-tests", "/api/jdd", "/api/jdd-variantes", "/api/qaflow/donnees-saisie",
+          # travail confié à l'agent du poste (Claude Code / Cursor, réglé dans le projet du poste) : le serveur n'a ni
+          # l'agent ni son réglage ; exécuté ici, il retomberait sur le chat de Cursor
+          "/api/automatisation", "/api/intelligence/analyser-jira",
+          # questions de l'agent et décisions retenues : répondre relance l'agent du poste
+          "/api/qaflow/questions", "/api/qaflow/decisions")
+# Chemins à paramètre : données de test d'un parcours ; demandes à l'agent (Discovery par l'IA, exploration, analyses
+# « …/ia », « …-ia », interprétation d'une release)
+RELAIS_MOTIFS = (re.compile(r"^/api/qaflow/parcours/[^/]+/(jdd|donnee|deroule|explorer)(/.*)?$"),
+                 # fiche d'un parcours : son jeu de données et ses contrôles se lisent dans le référentiel du poste
+                 re.compile(r"^/api/qaflow/parcours/[^/]+$"),
+                 # liste des parcours : ses chiffres (tests automatisés, exécutés, en échec) viennent du dépôt Robot, qui
+                 # reste sur le poste ; calculée sur le miroir, elle afficherait 0 automatisé
+                 re.compile(r"^/api/qaflow/parcours$"),
+                 # opérations sur un scénario BDD (valider, associer le jeu…) : le jeu de données du parcours, associé
+                 # d'office à la validation, n'existe que sur le poste
+                 re.compile(r"^/api/bdd/[^/]+/operation$"),
+                 re.compile(r"^/api/kanban/parcours/[^/]+/(jdd|donnee)$"),
+                 re.compile(r"^/api/.+/ia(/.*)?$"), re.compile(r"^/api/[^?]+-ia$"),
+                 re.compile(r"^/api/releases/[^/]+/interpreter$"))
 # Opérations du magasin de connaissance que le connecteur peut demander (synchronisation de son projet avec la base)
-OPERATIONS_BASE = ("lister", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
+OPERATIONS_BASE = ("lister", "versions", "lire_docs", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
 
 
 def relaye(chemin: str) -> bool:
@@ -107,6 +123,16 @@ class TablesMemoire:
                     out.append(dict(x))
         return out
 
+    def maj_ids(self, table: str, valeurs: dict, ids: list[str], **filtres) -> list[dict]:
+        """Une seule mise à jour pour plusieurs lignes (id dans la liste et filtres) ; rend les lignes touchées."""
+        out, ids = [], {str(i) for i in ids}
+        with self.verrou:
+            for x in self.t.get(table, []):
+                if str(x.get("id")) in ids and self._ok(x, filtres):
+                    x.update(valeurs)
+                    out.append(dict(x))
+        return out
+
     def supprimer(self, table: str, **filtres) -> None:
         with self.verrou:
             self.t[table] = [x for x in self.t.get(table, []) if not self._ok(x, filtres)]
@@ -141,6 +167,14 @@ class TablesSupabase:
 
     def maj(self, table: str, valeurs: dict, **filtres) -> list[dict]:
         return self.base._appel("PATCH", f"/rest/v1/{table}?{self._q(filtres)}", valeurs,
+                                {"Prefer": "return=representation"}) or []
+
+    def maj_ids(self, table: str, valeurs: dict, ids: list[str], **filtres) -> list[dict]:
+        if not ids:
+            return []
+        liste = ",".join(re.sub(r"[^0-9A-Za-z-]", "", str(i)) for i in ids)  # identifiants uuid : rien d'autre ne passe
+        q = self._q(filtres)
+        return self.base._appel("PATCH", f"/rest/v1/{table}?id=in.({liste})" + (f"&{q}" if q else ""), valeurs,
                                 {"Prefer": "return=representation"}) or []
 
     def supprimer(self, table: str, **filtres) -> None:
@@ -248,15 +282,22 @@ def deposer(tables, poste_id: str, methode: str, chemin: str, corps: bytes = b""
     return cid
 
 
-def prendre(tables, poste_id: str, maximum: int = 4) -> list[dict]:
-    """Demandes en attente du poste, marquées « prise » une par une (PATCH filtré sur l'état : deux connecteurs ne
-    prennent jamais la même)."""
-    vu(tables, poste_id)
-    out = []
-    for c in tables.lire("commandes", ordre="cree_le", poste_id=poste_id, etat="en_attente")[:maximum]:
-        if tables.maj("commandes", {"etat": "prise", "pris_le": _iso(_maintenant()), "corps": ""}, id=c["id"], etat="en_attente"):
-            out.append({k: c[k] for k in ("id", "methode", "chemin", "corps", "type_contenu")})
-    return out
+def prendre(tables, poste_id: str, maximum: int = 40, vu_aussi: bool = True) -> list[dict]:
+    """Demandes en attente du poste, marquées « prise » en une seule mise à jour filtrée sur l'état (deux connecteurs ne
+    prennent jamais la même). Les écritures (réponse à l'agent, lancement…) passent avant les lectures : les pages
+    ouvertes relisent sans cesse (miroir de l'écran, activité), une écriture coincée derrière elles expirerait.
+    Les lectures identiques sont fusionnées par le connecteur : en prendre beaucoup d'un coup ne coûte pas plus."""
+    if vu_aussi:
+        vu(tables, poste_id)
+    attente = tables.lire("commandes", ordre="cree_le", poste_id=poste_id, etat="en_attente")
+    if not attente:
+        return []
+    attente.sort(key=lambda c: c.get("methode") in ("GET", "HEAD"))  # tri stable : l'ordre d'arrivée reste dans chaque groupe
+    choisies = attente[:maximum]
+    prises = {str(x.get("id")) for x in tables.maj_ids("commandes", {"etat": "prise", "pris_le": _iso(_maintenant()), "corps": ""},
+                                                        [c["id"] for c in choisies], etat="en_attente")}
+    return [{k: c.get(k) for k in ("id", "methode", "chemin", "corps", "type_contenu", "cree_le")}
+            for c in choisies if str(c["id"]) in prises]
 
 
 def repondre(tables, poste_id: str, cid: str, statut: int, type_contenu: str, corps_b64: str) -> None:
@@ -266,6 +307,26 @@ def repondre(tables, poste_id: str, cid: str, statut: int, type_contenu: str, co
     if not tables.maj("commandes", {"etat": "finie", "statut": int(statut), "reponse_type": type_contenu,
                                     "reponse": corps_b64, "fini_le": _iso(_maintenant())}, id=cid, poste_id=poste_id):
         raise KeyError(f"Demande {cid} inconnue pour ce poste.")
+
+
+def repondre_lot(tables, poste_id: str, reponses: list[dict]) -> dict:
+    """Plusieurs réponses du poste en un seul appel (le connecteur les regroupe) : moins d'aller-retours vers l'API
+    hébergée. Une demande déjà abandonnée par la page est comptée « perdue », sans erreur."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def une(r: dict) -> bool:
+        try:
+            repondre(tables, poste_id, str(r.get("id", "")), int(r.get("statut") or 500), str(r.get("type") or "application/json"),
+                     str(r.get("corps") or ""))
+            return True
+        except KeyError:
+            return False
+    lot = [r for r in reponses or [] if isinstance(r, dict)][:100]
+    if not lot:
+        return {"rendues": 0, "perdues": 0}
+    with ThreadPoolExecutor(min(8, len(lot))) as pool:
+        ok = list(pool.map(une, lot))
+    return {"rendues": sum(ok), "perdues": len(ok) - sum(ok)}
 
 
 def attendre(tables, cid: str, delai_s: float = ATTENTE_REPONSE_S, pas_s: float = 0.4) -> dict | None:
@@ -281,4 +342,5 @@ def attendre(tables, cid: str, delai_s: float = ATTENTE_REPONSE_S, pas_s: float 
         if time.monotonic() >= fin:
             tables.supprimer("commandes", id=cid)  # abandonnée : ni la demande ni une réponse tardive ne restent
             return None
-        time.sleep(pas_s)
+        # la plupart des réponses arrivent en moins de 2 s : relire vite au début, puis au pas normal
+        time.sleep(min(pas_s, 0.15) if delai_s - (fin - time.monotonic()) < 2 else pas_s)

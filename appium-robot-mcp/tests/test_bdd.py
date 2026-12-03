@@ -220,3 +220,22 @@ def test_tableau_d_exemples_de_jeux_n_est_pas_un_tableau_de_valeurs():
     from atelier.generation import bdd
 
     assert bdd.lignes_des_exemples({"exemples": ["| jeu |", "| client_a |"]}) == []
+
+
+def test_fenetre_scenario_trouve_le_jeu_dans_un_autre_environnement(projet):
+    """Un scénario MBT ouvert sans parcours : son jeu écrit dans l'environnement de la session (android_plateform)
+    n'est pas dit « introuvable » parce que l'environnement par défaut (recette) ne l'a pas."""
+    from atelier.execution import jdd
+    from atelier.generation import bdd
+    from atelier.intelligence import qaflow
+
+    d = jdd._jdd_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "recette.yaml").write_text("AUTRE:\n  donnees:\n    X: 1\n", "utf-8")
+    (d / "android_plateform.yaml").write_text("PARCOURS_X:\n  donnees:\n    MONTANT: 150\n    PASSWORD: '{{env:PWD}}'\n", "utf-8")
+    bdd.creer("MBT-1", jdd="PARCOURS_X")
+    r = qaflow.scenario("MBT-1")
+    j = r["jeux"][0]
+    assert j["trouve"] and j["source"].endswith("android_plateform.yaml") and r["env"] == "android_plateform"
+    assert {c["champ"]: c["valeur"] for c in j["champs"]}["MONTANT"] == 150
+    assert {c["champ"]: c["valeur"] for c in j["champs"]}["PASSWORD"] != "{{env:PWD}}"  # masqué

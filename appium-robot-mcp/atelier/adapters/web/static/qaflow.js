@@ -21,7 +21,23 @@
     if (!CHARGE.n) { clearTimeout(CHARGE.apparait); clearTimeout(CHARGE.insiste); CHARGE.apparait = CHARGE.insiste = 0; z.hidden = true; }
   }
 
-  async function api(url, opt = {}) {
+  /* Lectures partagées : plusieurs blocs de la page relisent souvent la même adresse au même moment (bandeau de
+     l'agent, Studio en direct, suivi). Une lecture identique en cours, ou rendue il y a moins de 800 ms, sert à tous :
+     en hébergé, chaque lecture fait l'aller-retour jusqu'au poste. Une écriture efface ces lectures récentes. */
+  const LECTURES = {en_cours: new Map(), recentes: new Map()};
+  function api(url, opt = {}) {
+    const lecture = !opt.method || opt.method === "GET";
+    if (!lecture) { LECTURES.recentes.clear(); return apiReseau(url, opt); }
+    const r = LECTURES.recentes.get(url);
+    if (r && Date.now() - r.t < 800) return Promise.resolve(structuredClone(r.d));
+    if (LECTURES.en_cours.has(url)) return LECTURES.en_cours.get(url).then(d => structuredClone(d));
+    const p = apiReseau(url, opt).then(d => { LECTURES.recentes.set(url, {t: Date.now(), d}); return d; })
+      .finally(() => { LECTURES.en_cours.delete(url); if (LECTURES.recentes.size > 100) LECTURES.recentes.clear(); });
+    LECTURES.en_cours.set(url, p);
+    return p.then(d => structuredClone(d));
+  }
+
+  async function apiReseau(url, opt = {}) {
     chargement(1);
     let r, t;
     try {
@@ -2760,7 +2776,8 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     const m = p.noeud ? await api(`/api/mbt/modele-du-parcours?noeud=${encodeURIComponent(p.noeud)}`).catch(() => null) : null;
     if (!m) return `<div class="qf-carte"><h3>Modèle comportemental (MBT)</h3>
       <p>Le modèle se construit depuis les écrans, transitions et règles du parcours dans le Knowledge Graph ; il propose les chemins à tester et mesure la couverture comportementale.</p>
-      <div class="qf-boutons"><button class="qf-bouton" data-mbt-construire="${esc(p.noeud || "")}" ${p.noeud ? "" : "disabled"}>Construire le modèle du parcours</button></div></div>`;
+      <p class="qf-vide">Dès qu'il est construit, l'atelier propose les cas à tester et lance l'analyse du comportement par l'agent.</p>
+      <div class="qf-boutons"><button class="qf-bouton" data-mbt-construire="${esc(p.noeud || "")}" data-mbt-pid="${esc(p.id)}" data-mbt-premiere="1" ${p.noeud ? "" : "disabled"}>Construire le modèle du parcours</button></div></div>`;
     const borne = (p, ms) => Promise.race([p.catch(() => null), new Promise(r => setTimeout(() => r(null), ms))]);  // la couverture ne bloque pas l'onglet
     const [cv, an, ca, rt] = await Promise.all([borne(api(`/api/mbt/couverture?id=${encodeURIComponent(m.id)}`), 4000),
       api(`/api/mbt/analyse?id=${encodeURIComponent(m.id)}&strategie=transitions&inclure_couverts=true`).catch(() => null),
@@ -2768,7 +2785,9 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
       api(`/api/qaflow/parcours/${encodeURIComponent(p.id)}/mbt/retour`).catch(() => null)]);
     S.carteMbt = ca;
     const chemins = (an && an.chemins) || [];
-    S.mbtCas = {mid: m.id, pid: p.id, nom: p.nom, chemins, sel: (chemins[0] || {}).id || "", tri: "priorite", filtre: "tous", q: "", tout: false, tousCas: false};
+    if (!S.vueMbtChoisie) S.vueMbt = chemins.length ? "cas" : "graphe";  // tant que l'utilisateur n'a pas choisi : les cas d'abord
+    const selAvant = S.mbtCas && S.mbtCas.mid === m.id ? S.mbtCas.sel : "";  // le cas sélectionné le reste après un rechargement
+    S.mbtCas = {mid: m.id, pid: p.id, nom: p.nom, chemins, sel: chemins.some(c => c.id === selAvant) ? selAvant : (chemins[0] || {}).id || "", tri: "priorite", filtre: "tous", q: "", tout: false, tousCas: false};
     const n = (ca || {}).compteurs || {};
     const points = Object.values(Object.fromEntries(chemins.flatMap(c => c.points || []).map(q => [q.collection + q.id, q])));
     const tuile = (icone, cls, val, lib, sous) => `<div class="qf-tuile ${cls}"><span class="qf-tuile-icone" aria-hidden="true">${icone}</span>
@@ -2780,7 +2799,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     const valides = chemins.filter(c => c.bdd_statut === "validé").length, automatises = chemins.filter(c => c.automatise).length;
     return `<div class="qf-mbt-tete"><div><h2 style="margin:0">Modèle « ${esc(m.nom || m.id)} » <span class="qf-statut">v${esc(m.version || "")}</span></h2>
         <p class="qf-vide" style="margin:2px 0">${rt ? `Analyse MBT par l'agent <a class="qf-lien" href="#agent/${encodeURIComponent(rt.demande)}">${esc(rt.demande)}</a>, ${esc(date(rt.date))}` : "Modèle construit par l'atelier (aucune analyse par l'agent)"}</p></div>
-        <div class="qf-boutons"><button class="qf-bouton qf-secondaire qf-petit" data-mbt-construire="${esc(p.noeud)}">Actualiser le modèle</button>
+        <div class="qf-boutons"><button class="qf-bouton qf-secondaire qf-petit" data-mbt-construire="${esc(p.noeud)}" data-mbt-pid="${esc(p.id)}" ${rt ? "" : 'data-mbt-premiere="1"'}>Actualiser le modèle</button>
           <button class="qf-bouton qf-petit" data-mbt-ia="${esc(p.id)}">↻ ${rt ? "Relancer" : "Lancer"} l'analyse MBT</button></div></div>
       <p class="qf-vide" id="qf-mbt-ia-res" role="status"></p>
       <p class="qf-mbt-rappr" data-rapprochement="${esc(p.id)}"></p>
@@ -2866,6 +2885,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
           <span class="qf-pastille qf-conf-p" style="margin-left:10px"></span>${conf} à confirmer${(c.points || []).length ? ` <small class="qf-vide">(${c.points.length} question(s) plus haut)</small>` : ""}${c.a_rapprocher ? ` <span class="qf-statut qf-attente" title="Étapes proches d'un keyword existant : Reprendre ou Nouveau, dans le détail du cas">≈ ${c.a_rapprocher} keyword(s) à trancher</span>` : ""}${otpCas(c) ? ' <span style="margin-left:10px">⚠ demande un OTP valide</span>' : ""}</p></div>
       <div class="qf-boutons qf-cas-actions">
         ${c.genere ? `${c.bdd_statut === "validé" ? `<span class="qf-statut qf-ok">${c.automatise ? "Retenu · automatisé" : "Retenu"}</span>`
+              + (c.automatise ? "" : `<button type="button" class="qf-bouton qf-petit" data-cas-automatiser="${esc(c.genere)}" title="Lance l'agent : écrit le test Robot de ce scénario, le vérifie par un run réel et le soumet en revue">Automatiser</button>`)
               : `<button type="button" class="qf-bouton qf-petit qf-garder" data-bdd-valider="${esc(c.genere)}" data-a-confirmer="${conf}" title="Valide le scénario BDD : il passe à l'automatisation">Valider</button>`}
             <button type="button" class="qf-lien-bouton" data-scenario-bdd="${esc(c.genere)}">Ouvrir le BDD</button>`
           : `<button type="button" class="qf-bouton qf-petit qf-garder" data-cas-retenir="${esc(c.id)}" title="Crée le scénario BDD et le valide s'il ne reste rien à confirmer">Retenir</button>
@@ -2888,7 +2908,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
   function casOuvert(c) {
     const pas = c.pas || [], pts = c.points || [];
     const n = {sur: pas.filter(x => x.sur).length, conf: pas.filter(x => !x.sur).length};
-    return `<article class="qf-cas-grand" data-cas="${esc(c.id)}">${teteCas(c, true)}
+    return `<article class="qf-cas-grand qf-cas-sel" data-cas="${esc(c.id)}" aria-current="true"><span class="qf-cas-sel-marque">Cas sélectionné</span>${teteCas(c, true)}
       <div class="qf-cas-corps"><div>
         <h4>Parcours proposé (${pas.length} étapes)</h4>
         <ol class="qf-frise">${pas.map((x, i) => `<li class="${x.sur ? "qf-f-sur" : "qf-f-conf"}"><span>${i + 1}</span><small title="${esc(x.libelle)}">${esc(x.libelle.length > 22 ? x.libelle.slice(0, 20) + "…" : x.libelle)}</small></li>`).join("")}</ol>
@@ -2923,7 +2943,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     const conf = c => (c.etapes || []).filter(e => !e.sur).length;
     l = [...l].sort(st.tri === "nouveaux" ? (a, b) => (etatCas(a)[0] !== "NOUVEAU CAS") - (etatCas(b)[0] !== "NOUVEAU CAS")
       : st.tri === "confirmer" ? (a, b) => conf(a) - conf(b) : (a, b) => (PRIO_CAS[a.priorite] || PRIO_CAS.normale)[2] - (PRIO_CAS[b.priorite] || PRIO_CAS.normale)[2]);
-    const sel = l.find(c => c.id === st.sel) || l[0];
+    const sel = st.chemins.find(c => c.id === st.sel) || l[0];  // le cas choisi reste en haut, même si le filtre ne le montre plus
     const autres = l.filter(c => c !== sel);
     // les autres cas, groupés par nature (nominal, variantes, erreurs) : trois par groupe, le reste sur demande
     const nature = c => NATURE_CAS[c.type] ? c.type : "alternatif";
@@ -2939,7 +2959,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     z.innerHTML = questionsModele(st.chemins)
       + (nouveaux > 1 ? `<p style="margin:8px 0"><button type="button" class="qf-bouton qf-petit qf-garder" data-cas-retenir-tous>Retenir les ${nouveaux} nouveaux cas</button>
           <small class="qf-vide"> chacun devient un scénario BDD, validé d'office s'il ne reste rien à confirmer</small></p>` : "")
-      + (!l.length ? vide("Aucun cas ne correspond.") : casOuvert(sel) + html)
+      + (!sel ? vide("Aucun cas ne correspond.") : casOuvert(sel) + html)
       + (caches ? `<p style="text-align:center;margin:8px 0 0"><button type="button" class="qf-lien-bouton" data-cas-plus>Voir les ${caches} autres scénarios ▾</button></p>` : "");
   }
   /* Retenir un cas : le scénario BDD est créé, puis validé d'office s'il ne reste ni étape à confirmer ni étape à
@@ -2985,7 +3005,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     const pt = $("#qf-perimes-tous");
     if (pt) pt.onclick = () => ecarterPerimes([...document.querySelectorAll("[data-perime]")].map(b => b.dataset.perime));
     document.querySelectorAll("[data-vue-mbt]").forEach(b => b.onclick = () => {  // Graphe du parcours / Cas proposés
-      S.vueMbt = b.dataset.vueMbt;
+      S.vueMbt = b.dataset.vueMbt; S.vueMbtChoisie = true;
       document.querySelectorAll("[data-vue-mbt]").forEach(x => x.setAttribute("aria-selected", String(x === b)));
       document.querySelectorAll("[data-vue]").forEach(x => { x.hidden = x.dataset.vue !== S.vueMbt; });
     });
@@ -2999,6 +3019,8 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
       const b = e.target.closest("button");
       if (!b) return;
       const st = S.mbtCas;
+      const art = b.closest("[data-cas]");
+      if (art && !b.dataset.casEcarter && !b.hasAttribute("data-cas-retenir-tous")) st.sel = art.dataset.cas;  // Retenir, Valider, Automatiser…
       if (b.dataset.casVoir) { st.sel = b.dataset.casVoir; st.tout = false; rendreCas(); z.scrollIntoView({block: "start", behavior: "smooth"}); return; }
       if (b.hasAttribute("data-cas-tout")) { st.tout = true; rendreCas(); return; }
       if (b.hasAttribute("data-kw-reprendre")) {  // étape proche d'un keyword : reprendre son libellé, ou nouveau keyword
@@ -3014,6 +3036,15 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
       if (b.dataset.casCopier) {
         const c = st.chemins.find(x => x.id === b.dataset.casCopier);
         try { await navigator.clipboard.writeText(texteGherkin(c)); b.textContent = "✓ Copié"; } catch (err) { b.textContent = "Copie impossible"; }
+        return;
+      }
+      if (b.dataset.casAutomatiser) {  // depuis le MBT, sans passer par le Test Design : l'agent automatise ce scénario validé
+        const cle = b.dataset.casAutomatiser;
+        b.disabled = true; b.textContent = "Lancement…"; erreur("");
+        try {
+          const r = await api("/api/automatisation/lancer", {method: "POST", body: {entree: "tests", reference: cle, tests: [cle], executer: true, ecran: location.hash}});
+          location.hash = `#automatisation/${encodeURIComponent(r.demande)}`;
+        } catch (err) { b.disabled = false; b.textContent = "Automatiser"; erreur(err.message); }
         return;
       }
       if (b.dataset.casRetenir || b.hasAttribute("data-cas-retenir-tous")) {
@@ -3190,7 +3221,15 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     brancherCarteMbt();
     document.querySelectorAll("[data-mbt-construire]").forEach(b => b.onclick = async () => {
       b.disabled = true; b.textContent = "Construction…";
-      try { await api("/api/mbt/construire", {method: "POST", body: {type: "parcours", id: b.dataset.mbtConstruire}}); afficher(); }
+      try {
+        await api("/api/mbt/construire", {method: "POST", body: {type: "parcours", id: b.dataset.mbtConstruire}});
+        if (b.dataset.mbtPremiere && b.dataset.mbtPid) {  // jamais analysé : l'agent enrichit le modèle sans qu'on ait à le demander
+          try { await api(`/api/qaflow/parcours/${encodeURIComponent(b.dataset.mbtPid)}/mbt/ia`, {method: "POST", body: {}}); activite(); }
+          catch (e2) { erreur("Analyse MBT par l'agent non lancée : " + e2.message); }
+        }
+        S.vueMbtChoisie = false;
+        afficher();
+      }
       catch (err) { b.disabled = false; b.textContent = "Construire le modèle du parcours"; erreur(err.message); }
     });
     document.querySelectorAll("[data-mbt-generer]").forEach(b => b.onclick = async () => {
@@ -4608,7 +4647,12 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
       brancherAgent(arg); brancherStudioDirect(); majKeywordsAgent(arg);
       let tic = 0;
       majRunAgent();
-      S.minuteur = setInterval(() => { majStudioDirect(); majRunAgent(); if (++tic % 2 === 0) majAgent(arg); }, 1500);
+      // demande finie : plus rien ne bouge, une relecture toutes les 15 s suffit (en hébergé, chaque relecture va jusqu'au poste)
+      S.minuteur = setInterval(() => {
+        ++tic;
+        if (S.agentFini) { if (tic % 10 === 0) majAgent(arg); return; }
+        majStudioDirect(); majRunAgent(); if (tic % 2 === 0) majAgent(arg);
+      }, 1500);
     }
     if (ecran === "plans") brancherPlans(arg);
     if (ecran === "chatbot") brancherChatbot();
@@ -5815,6 +5859,9 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     try {
       await api(`/api/bdd/${encodeURIComponent(b.dataset.bddValider)}/operation`, {method: "POST", body: {op: "valider"}});
       b.textContent = "✓ Validé"; b.classList.add("qf-ok"); b.title = "BDD validé : il passe à l'automatisation.";
+      // cas du MBT : réaffiché aussitôt, avec son bouton « Automatiser »
+      const c = S.mbtCas && b.closest("[data-cas]") && S.mbtCas.chemins.find(x => x.genere === b.dataset.bddValider);
+      if (c) { c.bdd_statut = "validé"; rendreCas(); }
     } catch (err) { b.disabled = false; alert("Validation refusée : " + err.message); }
   });
 
@@ -6938,9 +6985,11 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     metier: "Réponds comme à un collègue : la règle, le comportement attendu, le libellé exact.",
     choix: "Choisis une option (et précise si besoin).", validation: "Confirme ou corrige l'hypothèse de l'agent.", autre: ""};
 
+  const agentFini = r => ["terminée", "échouée", "annulée"].includes(((r || {}).demande || {}).statut);
   async function ecranAgent(did) {
     if (!did) return `<a class="qf-retour" href="#accueil">← Accueil</a>${vide("Demande non précisée.")}`;
     const r = await api(`/api/qaflow/agent/${encodeURIComponent(did)}`);
+    S.agentFini = agentFini(r);
     if (!S.jeuxConnus) S.jeuxConnus = await api("/api/qaflow/jeux-robot").catch(() => []);
     return `<a class="qf-retour" href="#accueil">← Accueil</a>
       <h1 class="qf-titre">Travail de l'agent en direct</h1>
@@ -7285,6 +7334,7 @@ Choisis-le dans l'onglet Jeux de données du parcours.`);
     if (saisie || remplie || motif) return;  // jamais pendant une réponse en cours d'écriture
     const r = await api(`/api/qaflow/agent/${encodeURIComponent(did)}`).catch(() => null);
     if (!r || !$("#qf-agent-zone")) return;
+    S.agentFini = agentFini(r);
     // ce que l'utilisateur a déplié (questions précédentes, demande envoyée, aperçus) reste déplié après l'actualisation
     const ouverts = new Set([...z.querySelectorAll("details[open] > summary")].map(s => s.textContent.trim().replace(/\s*\(\d+\)\s*$/, "")));
     const defile = window.scrollY;

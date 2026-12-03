@@ -1069,7 +1069,7 @@ def chemin(depuis: str, vers: str, platform: str, s: str | None = None, sans_ret
         return []
     adj: dict = {}
     for t in transitions(s):
-        if t["plateforme"] != platform or t.get("interdite") or t["action"].get("type") == "type_text"                 or (sans_retours and t["action"].get("type") == "press_back"):
+        if t["plateforme"] != platform or t.get("interdite") or t["action"].get("type") in ("type_text", "type_on_keypad")                 or (sans_retours and t["action"].get("type") == "press_back"):
             continue
         fiab = t["reussites"] / max(t["essais"], 1)
         adj.setdefault(t["de"], []).append((1 + 4 * (1 - fiab), t))

@@ -236,8 +236,12 @@ def _profil_du_parcours(parcours: str) -> str:
     from atelier.discovery import parcours_utilisateur as pu
 
     p = pu._lire(parcours)
-    if p.get("profil_donnees"):
+    if p.get("profil_donnees") in profils_dict():
         return p["profil_donnees"]
+    if p.get("profil_donnees"):  # profil rattaché mais absent du référentiel (perdu, autre poste) : recréé vide, même nom
+        nom = p["profil_donnees"]
+        enregistrer_profil(nom, [], f"Données du parcours {p.get('nom') or parcours}.", "profil")
+        return nom
     nom = _nom_profil_parcours(parcours)
     if nom not in profils_dict():
         enregistrer_profil(nom, [], f"Données du parcours {p.get('nom') or parcours}, proposées pendant sa Discovery.", "profil")

@@ -36,11 +36,20 @@ CONSIGNE = ("Automatise avec le MCP de l'atelier, technologie « {techno} », le
             "existant se lie sans réécrire Xray (décision de l'automaticien : la proposer, ne pas la prendre) ; "
             "3) studio_generer_depuis_bdd(cle, ecrire=True, technologie=\"{techno}\") ; complète ce qui reste « à implémenter » "
             "dans les pages / Page Objects existants, sans wrapper 1:1 ; 4) contrôle (dry-run Robot, ou compilation Kotlin) ; "
-            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; si tu as modifié un "
-            "fichier partagé (suite, page, locators), rejoue aussi les autres tests qui en dépendent (« tests_impactes » de studio_generer_depuis_bdd) : tu ne "
-            "casses jamais un autre test ; 6) ne publie rien "
+            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; lance SEULEMENT le test de "
+            "la demande (identifiant « fichier::nom du test », jamais la suite entière) ; puis atelier_demande_impact(<identifiant de "
+            "la demande>) : rejoue uniquement « a_rejouer_par_agent », jamais « a_rejouer_par_vous » (tests sensibles, cités dans ton "
+            "compte rendu) ; 6) ne publie rien "
             "dans Xray (publication par l'automaticien). Si le scénario BDD d'un test ne peut pas réussir tel quel (étapes incohérentes), ne le modifie pas et ne génère rien pour ce test : écris ta version corrigée dans studio/demandes_cursor/<identifiant de la demande>_bdd_propose_<clé du test>.feature (Gherkin complet, avec une ligne « # Test : <clé du test> » en tête), pose UNE question qui résume les corrections, puis termine : l'automaticien l'applique d'un clic sur l'écran de la demande et la reprend. Termine par atelier_demande_terminee : pour chaque test, automatisé et "
             "vérifié / à concevoir / bloqué (raison).")
+
+
+EXISTANT = (" EXISTANT : tu AJOUTES, tu ne modifies pas. Nouveaux keywords, nouveaux locators, nouveau test : oui. Corps "
+            "d'un keyword existant, valeur d'un locator existant, test existant, Settings / Variables d'un fichier partagé : "
+            "jamais. Un keyword ne porte jamais le nom d'un keyword existant d'un autre fichier (Robot ne saurait plus lequel "
+            "appeler) : réutilise-le, ou donne un autre nom. Si un keyword existant doit vraiment changer (il est faux pour ton "
+            "test), ne le change pas : pose la question (atelier_question, nature validation) avec la modification proposée et "
+            "les tests qui l'utilisent. Avant de terminer, atelier_demande_impact doit montrer « existant_modifie » vide.")
 
 
 REGLES_CODE = (" Organisation du code : une page par ÉCRAN (resources/pages/<application>/<écran>.resource), jamais nommée "
@@ -332,8 +341,9 @@ def automatiser(entree: str, reference: str, technologie: str = "", tests: list[
         texte = CONSIGNE.format(techno=techno, entree=p["libelle"].lower(), reference=reference if entree != "libre" else "en clair",
                                 tests=", ".join(t["cle"] for t in choisis))
         if not executer:
-            texte = texte.replace("5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; ", "")
+            texte = re.sub(r"5\) vérifie par un vrai run.*?; 6\)", "6)", texte, count=1, flags=re.S)
         titre = f"Automatiser ({techno}) : {p['libelle']} {reference if entree != 'libre' else ''} — {len(choisis)} test(s)".replace("  ", " ")
+    texte += EXISTANT
     cles = [t["cle"] for t in choisis]
     if cles:
         try:
@@ -405,4 +415,13 @@ def appliquer_bdd_propose(did: str, cle: str) -> dict:
     if not p["applicable"]:
         raise ValueError("La proposition de l'agent n'est pas un Gherkin lisible : la corriger dans Test Design.")
     m = bdd.depuis_texte(cle, p["gherkin"])
-    return {"cle": cle, "etapes": p["etapes"], "statut": m.get("statut", "")}
+    jeu = ""
+    try:  # le scénario lit des données et son parcours a un jeu : c'est le seul possible, il est associé d'office
+        from atelier.generation import parcours_bdd
+
+        jeu = parcours_bdd.jdd_du_scenario(m)
+        if jeu:
+            m = bdd.associer_jdd(cle, jeu)
+    except Exception:  # noqa: BLE001 — parcours ou profil illisible : la validation dira ce qui manque
+        pass
+    return {"cle": cle, "etapes": p["etapes"], "statut": m.get("statut", ""), **({"jdd": jeu} if jeu else {})}

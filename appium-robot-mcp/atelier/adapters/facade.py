@@ -145,7 +145,12 @@ def type_text(locator: str, text: str, clear: bool = True, hide_keyboard: bool =
 
     def saisir():
         reel = donnees.resoudre_saisie(text, locator)  # la valeur réelle ne revient ni à l'agent ni dans les événements
-        return actions.type_text(locator, reel, clear, hide_keyboard, affiche=text)
+        try:
+            return actions.type_text(locator, reel, clear, hide_keyboard, affiche=text)
+        except Exception as e:  # noqa: BLE001 — Appium recopie parfois la valeur envoyée dans son message d'erreur
+            if reel == text:
+                raise
+            raise RuntimeError(actions.masquer(e, reel)) from None
 
     r = apprentissage.action_mcp("type_text", locator, saisir, affiche=text)
     try:  # saisie d'une donnée du référentiel : consignée dans la session (le BDD généré la reprendra)
@@ -155,6 +160,27 @@ def type_text(locator: str, text: str, clear: bool = True, hide_keyboard: bool =
     except Exception:  # noqa: BLE001 — la consignation ne fait jamais échouer la saisie
         pass
     return r
+
+
+@outil
+def type_on_keypad(key_locator: str, text: str, validate_locator: str = "") -> str:
+    """Tape un code (PIN, code OBA, code de validation…) sur un clavier propre à l'application, quand type_text est
+    refusé (champ non éditable, cases pin1..pin6 remplies par des touches key0..key9). key_locator : locator d'UNE
+    touche avec {c} à la place du chiffre, ex. id=com.appli:id/key{c} ou xpath=//*[@text="{c}"]. text : de préférence
+    {{var:CLE}} du jeu de données, résolu côté serveur : ni le code ni les touches touchées ne te sont renvoyés.
+    validate_locator : bouton à toucher après le dernier chiffre (facultatif)."""
+    from atelier.discovery import apprentissage, donnees
+
+    def saisir():
+        reel = donnees.resoudre_saisie(text, key_locator)
+        try:
+            return actions.type_on_keypad(key_locator, reel, validate_locator, affiche=text if reel != text else None)
+        except (ValueError, RuntimeError) as e:
+            raise type(e)(actions.masquer(e, reel)) from None
+        except Exception as e:  # noqa: BLE001 — erreur d'Appium : son message peut recopier la valeur
+            raise RuntimeError(actions.masquer(e, reel)) from None
+
+    return apprentissage.action_mcp("type_text", key_locator, saisir, affiche=text)
 
 
 @outil
@@ -807,7 +833,11 @@ def discovery_proposer(nature: str, libelle: str, ecran: str = "", description: 
     """Dépose ce que tu as compris dans le Knowledge Graph, comme proposition à valider par l'automaticien.
     nature : nom_ecran (libelle = nom métier, module), fonctionnalite, parcours, regle, action, role, entite
     (reliés à l'écran), lien_exigence (exigence = clé Jira de la copie locale, l'exigence impacte l'écran).
-    N'invente rien : uniquement ce qui est observé à l'écran ou écrit dans une exigence."""
+    N'invente rien : uniquement ce qui est observé à l'écran ou écrit dans une exigence.
+    Une regle est une phrase fonctionnelle : « Quand <situation>, l'application <comportement> » (message exact entre
+    guillemets s'il y en a un) ; en description, « Observé : <ce que tu as vu> » si tu l'as vu. Pas une règle : une
+    question, une idée de test (refusée : elle va aux cas proposés du parcours), une anomalie (« malgré… », « au lieu
+    de… » : déposée comme anomalie à qualifier). Une règle par comportement, sans redire une règle déjà proposée."""
     from atelier.discovery import apprentissage
 
     return apprentissage.proposer(nature, libelle, ecran, description, module, exigence, _agent().cle())
@@ -1050,13 +1080,9 @@ def studio_generer_depuis_bdd(cle: str, ecrire: bool = False, chemin: str = "", 
     g["structure"] = structure_depot.controler(g["chemin"], g["contenu"])  # rangé comme le reste du dépôt ?
     if ecrire:  # suite (création, ajout au parcours, ou remplacement explicite si elle ne porte que ce test) + pages
         g = bdd.ecrire_generation(m, g, remplacer, "cursor")
-        try:  # les autres tests qui partagent la suite ou les pages écrites : à rejouer, jamais cassés
-            from atelier.generation import maintenance
-
-            ids = [f"{g['chemin']}::{sc.get('nom')}" for sc in m.get("scenarios") or [] if sc.get("nom")]
-            g["tests_impactes"] = maintenance.tests_impactes(ids)["a_rejouer"]
-        except Exception:  # noqa: BLE001 — dépôt illisible : la génération reste valable
-            g["tests_impactes"] = []
+        # tests existants à rejouer : seulement ceux dont l'exécution a changé (un ajout n'en touche aucun) ;
+        # atelier_demande_impact les donne en fin de demande, tests sensibles à part
+        g["impact"] = "atelier_demande_impact(<identifiant de la demande>) : existant modifié et tests à rejouer."
     return g
 
 
@@ -1135,6 +1161,10 @@ def run_tests(tests: list[str], dry_run: bool = False, jdd_env: str = "", output
             valeurs = jdd_mod.resoudre(jdd_env, jeux)["jeux"] if jeux else {}
         return {"technologie": technologie, "tests": tests,
                 **xcuitest.executer(tests, valeurs, extra={"otp_mode": os.environ.get("OTP_MODE", "arret")})}
+    if not dry_run:  # un test sensible (code faux, donnée créée) ne tourne que si une demande en cours le cite
+        from atelier.generation import garde_existant
+
+        garde_existant.refuser_si_sensible(tests)
     sel = robot.selection_tests(tests)
     output_dir = output_dir or f"results/tests/{datetime.now():%Y%m%d-%H%M%S-%f}"
     revue = centre.controle_revue(sel["cible"], dry_run, derogation, tests)
@@ -1516,6 +1546,22 @@ def atelier_demande_terminee(id: str, resume: str = "", echec: bool = False) -> 
     from atelier.integrations import boite_cursor
 
     return boite_cursor.terminer(id, resume, echec)
+
+
+@outil
+def atelier_demande_impact(id: str) -> dict:
+    """Ce que ta demande a changé dans l'EXISTANT depuis son dépôt (photo prise par l'atelier), à lire avant de terminer :
+    existant_modifie = keyword existant réécrit ou supprimé, locator existant changé, keyword en double (même nom qu'un
+    keyword existant : les tests existants cassent) — à annuler, sauf accord de l'automaticien (atelier_question) ;
+    a_rejouer_par_agent = tests existants dont ce qu'ils exécutent a changé : rejoue-les (run_tests, identifiants
+    « fichier::nom ») ; a_rejouer_par_vous = tests sensibles (code faux, donnée créée) : ne les lance pas, cite-les dans
+    ton compte rendu. Un keyword, un locator ou un test AJOUTÉ ne rend aucun test à rejouer."""
+    from atelier.integrations import boite_cursor
+
+    d = next((x for x in boite_cursor._lire() if x["id"] == id), None)
+    if not d:
+        raise KeyError(f"Demande inconnue : {id}")
+    return boite_cursor.ecart_existant(d)
 
 
 @outil

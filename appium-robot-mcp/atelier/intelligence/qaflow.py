@@ -75,13 +75,32 @@ def scenario(cle: str, parcours: str = "") -> dict:
         noms += [n for n in dict.fromkeys(re.findall(r"[$&]\{([A-Za-z][A-Za-z0-9_]*)\}", texte)) if n in robot and n not in noms]
     except Exception:  # noqa: BLE001 — dépôt Robot illisible
         pass
-    env = donnees._env_du_parcours(parcours) if parcours else "recette"
-    jeux = []
+    env = donnees._env_du_parcours(parcours or m.get("parcours") or "")
+    try:
+        autres_env = [e for e in jdd_moteur.environnements() if e != env]
+    except Exception:  # noqa: BLE001 — dossier data/jdd absent
+        autres_env = []
+    jeux, env_trouve = [], ""
     for n in noms:
         champs, source = [], ""
         try:
-            brut = (jdd_moteur.lire(env, n) or {}).get("donnees") or {}
-            source = f"data/jdd/{env}.yaml"
+            try:
+                brut = (jdd_moteur.lire(env, n) or {}).get("donnees") or {}
+                source = f"data/jdd/{env}.yaml"
+            except (FileNotFoundError, KeyError):
+                # le jeu du parcours est écrit dans l'environnement de la session (ex. android_plateform) : le retrouver
+                # là plutôt que de le dire introuvable parce que la fenêtre a été ouverte sans parcours (MBT, tests…)
+                def contient(e):
+                    try:
+                        return n in (jdd_moteur._load(e) or {})
+                    except Exception:  # noqa: BLE001 — fichier illisible : on passe au suivant
+                        return False
+                e2 = next((e for e in autres_env if contient(e)), "")
+                if not e2:
+                    raise
+                brut = (jdd_moteur.lire(e2, n) or {}).get("donnees") or {}
+                source = f"data/jdd/{e2}.yaml"
+                env_trouve = env_trouve or e2
             champs = [{"champ": k, "valeur": donnees.MASQUE if donnees.SECRET.search(k.upper()) or jdd_moteur.CHAMP_SENSIBLE.search(k) or jdd_moteur.SECRET_RE.search(str(v))
                        else v} for k, v in brut.items()]
         except (FileNotFoundError, KeyError):
@@ -103,7 +122,7 @@ def scenario(cle: str, parcours: str = "") -> dict:
         points = [q for q in points if ((mod.get(q.get("collection")) or {}).get(q.get("id")) or {}).get("validation") not in ("validé", "rejeté")]
     except Exception:  # noqa: BLE001 — modèle illisible : les questions restent
         pass
-    return {"cle": cle, "titre": m.get("titre", ""), "gherkin": texte, "jeux": jeux, "env": env, "scenarios": scenarios,
+    return {"cle": cle, "titre": m.get("titre", ""), "gherkin": texte, "jeux": jeux, "env": env_trouve or env, "scenarios": scenarios,
             "source": m.get("source", ""), "statut": m.get("statut", ""), "a_confirmer": points[:30],
             "modele": (m.get("mbt") or {}).get("model_id", "")}
 
@@ -446,7 +465,7 @@ def travail_agent(did: str) -> dict:
                "compte_rendu": str(d.get("resultat") or "")[-3000:], "erreur": str(d.get("erreur") or "")[:3000]},
             "agent": boite_cursor.nom_agent(), "questions": qs, "natures": questions_agent.NATURES,
             "ouvertes": sum(q["statut"] == "ouverte" for q in qs), "tests": tests_de_la_demande(str(d.get("texte") or "")),
-            "impactes": impactes_de_la_demande(str(d.get("texte") or "")), "rejeu": _rejeu(), "mobile": _app_mobile(),
+            "impactes": impactes_de_la_demande(str(d.get("texte") or ""), d), "rejeu": _rejeu(), "mobile": _app_mobile(),
             "hypotheses": hypotheses_de_la_demande(str(d.get("ecran") or ""))}
 
 
@@ -510,9 +529,18 @@ def _app_mobile() -> bool:
         return False
 
 
-def impactes_de_la_demande(texte: str) -> list[dict]:
-    """Autres tests qui partagent un fichier (suite, page, locators) avec les tests de la demande et sont à rejouer."""
+def impactes_de_la_demande(texte: str, d: dict | None = None) -> list[dict]:
+    """Tests existants à rejouer après la demande : ceux dont ce qu'ils exécutent a changé depuis son dépôt (photo de
+    l'existant). Un ajout à un fichier partagé n'en rend aucun à rejouer. Sans photo (demande ancienne) : les tests qui
+    partagent un fichier avec ceux de la demande et ne sont plus vérifiés."""
     from atelier.generation import maintenance
+
+    if d and d.get("id"):
+        from atelier.integrations import boite_cursor
+
+        e = boite_cursor.ecart_existant(d)
+        if e.get("photo"):
+            return [{**x, "par": "agent"} for x in e["a_rejouer_par_agent"]] + [{**x, "par": "vous"} for x in e["a_rejouer_par_vous"]]
 
     ids = [i for t in tests_de_la_demande(texte) for i in t["tests"]]
     if not ids:
@@ -565,6 +593,8 @@ CONSIGNE_MBT_IA = """Analyse comportementale (Model-Based Testing) du parcours �
    éléments déjà rejetés à ne pas reproposer).
 2. Cherche ce qui manque au comportement : états, transitions (cas d'erreur, retours, annulations, délais), conditions,
    incohérences. N'invente jamais un message d'erreur ni une règle absente des textes fournis par mbt_modele.
+   Une règle se rédige en phrase fonctionnelle (« Quand <situation>, l'application <comportement> », message exact entre
+   guillemets) ; une idée de test n'est pas une règle (c'est un chemin proposé), un bug non plus (voir ANOMALIES).
 3. mbt_deposer_propositions(modele=<id du modèle>, propositions={{...}}) : dépose ce que tu proposes, avec une
    justification pour chaque élément (tout reste « à valider » par la QA).
    PRÉALABLES : quand la Discovery (comptes rendus, règles observées) montre qu'une action ne marche qu'après d'autres
@@ -853,7 +883,11 @@ def _regles_du_graphe(app: str) -> list[dict]:
             eid = next((k for k, m in N.items() if m.type == "ecran" and m.libelle == ecran), "")
             module = next((N[x.de].libelle for x in g.entrants(eid) if x.type == "contient" and N[x.de].type == "module"), "") if eid else ""
         desc = str((n.proprietes or {}).get("description") or "")
-        observe = i.startswith("regle:obs_") or "observé pendant une session" in desc
+        props = n.proprietes or {}
+        message_vu = i.startswith("regle:obs_") or "observé pendant une session" in desc
+        observations = [o for o in props.get("observations") or [] if isinstance(o, dict)]
+        # vue à l'écran : message relevé en Discovery, preuve rattachée, ou agent qui dit l'avoir observée
+        observe = message_vu or bool(observations) or bool(re.match(r"\s*(observ[ée]|vu à l'écran)", desc, re.I))
         if us:  # critère d'une US : c'est ce qui est attendu, quelle que soit la façon dont il a été rangé
             statut, source = "attendu", f"US {us.split(':', 1)[1]}"
         elif observe:
@@ -868,10 +902,34 @@ def _regles_du_graphe(app: str) -> list[dict]:
         if not texte or cle in vus:  # le même message vu à plusieurs sessions : une ligne
             continue
         vus.add(cle)
-        out.append({"id": i, "texte": texte, "module": module, "ecran": ecran, "type": "message" if observe else "règle", "statut": statut,
-                    "source": source, "element": "", "cible": ecran or module, "origine": "graphe",
-                    "detail": desc[:600] if desc and desc != texte else ""})
-    return out
+        preuves = "".join(f"\nObservé : « {o.get('message', '')} »" + (f" (écran {o['ecran']})" if o.get("ecran") else "")
+                          for o in observations[-3:])
+        detail = (desc[:600] if desc and desc != texte else "") + preuves
+        out.append({"id": i, "texte": texte, "module": module, "ecran": ecran, "type": "message" if message_vu else "règle", "statut": statut,
+                    "source": source, "element": "", "cible": ecran or module, "origine": "graphe", "detail": detail.strip()})
+    return _messages_en_preuves(out)
+
+
+def _messages_en_preuves(regles: list[dict]) -> list[dict]:
+    """Un message relevé en Discovery qui redit une règle connue n'est pas une ligne de plus : il en devient la preuve
+    (la règle passe « observé » si elle n'était que supposée)."""
+    from atelier.discovery import redaction_regles
+
+    connues = [r for r in regles if r["type"] != "message"]
+    gardees = []
+    for r in regles:
+        cible_id = redaction_regles.regle_correspondante(r["texte"], [(c["id"], c["texte"]) for c in connues]) \
+            if r["type"] == "message" else ""
+        cible = next((c for c in connues if c["id"] == cible_id), None)
+        if not cible:
+            gardees.append(r)
+            continue
+        if cible["statut"] == "supposé":
+            cible["statut"] = "observé"
+        cible["detail"] = (cible["detail"] + f"\nObservé : « {r['texte']} »" + (f" (écran {r['ecran']})" if r["ecran"] else "")).strip()
+        cible.setdefault("aussi", []).append({"id": r["id"], "texte": r["texte"], "source": r["source"], "statut": r["statut"]})
+        cible.setdefault("ids_rattaches", []).append(r["id"])
+    return gardees
 
 
 CONSIGNE_EXPLORATION = """

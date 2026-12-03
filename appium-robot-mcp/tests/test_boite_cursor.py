@@ -391,7 +391,10 @@ def test_arreter_une_demande_en_cours(boite, monkeypatch):
 
     e = boite.deposer("Orpheline", "Prise avant un arrêt de l'atelier.", mode="boite")
     boite._modifier(e["id"], statut="prise", mode="cli")
+    s = boite.deposer("En pause", "Attend une réponse de l'automaticien.", mode="boite")
+    boite._modifier(s["id"], statut="prise", mode="cli", suspendue=True)
     assert boite.reprendre_au_demarrage() == [e["id"]] and boite._statut(e["id"]) == "échouée"
+    assert boite._statut(s["id"]) == "prise"  # en pause sur une question : la réponse la relancera
     assert subprocess  # le module reste utilisé par le lanceur réel
 
 

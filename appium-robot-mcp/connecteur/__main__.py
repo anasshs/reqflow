@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import platform
@@ -32,7 +33,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parents[1]
@@ -88,9 +88,44 @@ class Nuage:
         if self.jeton:
             h["Authorization"] = f"Bearer {self.jeton}"
         data = json.dumps(corps).encode("utf-8") if corps is not None else None
+        if self._persistante():
+            return self._appel_persistant(methode, chemin, data, h, delai)
         req = urllib.request.Request(self.url + chemin, data=data, method=methode, headers=h)
         with urllib.request.urlopen(req, timeout=delai, context=self.tls) as r:  # noqa: S310 — URL de QA Intelligent
             return json.loads(r.read().decode("utf-8") or "null")
+
+    def _persistante(self) -> bool:
+        """Connexion HTTPS gardée ouverte (une par fil) : sans nouvelle poignée de main TLS à chaque réponse rendue.
+        Derrière un proxy d'entreprise (HTTPS_PROXY), urllib garde la main : il sait passer par le proxy."""
+        return self.url.startswith("https://") and not urllib.request.getproxies().get("https")
+
+    def _appel_persistant(self, methode: str, chemin: str, data, h: dict, delai: float):
+        import http.client
+        import urllib.parse
+
+        hote = urllib.parse.urlsplit(self.url)
+        local = self.__dict__.setdefault("_fils", threading.local())
+        for essai in (1, 2):  # connexion fermée par le serveur entre deux appels : on la rouvre une fois
+            cx = getattr(local, "cx", None)
+            if cx is None:
+                cx = local.cx = http.client.HTTPSConnection(hote.hostname, hote.port or 443, timeout=delai,
+                                                            context=self.tls or ssl.create_default_context())
+            cx.timeout = delai
+            if cx.sock is not None:
+                cx.sock.settimeout(delai)
+            try:
+                cx.request(methode, (hote.path or "") + chemin, body=data, headers=h)
+                r = cx.getresponse()
+                contenu = r.read()
+            except (http.client.HTTPException, ConnectionError, ssl.SSLError, OSError) as e:
+                cx.close()
+                local.cx = None
+                if essai == 2 or isinstance(e, TimeoutError):
+                    raise urllib.error.URLError(e) from e
+                continue
+            if r.status >= 400:
+                raise urllib.error.HTTPError(self.url + chemin, r.status, r.reason, r.headers, io.BytesIO(contenu))
+            return json.loads(contenu.decode("utf-8") or "null")
 
 
 def appairer(code: str, url: str, nom: str) -> dict:
@@ -236,16 +271,20 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     atelier.demarrer()
 
     def synchroniser():
-        tour = 0
+        """Envoie ce qui a changé toutes les 5 s, ou tout de suite après une écriture relayée (réveil) ; relit la base
+        toutes les 15 s. Les ouvriers du relais ne l'attendent jamais."""
+        tire = time.monotonic()
         while True:
-            time.sleep(5)
-            tour += 1
+            synchroniser.reveil.wait(5)
+            synchroniser.reveil.clear()
             try:
                 synchro.pousser()
-                if tour % 3 == 0:
+                if time.monotonic() - tire >= 15:
+                    tire = time.monotonic()
                     synchro.tirer()
             except Exception as e:  # noqa: BLE001 — réseau coupé : on réessaie au tour suivant
                 print(f"Synchronisation de la connaissance impossible : {e}", flush=True)
+    synchroniser.reveil = threading.Event()
     threading.Thread(target=synchroniser, daemon=True, name="synchro").start()
     print(f"Connecteur prêt : poste {poste_id}, projet {projet}, relié à {url}. Ctrl+C pour arrêter.", flush=True)
 
@@ -262,46 +301,29 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     publier.dernier = None
     threading.Thread(target=publier, daemon=True, name="appareils").start()
 
-    def traiter(c: dict):
-        debut = time.monotonic()
-        if c["methode"] == "MCP":  # outil MCP relayé par le MCP hébergé : exécuté dans l'atelier de ce poste
-            from atelier.adapters.mcp import heberge
+    from atelier.adapters.mcp import heberge
+    from connecteur.relais import Relais
 
-            d = json.loads(base64.b64decode(c.get("corps") or "") or b"{}")
-            r = heberge.executer_sur_le_poste_local(c["chemin"], d.get("args") or {}, d.get("client") or "")
-            statut, typ, corps = 200, "application/json", json.dumps(r, ensure_ascii=False, default=str).encode("utf-8")
-            print(f"Outil MCP {c['chemin']} → {'ok' if r.get('ok') else 'erreur'} ({time.monotonic() - debut:.1f} s)", flush=True)
-            try:
-                nuage.appel("POST", f"/api/connecteur/commandes/{c['id']}",
-                            {"statut": statut, "type": typ, "corps": base64.b64encode(corps).decode("ascii")}, delai=30)
-                synchro.pousser()
-            except Exception as e:  # noqa: BLE001
-                print(f"Réponse non rendue ({c['chemin']}) : {e}", flush=True)
-            return
-        try:
-            statut, typ, corps = atelier.rejouer(c["methode"], c["chemin"], base64.b64decode(c.get("corps") or ""),
-                                                 c.get("type_contenu") or "")
-        except Exception as e:  # noqa: BLE001
-            statut, typ, corps = 502, "application/json", json.dumps({"detail": f"Poste : {e}"}).encode()
-        try:
-            nuage.appel("POST", f"/api/connecteur/commandes/{c['id']}",
-                        {"statut": statut, "type": typ, "corps": base64.b64encode(corps).decode("ascii")}, delai=30)
-        except Exception as e:  # noqa: BLE001
-            print(f"Réponse non rendue ({c['chemin']}) : {e}", flush=True)
-        if not c["chemin"].startswith("/api/frame.png") or statut >= 400:  # le miroir (toutes les 2 s) n'encombre pas le journal
-            print(f"{c['methode']} {c['chemin']} → {statut} ({time.monotonic() - debut:.1f} s)", flush=True)
-        if c["methode"] != "GET" and statut < 400:
-            try:
-                synchro.pousser()  # ce que l'écriture a changé part tout de suite à la base
-            except Exception as e:  # noqa: BLE001
-                print(f"Synchronisation de la connaissance impossible : {e}", flush=True)
+    relais = Relais(nuage, atelier.rejouer, heberge.executer_sur_le_poste_local, apres_ecriture=synchroniser.reveil.set,
+                    journal=lambda m: print(m, flush=True))
 
-    pool = ThreadPoolExecutor(4, thread_name_prefix="demande")
+    def bilan():
+        while True:
+            time.sleep(60)
+            st = relais.stats
+            print(relais.bilan() + (f" ; prise : {st.get('prises', 0)} appels, moy. {st.get('prise_s', 0) / max(1, st.get('prises', 0)):.2f} s"), flush=True)
+    threading.Thread(target=bilan, daemon=True, name="bilan-relais").start()
+
     pause = 1.0
     while True:
         try:
-            for c in nuage.appel("GET", "/api/connecteur/commandes?attente=20")["commandes"]:
-                pool.submit(traiter, c)
+            debut = time.monotonic()
+            lot = nuage.appel("GET", "/api/connecteur/commandes?attente=20&maximum=40")["commandes"]
+            if lot:
+                relais.stats["prises"] = relais.stats.get("prises", 0) + 1
+                relais.stats["prise_s"] = relais.stats.get("prise_s", 0.0) + (time.monotonic() - debut)
+            for c in lot:
+                relais.recevoir(c)
             pause = 1.0
         except urllib.error.HTTPError as e:
             if e.code == 401:

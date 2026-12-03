@@ -18,6 +18,9 @@ class FausseBase:
         return [{"cle": k[2], "version": v["version"], "doc": v["doc"]} for k, v in sorted(self.docs.items())
                 if k[0] == projet and k[1] == collection]
 
+    def lire_docs(self, projet, cles, collection=stockage.COLLECTION):
+        return [x for x in self.lister(projet, collection) if x["cle"] in set(cles)]
+
     def inserer(self, projet, cle, doc, par, collection=stockage.COLLECTION):
         if (projet, collection, cle) in self.docs:
             raise stockage.Conflit(cle)

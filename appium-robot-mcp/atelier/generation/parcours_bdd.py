@@ -485,6 +485,16 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
             profil_donnees = ref_donnees.contexte(session).get("profil", "")
     except Exception:  # noqa: BLE001 — référentiel illisible : le brouillon reste générique
         noms, utilisees = {}, {}
+    # chemin d'écrans donné sans parcours : rattaché au parcours utilisateur qui contient ces écrans (compté sur la page
+    # Parcours, jeu de données du parcours) ; aucun rattachement si personne ne les contient ou en cas d'égalité
+    rattache = "" if (parcours or session) else parcours_des_ecrans(ids)
+    if rattache and not profil_donnees:
+        try:
+            from atelier.discovery import parcours_utilisateur as pu
+
+            profil_donnees = pu._lire(rattache).get("profil_donnees") or ""
+        except (KeyError, ValueError):
+            pass
     fideles = []
     if session:  # le déroulé réel de la session plutôt que le chemin de la carte
         fideles, av = etapes_de_session(session, plat, noms)
@@ -571,7 +581,7 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
 
     m = {"langue": "fr", "feature": titre, "module": rangement.module_des_ecrans([e["id"] for e in seq]), "description": description,
          "application": carte.app_courante() or "",
-         "contexte": [], "tags": [], "source": f"discovery ({source})", "parcours": parcours, "session": session, "titre": titre, "jdd": profil_donnees.upper() if profil_donnees and m_jdd_connu(profil_donnees) else "", "statut": "brouillon",
+         "contexte": [], "tags": [], "source": f"discovery ({source})", "parcours": parcours or rattache, "session": session, "titre": titre, "jdd": profil_donnees.upper() if profil_donnees and m_jdd_connu(profil_donnees) else "", "statut": "brouillon",
          **({"profil_donnees": profil_donnees} if profil_donnees else {}),
          "scenarios": [{"id": bdd._id(), "nom": titre, "type": "principal", "tags": tags, "depuis": "", "etapes": etapes}]}
     existant = deja_couvert(etapes, m["application"], profil_donnees)
@@ -596,6 +606,92 @@ def brouillon(ecrans: list[str] | None = None, parcours: str = "", session: str 
             "avertissements": avertissements, "controles": bdd.controles(m)}
 
 
+def parcours_des_ecrans(ids: list[str]) -> str:
+    """Parcours utilisateur (« PU-… ») auquel appartient un chemin d'écrans : celui qui en contient le plus (au moins la
+    moitié) ; à égalité, le plus précis (le moins d'écrans). Vide si aucun ne convient ou si deux restent ex aequo."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    voulus = {i for i in ids or [] if i}
+    if not voulus:
+        return ""
+    notes = []
+    for p in pu.lister():
+        try:
+            e = set(pu._lire(p["id"]).get("ecrans") or [])
+        except (KeyError, ValueError):
+            continue
+        if voulus & e:
+            notes.append((len(voulus & e), -len(e), p["id"]))
+    if not notes:
+        return ""
+    notes.sort(reverse=True)
+    n, taille, pid = notes[0]
+    if n * 2 < len(voulus) or (len(notes) > 1 and notes[1][:2] == (n, taille)):
+        return ""
+    return pid
+
+
+def parcours_du_jdd(jeu: str) -> str:
+    """Parcours utilisateur dont le profil de données est ce jeu (le jeu des tests porte le nom du profil) ; vide si aucun
+    ou plusieurs."""
+    from atelier.discovery import parcours_utilisateur as pu
+
+    if not jeu:
+        return ""
+    l = []
+    for p in pu.lister():
+        try:
+            if str(pu._lire(p["id"]).get("profil_donnees") or "").upper() == jeu.upper():
+                l.append(p["id"])
+        except (KeyError, ValueError):
+            continue
+    return l[0] if len(l) == 1 else ""
+
+
+def parcours_du_titre(titre: str) -> str:
+    """Parcours utilisateur dont le nom figure dans le titre du scénario (« Virement refusé… » → Virement) ; vide si
+    aucun ou plusieurs."""
+    import unicodedata
+
+    from atelier.discovery import parcours_utilisateur as pu
+
+    plat = lambda x: unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().casefold()  # noqa: E731
+    t = plat(titre)
+    l = [p["id"] for p in pu.lister() if p.get("nom") and re.search(r"\b" + re.escape(plat(p["nom"])) + r"\b", t)]
+    return l[0] if len(l) == 1 else ""
+
+
+def rattacher_orphelins(ecrire: bool = True) -> list[dict]:
+    """Scénarios BDD créés depuis un chemin d'écrans sans parcours (avant ce rattachement automatique) : rattachés au
+    parcours qui contient leurs écrans, et au jeu de données de ce parcours s'ils utilisent des données sans en avoir."""
+    out = []
+    for b in bdd.lister():
+        m = bdd.charger(b["cle"]) or {}
+        if m.get("parcours") or m.get("session"):
+            continue
+        ids = [e.get("ecran") for s in m.get("scenarios") or [] for e in s.get("etapes") or []]
+        try:
+            from atelier.discovery import carte
+
+            ids = [carte.ecran(i)["id"] for i in dict.fromkeys(ids) if i]
+        except Exception:  # noqa: BLE001 — écran disparu de la carte : ignoré
+            ids = [i for i in ids if i]
+        pid = (parcours_des_ecrans(ids) or parcours_du_jdd(m.get("jdd") or m.get("profil_donnees") or "")
+               or parcours_du_titre(m.get("titre") or m.get("feature") or ""))
+        if not pid:
+            continue
+        r = {"cle": m["cle"], "parcours": pid}
+        if ecrire:
+            m["parcours"] = pid
+            bdd.sauver(m, auteur="atelier")
+            jeu = jdd_du_scenario(m)
+            if jeu:
+                bdd.associer_jdd(m["cle"], jeu)
+                r["jdd"] = jeu
+        out.append(r)
+    return out
+
+
 def parcours_du_scenario(m: dict) -> str:
     """Identifiant du parcours d'un scénario BDD : « PU-… » (brouillon de session) ou le nœud « parcours:… » (MBT)."""
     from atelier.discovery import parcours_utilisateur as pu
@@ -613,7 +709,9 @@ def jdd_du_scenario(m: dict) -> str:
     parcours, écrit dans data/jdd depuis le profil). Vide s'il n'y en a pas ou si le scénario n'utilise aucune donnée."""
     from atelier.discovery import donnees
 
-    if m.get("jdd") or not any(e.get("variable") or e.get("jdd") for s in m.get("scenarios") or [] for e in s.get("etapes") or []):
+    if m.get("jdd"):
+        return ""
+    if not any(e.get("variable") or e.get("jdd") for s in m.get("scenarios") or [] for e in s.get("etapes") or [])             and not bdd.etapes_avec_donnees(m):  # « … avec la donnée CLE » écrit en clair dans l'étape compte aussi
         return ""
     pid = parcours_du_scenario(m)
     if not pid:

@@ -58,6 +58,12 @@ def proposer(nature: str, libelle: str, ecran: str = "", description: str = "", 
     libelle = (libelle or "").strip()
     if not libelle and nature != "lien_exigence":
         raise ValueError("Libellé obligatoire.")
+    type_noeud = nature
+    if nature == "regle":  # une idée de test ou une question est refusée ; une anomalie constatée n'est pas une règle
+        from atelier.discovery import redaction_regles
+
+        if redaction_regles.nature_proposee(libelle, description) == "anomalie":
+            type_noeud = "bug"
     sid, source = _contexte(agent)
     e = carte.ecran(ecran) if ecran else None
     if nature in ("nom_ecran", "lien_exigence") and not e:
@@ -84,18 +90,22 @@ def proposer(nature: str, libelle: str, ecran: str = "", description: str = "", 
         r = declarations.ajouter_relation(f"{x['type']}:{cle}", nid_ecran, "impacte", auteur="ia", source=source)
         out.update(id=r["id"])
     else:
-        nid = f"{nature}:{_slug(libelle)}"
+        nid = f"bug:obs-{_slug(libelle)}" if type_noeud == "bug" else f"{nature}:{_slug(libelle)}"
+        props = {"origine": agent, "session": sid, "source_libelle": source, "ecran": e["id"] if e else ""}
+        if type_noeud == "bug":
+            props.update(qualification="anomalie constatée en Discovery, à qualifier", proposee_comme="regle")
+            out["nature"] = "anomalie"
+            out["note"] = "Comportement anormal : déposé comme anomalie à qualifier, pas comme règle."
         try:
-            declarations.ajouter_noeud(nid, nature, libelle[:150], description=description[:1000],
-                                       proprietes={"origine": agent, "session": sid, "source_libelle": source, "ecran": e["id"] if e else ""},
+            declarations.ajouter_noeud(nid, type_noeud, libelle[:150], description=description[:1000], proprietes=props,
                                        auteur="ia")
         except FileExistsError:
             pass  # déjà proposé : on ajoute seulement le lien à l'écran
         if e:
-            de, vers = (nid, nid_ecran) if nature in CONTIENT_ECRAN else (nid_ecran, nid)
+            de, vers = (nid, nid_ecran) if nature in CONTIENT_ECRAN or type_noeud == "bug" else (nid_ecran, nid)
             try:
-                declarations.ajouter_relation(de, vers, "contient", auteur="ia", source=source)
-            except PermissionError:
+                declarations.ajouter_relation(de, vers, "concerne" if type_noeud == "bug" else "contient", auteur="ia", source=source)
+            except (PermissionError, ValueError):
                 pass
         out.update(id=nid)
     if sid:

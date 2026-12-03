@@ -91,7 +91,8 @@ def test_poste_hors_ligne_traitement_habituel(cloud):
 def test_chemins_relayes():
     assert ph.relaye("/api/discovery/agir") and ph.relaye("/api/qaflow/session/S1") and ph.relaye("/api/ecran/point")
     assert ph.relaye("/api/devices") and ph.relaye("/api/run/arreter") and ph.relaye("/api/executions/123")
-    assert not ph.relaye("/api/qaflow/parcours") and not ph.relaye("/api/devicesX") and not ph.relaye("/api/agentX")
+    # liste des parcours : relayée (ses chiffres viennent du dépôt Robot du poste) ; poste hors ligne : servie par le cloud
+    assert ph.relaye("/api/qaflow/parcours") and not ph.relaye("/api/devicesX") and not ph.relaye("/api/agentX")
 
 
 def test_parcours_us_et_agent_relayes():
@@ -325,7 +326,7 @@ def test_donnees_de_test_relayees_au_poste():
               "/api/kanban/parcours/PU-1/donnee", "/api/donnees/propositions", "/api/donnees-tests", "/api/jdd",
               "/api/jdd/recette", "/api/jdd-variantes", "/api/discovery/donnees"):
         assert ph.relaye(c), c
-    for c in ("/api/qaflow/parcours/PU-virement", "/api/kanban/parcours/PU-1/enrichir", "/api/qaflow/parcours"):
+    for c in ("/api/kanban/parcours/PU-1/enrichir",):
         assert not ph.relaye(c), c
 
 
@@ -338,3 +339,29 @@ def test_referentiel_des_donnees_a_cote_des_jeux(tmp_path, monkeypatch):
     assert donnees._def_dir() == tmp_path / "Automatisation" / "data" / "discovery"
     (tmp_path / "data" / "discovery").mkdir(parents=True)  # référentiel rangé avant le dossier Automatisation
     assert donnees._def_dir() == tmp_path / "data" / "discovery"
+
+
+def test_demandes_a_l_agent_relayees_au_poste():
+    # l'agent et son réglage sont sur le poste : exécutées par le serveur, ces demandes partiraient vers le chat de Cursor
+    for c in ("/api/qaflow/parcours/PU-virement/deroule/ia", "/api/qaflow/parcours/PU-virement/explorer",
+              "/api/qaflow/parcours/PU-virement/mbt/ia", "/api/mbt/ia", "/api/graphes/ia", "/api/discovery/correlation/ia",
+              "/api/redondances/ia", "/api/bdd/CLE-1/keywords-ia", "/api/bdd/CLE-1/ia", "/api/echecs/ia",
+              "/api/releases/R1/interpreter", "/api/automatisation/lancer", "/api/intelligence/analyser-jira",
+              "/api/qaflow/questions", "/api/qaflow/questions/Q-1/repondre", "/api/qaflow/decisions"):
+        assert ph.relaye(c), c
+    for c in ("/api/discovery/cadrage", "/api/bdd/CLE-1"):
+        assert ph.relaye(c) == c.startswith("/api/discovery"), c
+    assert ph.relaye("/api/qaflow/parcours/PU-virement")  # fiche : jeu de données lu sur le poste
+
+
+def test_ecritures_prises_avant_les_lectures():
+    t = ph.TablesMemoire() if hasattr(ph, "TablesMemoire") else None
+    if t is None:
+        import pytest
+        pytest.skip("pas de tables en mémoire")
+    for i in range(20):
+        ph.deposer(t, "P1", "GET", f"/api/mcp/activite?{i}")
+    ph.deposer(t, "P1", "POST", "/api/qaflow/questions/Q-1/repondre", b"{}", "application/json")
+    pris = ph.prendre(t, "P1")
+    assert pris[0]["methode"] == "POST" and len(pris) == 21  # une seule mise à jour pour toutes
+    assert len(ph.prendre(t, "P1", maximum=5)) == 0

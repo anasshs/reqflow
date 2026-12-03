@@ -9,7 +9,7 @@ from pathlib import Path
 NATURE = {
     # session et actions sur le device / navigateur
     **dict.fromkeys(["list_devices", "screenshot", "get_screen_elements", "element_at", "get_page_source", "check_locator", "wait_for", "locator_robustesse"], "L"),
-    **dict.fromkeys(["start_session", "stop_session", "open_url", "tap", "type_text", "swipe", "press_back", "goto_screen", "explore",
+    **dict.fromkeys(["start_session", "stop_session", "open_url", "tap", "type_text", "type_on_keypad", "swipe", "press_back", "goto_screen", "explore",
                      "stop_exploration"], "A"),
     # carte et locators
     **dict.fromkeys(["map_apps", "list_screens", "screen_info", "map_tags_report"], "L"),
@@ -47,7 +47,7 @@ NATURE = {
                      "studio_factoriser_keywords"], "É"),
     "studio_soumettre_revue": "P",
     # TNR : conventions lues, publication par demande validée
-    "tnr_conventions": "L", "tnr_demander_publication": "X",
+    "tnr_conventions": "L", "atelier_demande_impact": "L", "tnr_demander_publication": "X",
     # V2
     **dict.fromkeys(["parcours_lister", "parcours_etat", "cursor_regles", "coverage_ui", "test_design_doublons", "knowledge_entites",
                      "failure_connaissance", "agent_annoncer", "test_design_cas_us", "test_design_doublons_a_juger",
@@ -71,7 +71,7 @@ def _outils() -> dict:
 def test_chaque_outil_est_classe():
     o = _outils()
     assert set(o) == set(NATURE), f"non classés : {sorted(set(o) - set(NATURE))} ; disparus : {sorted(set(NATURE) - set(o))}"
-    assert len(o) == 136  # + atelier_question, atelier_reponse ; + discovery_verifier (condition d'arrêt d'un parcours) ; + discovery_etape_predefinie (SMS par adb) ; + porter_vers_kotlin ; + 2 points d'entrée (perimetre_automatisation, automatiser_perimetre) ; + 2 technologies (technologies_disponibles, studio_plan_automatisation) ; + 2 maintenance (maintenance_modifier_bdd, maintenance_rapporter) ; + discovery_donnee_proposer (données proposées par l'agent) ; + 4 Model-Based Testing + run_tests + 2 TNR
+    assert len(o) == 138  # + atelier_demande_impact ; + type_on_keypad ; + atelier_question, atelier_reponse ; + discovery_verifier (condition d'arrêt d'un parcours) ; + discovery_etape_predefinie (SMS par adb) ; + porter_vers_kotlin ; + 2 points d'entrée (perimetre_automatisation, automatiser_perimetre) ; + 2 technologies (technologies_disponibles, studio_plan_automatisation) ; + 2 maintenance (maintenance_modifier_bdd, maintenance_rapporter) ; + discovery_donnee_proposer (données proposées par l'agent) ; + 4 Model-Based Testing + run_tests + 2 TNR
 
 
 def test_ecritures_externes_par_demande():

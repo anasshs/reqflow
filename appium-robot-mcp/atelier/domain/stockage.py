@@ -114,6 +114,16 @@ class Supabase:
                 return out
             debut += page
 
+    def lire_docs(self, projet: str, cles: list[str], collection: str = COLLECTION) -> list[dict]:
+        """Texte de quelques fichiers seulement (cle, version, doc) : la synchronisation ne relit que ce qui a changé."""
+        out = []
+        for i in range(0, len(cles or []), 50):
+            liste = ",".join('"' + str(c).replace("\\", "\\\\").replace('"', '\\"') + '"' for c in cles[i:i + 50])
+            q = urllib.parse.urlencode({"select": "cle,version,doc", "projet_id": f"eq.{projet}", "collection": f"eq.{collection}",
+                                        "cle": f"in.({liste})"})
+            out += self._appel("GET", f"/rest/v1/documents?{q}") or []
+        return out
+
     def inserer(self, projet: str, cle: str, doc: dict, par: str, collection: str = COLLECTION) -> int:
         self._appel("POST", "/rest/v1/documents", [{"projet_id": projet, "collection": collection, "cle": cle, "doc": doc,
                                                     "version": 1, "modifie_par": par}], entetes={"Prefer": "return=minimal"})

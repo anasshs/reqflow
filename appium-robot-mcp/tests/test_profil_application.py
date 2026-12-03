@@ -442,11 +442,12 @@ def test_fin_de_demande_signale_les_tests_impactes_non_rejoues(projet, monkeypat
 
     d = boite_cursor.deposer("Automatiser", "Automatise mbt_panier_1.", [], mode="boite")
     boite_cursor._modifier(d["id"], statut="prise")
-    monkeypatch.setattr(qaflow, "impactes_de_la_demande", lambda texte: [{"nom": "Panier vide", "id": "s.robot::B"}])
+    monkeypatch.setattr(boite_cursor, "ecart_existant", lambda d: {"photo": True, "existant_modifie": [], "a_rejouer_par_agent": [],
+                        "a_rejouer_par_vous": [{"nom": "Panier vide", "id": "s.robot::B", "raison": "tagué sensible"}]})
     r = boite_cursor.terminer(d["id"], "Test automatisé et vérifié.")
     assert r["tests_impactes_non_rejoues"] == ["Panier vide"]
     fini = next(x for x in boite_cursor._lire() if x["id"] == d["id"])
-    assert "1 autre(s) test(s)" in fini["resultat"] and "Panier vide" in fini["resultat"]
+    assert "à rejouer par vous" in fini["resultat"] and "Panier vide" in fini["resultat"]
 
 
 def test_ecran_mobile_reconnu_par_son_repere(projet):

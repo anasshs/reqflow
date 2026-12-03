@@ -143,11 +143,8 @@ def qaflow_parcours():
     return moteur(qaflow.parcours)
 
 
-@app.get("/api/qaflow/parcours/{pid}")
-def qaflow_parcours_detail(pid: str):
-    from atelier.intelligence import qaflow
-
-    return moteur(qaflow.parcours_detail, pid)
+# Fiche d'un parcours (/api/qaflow/parcours/{pid}) : pas de route ici. Poste en ligne : relayée au poste (son jeu de
+# données et ses contrôles se lisent dans le référentiel local) ; sinon, route de l'atelier sur le miroir.
 
 
 # --------------------------------------------------------------------------- connecteur du poste (phase 2)
@@ -209,17 +206,20 @@ async def connecteur_appairer(request: Request) -> dict:
 
 
 @app.get("/api/connecteur/commandes")
-def connecteur_commandes(request: Request, attente: float = 20.0) -> dict:
+def connecteur_commandes(request: Request, attente: float = 20.0, maximum: int = 40) -> dict:
     """Demandes à rejouer sur le poste ; attend jusqu'à `attente` s qu'il en arrive une (appel long, sortant)."""
     from atelier.domain import postes_heberges
 
     p = _poste(request)
     fin = time.monotonic() + max(0.0, min(attente, 25.0))
+    premier = True
     while True:
-        c = _base(postes_heberges.prendre, tables(), p["id"])
+        # « vu » une fois par appel long (pas à chaque tour) : une écriture de moins dans la base toutes les 0,25 s
+        c = _base(postes_heberges.prendre, tables(), p["id"], max(1, min(int(maximum or 40), 100)), premier)
+        premier = False
         if c or time.monotonic() >= fin:
             return {"poste": p["id"], "commandes": c}
-        time.sleep(0.5)
+        time.sleep(0.25)
 
 
 @app.post("/api/connecteur/appareils")
@@ -229,6 +229,18 @@ async def connecteur_appareils(request: Request) -> dict:
     p = _poste(request)
     n = _base(postes_heberges.publier_appareils, tables(), p["id"], (await request.json()) or {})
     return {"ok": True, "appareils": n}
+
+
+@app.post("/api/connecteur/reponses")
+async def connecteur_reponses(request: Request) -> dict:
+    """Réponses regroupées du connecteur (une liste {id, statut, type, corps}) : un seul appel pour plusieurs demandes."""
+    import anyio
+
+    from atelier.domain import postes_heberges
+
+    p = _poste(request)
+    b = await request.json()
+    return await anyio.to_thread.run_sync(lambda: _base(postes_heberges.repondre_lot, tables(), p["id"], b.get("reponses") or []))
 
 
 @app.post("/api/connecteur/commandes/{cid}")
@@ -329,6 +341,10 @@ async def connecteur_base(request: Request) -> dict:
     projet = await anyio.to_thread.run_sync(projet_actif)
     a.pop("collection", None)
     a.pop("colonnes", None)
+    if op == "versions":  # liste légère (clé, version) : la synchronisation ne relit le texte que de ce qui a changé
+        op, a["colonnes"] = "lister", "cle,version"
+    if op == "lire_docs":
+        a["cles"] = [str(c) for c in a.get("cles") or [] if stockage.dans_le_perimetre(str(c)) and ".." not in str(c).split("/")][:200]
     a["projet"] = projet
     if op in ("inserer", "mettre_a_jour", "historiser"):
         a["par"] = f"connecteur:{p['nom']}"[:80]
@@ -363,6 +379,9 @@ async def connecteur_base(request: Request) -> dict:
     return {"projet": projet, "resultat": r}
 
 
+_POSTE_VU: dict = {}
+
+
 async def relayer(scope, receive, send) -> bool:
     """Demande d'un chemin du poste quand un poste est en ligne : déposée pour le connecteur, réponse attendue puis
     renvoyée telle quelle. Faux si aucun poste n'est en ligne (le chemin suit alors son traitement habituel)."""
@@ -372,8 +391,12 @@ async def relayer(scope, receive, send) -> bool:
 
     if not postes_heberges.relaye(scope["path"]) or not supabase_configure():
         return False
+    t0 = time.monotonic()
     try:
-        poste = await anyio.to_thread.run_sync(lambda: postes_heberges.poste_en_ligne(tables()))
+        poste = _POSTE_VU.get("poste") if time.monotonic() - _POSTE_VU.get("t", 0) < 5 else None
+        if not poste:  # le poste en ligne est relu au plus toutes les 5 s par instance : une lecture de base de moins par page
+            poste = await anyio.to_thread.run_sync(lambda: postes_heberges.poste_en_ligne(tables()))
+            _POSTE_VU.update(t=time.monotonic(), poste=poste)
     except Exception:  # noqa: BLE001 — base injoignable ou tables absentes : traitement habituel du chemin
         return False
     if not poste:
@@ -387,9 +410,12 @@ async def relayer(scope, receive, send) -> bool:
     chemin = scope["path"] + (("?" + scope["query_string"].decode("latin-1")) if scope.get("query_string") else "")
     entetes = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
     try:
+        t1 = time.monotonic()
         cid = await anyio.to_thread.run_sync(lambda: postes_heberges.deposer(
             tables(), poste["id"], scope["method"], chemin, corps, entetes.get("content-type", "")))
+        t2 = time.monotonic()
         r = await anyio.to_thread.run_sync(lambda: postes_heberges.attendre(tables(), cid))
+        t3 = time.monotonic()
     except RuntimeError as e:
         await JSONResponse({"detail": f"Base : {e}"}, status_code=503)(scope, receive, send)
         return True
@@ -398,8 +424,9 @@ async def relayer(scope, receive, send) -> bool:
         return True
     from starlette.responses import Response
 
+    duree = f"poste;dur={(t1 - t0) * 1000:.0f}, depot;dur={(t2 - t1) * 1000:.0f}, attente;dur={(t3 - t2) * 1000:.0f}"
     await Response(r["corps"], status_code=r["statut"], media_type=r["type"],
-                   headers={"X-Poste": poste["id"], "Cache-Control": "no-store"})(scope, receive, send)
+                   headers={"X-Poste": poste["id"], "Cache-Control": "no-store", "Server-Timing": duree})(scope, receive, send)
     return True
 
 

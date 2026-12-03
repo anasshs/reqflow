@@ -84,14 +84,22 @@ def _sections_communes(lignes: list[str]) -> list[str]:
     """Lignes utiles des sections *** Settings *** et *** Variables *** d'un fichier Robot."""
     import re
 
-    out, dedans = [], False
+    out, dedans, doc = [], False, False
     for x in lignes:
         m = re.match(r"\s*\*+\s*([A-Za-z ]+?)\s*\*", x)
         if m:
             dedans = m.group(1).strip().lower() in ("settings", "setting", "variables", "variable")
             continue
-        if dedans and x.strip() and not x.lstrip().startswith("#"):
-            out.append(x.rstrip())
+        if not dedans or not x.strip() or x.lstrip().startswith("#"):
+            continue
+        # la documentation d'un fichier (et ses lignes « ... ») ne change pas ce que le test exécute
+        if re.match(r"(?i)(documentation|metadata)\s", x):
+            doc = True
+            continue
+        if doc and x.startswith("..."):
+            continue
+        doc = False
+        out.append(x.rstrip())
     return out
 
 

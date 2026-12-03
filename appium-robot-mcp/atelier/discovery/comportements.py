@@ -61,21 +61,62 @@ def comparer(avant: list[dict], apres: list[dict], action: str = "") -> list[dic
     return out
 
 
-def proposer_regles(comportements: list[dict], ecran: str = "") -> list[str]:
-    """Chaque message observé devient une règle proposée (déduite, à valider) ; une règle rejetée n'est jamais
-    reproposée. Renvoie les identifiants créés."""
+def _regles_connues() -> list[tuple[str, str, str, dict]]:
+    """Règles déjà au graphe (hors messages observés) : (id, texte, statut, propriétés)."""
+    try:
+        from atelier.discovery import connaissance
+
+        g = connaissance.construire()
+    except Exception:  # noqa: BLE001
+        return []
+    return [(i, " ".join(str(n.libelle or "").split()), n.statut, dict(n.proprietes or {}))
+            for i, n in g.noeuds.items() if n.type == "regle" and not i.startswith("regle:obs_") and n.libelle]
+
+
+def _ajouter_preuve(rid: str, statut: str, props: dict, message: str, ecran: str, action: str) -> bool:
+    """Le message observé devient une preuve de la règle connue (jamais un doublon). Une règle validée n'est pas
+    retouchée par la machine : elle est déjà acquise."""
+    from datetime import datetime
+
     from atelier.domain import declarations
 
-    crees = []
+    obs = [o for o in props.get("observations") or [] if isinstance(o, dict)]
+    if any(o.get("message") == message and o.get("ecran", "") == ecran for o in obs):
+        return True
+    obs.append({"message": message, "ecran": ecran, "action": action, "date": datetime.now().isoformat(timespec="seconds"),
+                "source": "observé pendant la Discovery"})
+    props = {k: v for k, v in props.items() if k not in ("description", "annote")}
+    try:
+        declarations.modifier_noeud(rid, statut, auteur="ia", proprietes={**props, "observations": obs[-10:]})
+        return True
+    except PermissionError:
+        return statut == "validé"
+
+
+def proposer_regles(comportements: list[dict], ecran: str = "") -> list[str]:
+    """Chaque message observé qui énonce un comportement devient une règle proposée (déduite, à valider), rédigée en
+    phrase fonctionnelle. Questions, titres et libellés de boutons sont ignorés ; un message qui redit une règle connue
+    devient sa preuve. Une règle rejetée n'est jamais reproposée. Renvoie les identifiants créés."""
+    from atelier.discovery import redaction_regles
+    from atelier.domain import declarations
+
+    crees, connues = [], None
     for c in comportements:
-        if c["type"] != "message":
+        if c["type"] != "message" or not redaction_regles.est_regle_observable(c["detail"]):
             continue
+        if connues is None:
+            connues = _regles_connues()
+        cible = redaction_regles.regle_correspondante(c["detail"], [(i, t) for i, t, _, _ in connues])
+        if cible:
+            _, _, st, props = next(x for x in connues if x[0] == cible)
+            if _ajouter_preuve(cible, st, props, c["detail"], ecran, c.get("action", "")):
+                continue
         rid = "regle:obs_" + hashlib.sha1(f"{ecran}|{c['detail']}".encode()).hexdigest()[:10]
         try:
-            declarations.ajouter_noeud(rid, "regle", c["detail"][:120],
-                                       description=f"Message observé pendant une session Discovery après « {c.get('action') or 'action'} ».",
+            declarations.ajouter_noeud(rid, "regle", redaction_regles.phrase_observee(c["detail"], ecran, c.get("action", ""))[:220],
+                                       description=f"Message observé pendant une session Discovery : « {c['detail']} ».",
                                        proprietes={"origine": "discovery", "ecran": ecran, "action": c.get("action", ""),
-                                                   "source_libelle": "observé pendant la Discovery"},
+                                                   "message": c["detail"], "source_libelle": "observé pendant la Discovery"},
                                        auteur="ia")
             crees.append(rid)
         except (FileExistsError, PermissionError):
