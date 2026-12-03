@@ -43,6 +43,8 @@ LANCEURS = {
                                '"%~dp0python\\python.exe" -m connecteur %*\r\npause\r\n',
     "Appairer.cmd": '@echo off\r\n' + UTF8 + 'set /p CODE=Code d\'appairage (cree sur la page Connecteur du site) : \r\n'
                     '"%~dp0python\\python.exe" -m connecteur appairer %CODE%\r\npause\r\n',
+    "Preparer-le-poste.cmd": '@echo off\r\n' + UTF8 + 'title QA Intelligent - preparer le poste\r\n'
+                             '"%~dp0python\\python.exe" -m connecteur poste\r\n',
     "Claude-Workspace-QA.cmd": '@echo off\r\n' + UTF8 + '"%~dp0python\\python.exe" -m connecteur claude\r\n',
 }
 

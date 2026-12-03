@@ -4,6 +4,7 @@
     python -m connecteur [--projet DOSSIER] [--port 8775]
     python -m connecteur preparer [--workspace DOSSIER]   # crée Workspace-QA (CLAUDE.md, .mcp.json) ; installeur
     python -m connecteur claude               # ouvre Claude Code dans Workspace-QA
+    python -m connecteur poste                # assistant « Préparer le poste » (Node, Appium, Java, adb, Claude…)
     python -m connecteur brancher-claude      # déclare aussi le MCP hébergé à Claude Code hors de Workspace-QA
     python -m connecteur entetes              # en-tête d'accès au MCP hébergé (appelé par Claude Code, pas par toi)
 
@@ -343,7 +344,7 @@ def brancher_claude(url: str, portee: str = "local") -> None:
 def main(argv=None) -> None:
     a = argparse.ArgumentParser(prog="python -m connecteur", description="Connecteur QA Intelligent (poste ↔ hébergé)")
     a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer", "entetes", "brancher-claude",
-                                                                 "preparer", "claude"))
+                                                                 "preparer", "claude", "poste"))
     a.add_argument("code", nargs="?", default="")
     a.add_argument("--url", default="")
     a.add_argument("--nom", default="")
@@ -361,6 +362,13 @@ def main(argv=None) -> None:
     if o.workspace:
         c = {**c, "workspace": str(Path(o.workspace).expanduser().resolve())}
         ecrire_config(c)
+    if o.action == "poste":
+        from connecteur import page_poste, poste
+
+        def ecrire_profils(p):
+            ecrire_config({**lire_config(), "profils": p})
+
+        return page_poste.servir(lambda: lire_config().get("profils") or list(poste.PROFILS_DEFAUT), ecrire_profils)
     if o.action == "preparer":
         print(f"Workspace-QA prêt : {preparer_workspace(url)}")
         return
