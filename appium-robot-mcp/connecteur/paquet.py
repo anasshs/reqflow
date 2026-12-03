@@ -7,7 +7,7 @@
 
 Le paquet se suffit à lui-même : un Python embarqué (aucune installation de Python sur le poste) avec les dépendances
 de l'atelier déjà dedans, le code (connecteur + atelier, sans les tests, le site hébergé ni les environnements), et les
-lanceurs. L'installeur (Inno Setup, étape 3) le copie dans %LOCALAPPDATA%\\QA Intelligent\\programme.
+lanceurs. L'installeur (Inno Setup, étape 3) le copie dans %LOCALAPPDATA%\\QA Intelligent.
 
     QA-Intelligent-<version>/
       python/          Python embarqué + Lib/site-packages (dépendances de requirements.txt, sans les outils de test)

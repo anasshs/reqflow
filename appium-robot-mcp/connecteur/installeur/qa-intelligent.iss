@@ -2,9 +2,10 @@
 ; Compilé par « python connecteur/paquet.py ... --exe » (ISCC /DVersion=... /DSource=dist\QA-Intelligent-<version>).
 ;
 ; - Sans droits administrateur : tout va dans le compte de l'utilisateur.
-;     programme : %LOCALAPPDATA%\QA Intelligent\programme (remplacé à chaque mise à jour)
+;     programme : %LOCALAPPDATA%\QA Intelligent (python\, programme\, lanceurs ; remplacés à chaque mise à jour)
 ;     travail   : Workspace-QA, choisi dans l'assistant (défaut %USERPROFILE%\Workspace-QA, hors de Documents / OneDrive)
 ; - À la fin : Workspace-QA préparé (CLAUDE.md, .mcp.json) puis, si la case reste cochée, l'assistant « Préparer le poste ».
+; - Silencieux : QA-Intelligent-Setup.exe /VERYSILENT /WORKSPACE="D:\Workspace-QA" /TASKS=""
 ; - Désinstaller retire le programme ; Workspace-QA (le travail) et les réglages du poste sont gardés.
 
 #ifndef Version
@@ -20,7 +21,7 @@ AppName=QA Intelligent
 AppVersion={#Version}
 AppVerName=QA Intelligent {#Version}
 AppPublisher=QA Intelligent
-DefaultDirName={localappdata}\QA Intelligent\programme
+DefaultDirName={localappdata}\QA Intelligent
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -82,7 +83,9 @@ begin
     False, '');
   PageWorkspace.Add('');
   // mise à jour : le dossier choisi la première fois est repris
-  PageWorkspace.Values[0] := GetPreviousData('Workspace', ExpandConstant('{%USERPROFILE}\Workspace-QA'));
+  // /WORKSPACE=<dossier> en ligne de commande (installation silencieuse par le service informatique)
+  PageWorkspace.Values[0] := ExpandConstant('{param:WORKSPACE|' +
+    GetPreviousData('Workspace', ExpandConstant('{%USERPROFILE}\Workspace-QA')) + '}');
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);

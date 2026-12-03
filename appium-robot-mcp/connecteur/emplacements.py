@@ -1,7 +1,7 @@
 """Où le connecteur range ses affaires sur le poste.
 
 - programme : le code (connecteur + atelier) et son Python, là où l'installeur l'a posé (Windows :
-  %LOCALAPPDATA%\\QA Intelligent\\programme). Remplacé à chaque mise à jour : on n'y écrit jamais le travail.
+  %LOCALAPPDATA%\\QA Intelligent : python\\, programme\\, lanceurs). Remplacé à chaque mise à jour : on n'y écrit jamais le travail.
 - données du poste : configuration (adresse du site, identifiant du poste), réglages de l'atelier du connecteur
   (Windows : %LOCALAPPDATA%\\QA Intelligent\\donnees). Jamais de secret : le jeton est dans le coffre du système.
 - Workspace-QA : le travail, visible, à un endroit choisi (défaut : ~/Workspace-QA, hors de Documents que OneDrive
