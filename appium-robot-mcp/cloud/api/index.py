@@ -241,6 +241,53 @@ async def connecteur_reponse(cid: str, request: Request) -> dict:
     return {"ok": True}
 
 
+_SEAU_PRET: list = []
+
+
+@app.post("/api/connecteur/base")
+async def connecteur_base(request: Request) -> dict:
+    """Synchronisation du projet du connecteur : opérations du magasin de connaissance (stockage.Supabase) sur le projet
+    actif de la base. Le projet et l'auteur sont imposés ici (jamais ceux que le poste annonce)."""
+    import anyio
+
+    from atelier.domain import postes_heberges, stockage
+
+    p = _poste(request)
+    b = await request.json()
+    op, a = str(b.get("op", "")), dict(b.get("args") or {})
+    if op not in postes_heberges.OPERATIONS_BASE:
+        raise HTTPException(400, f"Opération refusée : {op}")
+    projet = await anyio.to_thread.run_sync(projet_actif)
+    a.pop("collection", None)
+    a.pop("colonnes", None)
+    a["projet"] = projet
+    if op in ("inserer", "mettre_a_jour", "historiser"):
+        a["par"] = f"connecteur:{p['nom']}"[:80]
+    if op == "deposer_image":
+        import base64 as b64
+
+        a["octets"] = b64.b64decode(a.get("octets") or "")
+    if "cle" in a or "rel" in a:
+        cle = a.get("cle", a.get("rel", ""))
+        if not stockage.dans_le_perimetre(cle) or ".." in cle.split("/"):
+            raise HTTPException(400, f"Chemin hors de la connaissance du projet : {cle}")
+    base = stockage.Supabase()
+    try:
+        if op == "deposer_image" and not _SEAU_PRET:
+            await anyio.to_thread.run_sync(base.assurer_seau)  # seau privé des images, créé une fois
+            _SEAU_PRET.append(True)
+        r = await anyio.to_thread.run_sync(lambda: getattr(base, op)(**a))
+    except stockage.Conflit as e:
+        raise HTTPException(409, str(e)) from e
+    except TypeError as e:
+        raise HTTPException(400, f"Arguments refusés : {e}") from e
+    except RuntimeError as e:
+        raise HTTPException(503, f"Base : {e}") from e
+    if op != "lister":
+        _MIROIRS.pop(projet, None)  # cette instance relira la base au prochain écran
+    return {"projet": projet, "resultat": r}
+
+
 async def relayer(scope, receive, send) -> bool:
     """Demande d'un chemin du poste quand un poste est en ligne : déposée pour le connecteur, réponse attendue puis
     renvoyée telle quelle. Faux si aucun poste n'est en ligne (le chemin suit alors son traitement habituel)."""
@@ -252,7 +299,7 @@ async def relayer(scope, receive, send) -> bool:
         return False
     try:
         poste = await anyio.to_thread.run_sync(lambda: postes_heberges.poste_en_ligne(tables()))
-    except (RuntimeError, HTTPException):
+    except Exception:  # noqa: BLE001 — base injoignable ou tables absentes : traitement habituel du chemin
         return False
     if not poste:
         return False

@@ -24,13 +24,19 @@ from datetime import datetime, timedelta, timezone
 
 DUREE_CODE_S = 600
 EN_LIGNE_S = 30          # un poste vu il y a moins de 30 s est « en ligne »
-ATTENTE_REPONSE_S = 25   # l'API hébergée attend la réponse du poste au plus 25 s
+ATTENTE_REPONSE_S = 55   # l'API hébergée attend la réponse du poste au plus 55 s (ouverture d'une session Appium)
 TAILLE_MAX_REPONSE = 3_000_000  # octets ; au-delà le connecteur répond 413 (limite de 4,5 Mo par requête Vercel)
 ALPHABET_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I
 
 # Chemins relayés au poste quand un poste est en ligne. Le connecteur a sa propre liste (il ne rejoue rien d'autre).
+# Discovery : la session (driver Appium, écran courant, gestes) vit dans le processus du connecteur, donc tout ce qui la
+# lit ou la pilote y va ; la connaissance qu'elle produit revient à la base par la synchronisation du connecteur.
 RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api/execution/direct",
-          "/api/qaflow/execution", "/api/centre/file", "/api/tests-automatises")
+          "/api/qaflow/execution", "/api/centre/file", "/api/tests-automatises",
+          "/api/discovery", "/api/qaflow/session", "/api/qaflow/fin-discovery", "/api/ecran", "/api/session",
+          "/api/action", "/api/connecter", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester")
+# Opérations du magasin de connaissance que le connecteur peut demander (synchronisation de son projet avec la base)
+OPERATIONS_BASE = ("lister", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
 
 
 def relaye(chemin: str) -> bool:

@@ -89,8 +89,9 @@ def test_poste_hors_ligne_traitement_habituel(cloud):
 
 
 def test_chemins_relayes():
+    assert ph.relaye("/api/discovery/agir") and ph.relaye("/api/qaflow/session/S1") and ph.relaye("/api/ecran/point")
     assert ph.relaye("/api/devices") and ph.relaye("/api/run/arreter") and ph.relaye("/api/executions/123")
-    assert not ph.relaye("/api/agents-ia") and not ph.relaye("/api/discovery/cadrage") and not ph.relaye("/api/devicesX")
+    assert not ph.relaye("/api/agents-ia") and not ph.relaye("/api/qaflow/parcours") and not ph.relaye("/api/devicesX")
 
 
 def test_attente_sans_reponse_abandonne():
@@ -99,3 +100,67 @@ def test_attente_sans_reponse_abandonne():
     assert ph.attendre(t, cid, delai_s=0.2, pas_s=0.05) is None
     assert t.lire("commandes", id=cid)[0]["etat"] == "abandonnee"
     assert ph.prendre(t, "p1") == []  # une demande abandonnée n'est plus servie
+
+
+# --------------------------------------------------------------------------- synchronisation de la connaissance
+class _NuageDeTest:
+    """Le Nuage du connecteur, branché sur l'API hébergée par un TestClient (mêmes erreurs HTTP)."""
+
+    def __init__(self, client, jeton):
+        self.c, self.h = client, {"Authorization": f"Bearer {jeton}"}
+
+    def appel(self, methode, chemin, corps=None, delai=0):
+        import urllib.error
+
+        r = self.c.request(methode, chemin, json=corps, headers=self.h)
+        if r.status_code >= 400:
+            raise urllib.error.HTTPError(chemin, r.status_code, r.text, {}, None)
+        return r.json()
+
+
+def test_synchro_du_connecteur_par_l_api(cloud, monkeypatch, tmp_path):
+    from connecteur.synchro import BaseParAPI, Synchro
+    from tests.test_stockage_heberge import FausseBase
+
+    base = FausseBase()
+    base.docs[("demo", "fichier", "bdd/a.feature")] = {"doc": {"texte": "Fonctionnalité: A\n", "sha": ""}, "version": 1}
+    monkeypatch.setattr("atelier.domain.stockage.Supabase", lambda *a, **k: base)
+    monkeypatch.setattr(cloud, "projet_actif", lambda: "demo")
+    c = TestClient(cloud.app)
+    p = _appairer(c)
+    nuage = _NuageDeTest(c, p["jeton"])
+    s = Synchro(BaseParAPI(nuage), tmp_path / "projet", journal=lambda m: None)
+    assert s.demarrer() == 1 and (tmp_path / "projet" / "bdd" / "a.feature").read_text("utf-8") == "Fonctionnalité: A\n"
+
+    # le poste écrit (Discovery) → la base reçoit, signé du connecteur
+    (tmp_path / "projet" / "app_map" / "banque").mkdir(parents=True)
+    (tmp_path / "projet" / "app_map" / "banque" / "app.yaml").write_text("nom: Banque\n", "utf-8")
+    (tmp_path / "projet" / "discovery" / "donnees").mkdir(parents=True)
+    (tmp_path / "projet" / "discovery" / "donnees" / "referentiel.yaml").write_text("MOT_DE_PASSE: x\n", "utf-8")
+    assert s.pousser()["ajoutes"] == 1
+    assert ("demo", "fichier", "app_map/banque/app.yaml") in base.docs
+    assert not any("donnees" in k[2] for k in base.docs)  # données de test : restent sur le poste
+
+    # la base change (écran hébergé) → le poste la reçoit
+    base.docs[("demo", "fichier", "bdd/a.feature")] = {"doc": {"texte": "Fonctionnalité: A2\n", "sha": ""}, "version": 2}
+    assert s.tirer() == 1 and "A2" in (tmp_path / "projet" / "bdd" / "a.feature").read_text("utf-8")
+
+    # changé des deux côtés → conflit, rien d'écrasé
+    base.docs[("demo", "fichier", "bdd/a.feature")] = {"doc": {"texte": "base\n", "sha": ""}, "version": 3}
+    (tmp_path / "projet" / "bdd" / "a.feature").write_text("poste\n", "utf-8")
+    assert s.tirer() == 0 and (tmp_path / "projet" / "bdd" / "a.feature").read_text("utf-8") == "poste\n"
+    assert s.pousser()["conflits"] == ["bdd/a.feature"] and base.docs[("demo", "fichier", "bdd/a.feature")]["doc"]["texte"] == "base\n"
+
+
+def test_base_du_connecteur_refuse_hors_perimetre(cloud, monkeypatch):
+    from tests.test_stockage_heberge import FausseBase
+
+    monkeypatch.setattr("atelier.domain.stockage.Supabase", lambda *a, **k: FausseBase())
+    monkeypatch.setattr(cloud, "projet_actif", lambda: "demo")
+    c = TestClient(cloud.app)
+    h = {"Authorization": f"Bearer {_appairer(c)['jeton']}"}
+    doc = {"texte": "x", "sha": ""}
+    assert c.post("/api/connecteur/base", headers=h, json={"op": "inserer", "args": {"cle": "../../etc/x.yaml", "doc": doc}}).status_code == 400
+    assert c.post("/api/connecteur/base", headers=h, json={"op": "inserer", "args": {"cle": "data/jdd/a.yaml", "doc": doc}}).status_code == 400
+    assert c.post("/api/connecteur/base", headers=h, json={"op": "_appel", "args": {}}).status_code == 400
+    assert c.post("/api/connecteur/base", json={"op": "lister", "args": {}}).status_code == 401

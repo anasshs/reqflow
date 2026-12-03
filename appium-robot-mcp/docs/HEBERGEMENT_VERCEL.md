@@ -89,3 +89,21 @@ fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ;
   (7 tests, 6 réussis, 1 échec attendu DEMO-304) et résultat lu depuis l'URL Vercel.
 - **Limite connue** : sans comptes (phase 4), quiconque connaît l'URL peut agir sur le poste en ligne : ne lancer le
   connecteur que pendant les essais, sur le projet de démonstration.
+
+### Incrément 2 : miroir et Discovery depuis l'URL hébergée (2026-12-03)
+
+- **Relais étendu** : session et Discovery (`/api/connecter`, `/api/discovery/*`, `/api/qaflow/session/*`,
+  `/api/qaflow/fin-discovery/*`, `/api/ecran/*`, vignettes de la carte) vont au poste quand il est en ligne : le driver,
+  l'écran courant et les gestes vivent dans le processus du connecteur. Le miroir hébergé est toujours demandé en
+  version légère (`leger=1`). Attente du relais portée à 55 s (ouverture d'une session Appium).
+- **Connaissance synchronisée** (`connecteur/synchro.py`, route `/api/connecteur/base`) : au démarrage le projet du
+  poste reçoit la connaissance de la base ; ce que l'atelier du poste écrit part à la base après chaque écriture
+  relayée puis toutes les 5 s ; ce qui change dans la base est recopié toutes les 15 s si le fichier du poste n'a pas
+  bougé. Changé des deux côtés : conflit signalé, rien d'écrasé. La base impose le projet (projet actif) et l'auteur
+  (« connecteur:<poste> ») ; hors périmètre de la connaissance (données de test, code, secrets) : refusé.
+- **Essai réel** (application web fictive, navigateur du poste) : depuis l'URL Vercel, ouverture du navigateur, session
+  créée et démarrée, miroir affiché dans QAFlow hébergé, geste fait sur le miroir exécuté sur le poste et enregistré
+  dans les captures de la session, session terminée ; 2 s par aller-retour environ, connaissance de la session
+  retrouvée dans la base (11 → 30 fichiers). Essai sur téléphone : à refaire quand adb le verra autorisé.
+- **Reste** : le temps réel de QAFlow (WebSocket `/ws`) n'existe pas sur Vercel ; les écrans se rafraîchissent par
+  leurs propres relectures (miroir toutes les 2 s). À remplacer par Supabase Realtime ou une relecture périodique.

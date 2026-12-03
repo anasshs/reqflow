@@ -134,6 +134,8 @@ class AtelierLocal:
 
         if not postes_heberges.relaye(chemin.split("?")[0]):
             return 403, "application/json", json.dumps({"detail": "Chemin non relayé par ce connecteur."}).encode()
+        if chemin.split("?")[0] == "/api/frame.png" and "leger=" not in chemin:
+            chemin += ("&" if "?" in chemin else "?") + "leger=1"  # miroir hébergé : JPEG réduit (moins de 4,5 Mo par requête)
         h = {"Host": f"127.0.0.1:{self.port}", "Cookie": f"atelier_jeton={self.web.JETON_SESSION}"}
         if type_contenu:
             h["Content-Type"] = type_contenu
@@ -167,8 +169,25 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     if not jeton:
         raise SystemExit("Pas de jeton pour ce poste : lance d'abord « python -m connecteur appairer CODE ».")
     nuage = Nuage(url, jeton)
+    from connecteur.synchro import BaseParAPI, Synchro
+
+    synchro = Synchro(BaseParAPI(nuage), projet, journal=lambda m: print(m, flush=True))
+    print(f"Connaissance recopiée depuis QA Intelligent : {synchro.demarrer()} fichier(s)", flush=True)
     atelier = AtelierLocal(projet, port)
     atelier.demarrer()
+
+    def synchroniser():
+        tour = 0
+        while True:
+            time.sleep(5)
+            tour += 1
+            try:
+                synchro.pousser()
+                if tour % 3 == 0:
+                    synchro.tirer()
+            except Exception as e:  # noqa: BLE001 — réseau coupé : on réessaie au tour suivant
+                print(f"Synchronisation de la connaissance impossible : {e}", flush=True)
+    threading.Thread(target=synchroniser, daemon=True, name="synchro").start()
     print(f"Connecteur prêt : poste {poste_id}, projet {projet}, relié à {url}. Ctrl+C pour arrêter.", flush=True)
 
     def publier():
@@ -196,7 +215,13 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
                         {"statut": statut, "type": typ, "corps": base64.b64encode(corps).decode("ascii")}, delai=30)
         except Exception as e:  # noqa: BLE001
             print(f"Réponse non rendue ({c['chemin']}) : {e}", flush=True)
-        print(f"{c['methode']} {c['chemin']} → {statut} ({time.monotonic() - debut:.1f} s)", flush=True)
+        if not c["chemin"].startswith("/api/frame.png") or statut >= 400:  # le miroir (toutes les 2 s) n'encombre pas le journal
+            print(f"{c['methode']} {c['chemin']} → {statut} ({time.monotonic() - debut:.1f} s)", flush=True)
+        if c["methode"] != "GET" and statut < 400:
+            try:
+                synchro.pousser()  # ce que l'écriture a changé part tout de suite à la base
+            except Exception as e:  # noqa: BLE001
+                print(f"Synchronisation de la connaissance impossible : {e}", flush=True)
 
     pool = ThreadPoolExecutor(4, thread_name_prefix="demande")
     pause = 1.0
