@@ -1,0 +1,73 @@
+# QA Intelligent hébergé (Vercel + Supabase) et connecteur sur le poste
+
+Cadrage du 2026-12-03, décision de l'utilisateur : QA Intelligent devient un service hébergé, pour plusieurs clients
+(pas seulement la banque). L'authentification et la séparation des clients viennent ensuite, mais le modèle de données
+les prévoit dès le départ. **Rien n'est déployé** à la date de cette note.
+
+## 1. Le principe : le nuage pour l'interface et la connaissance, le poste pour le téléphone et l'agent
+
+```
+ Navigateur (QAFlow)                 Vercel (qa-intelligent)                     Supabase (région UE)
+ ───────────────────                ───────────────────────                     ────────────────────
+ pages statiques   ── HTTPS ──▶     API Python (FastAPI, fonctions)   ──▶       Postgres : organisations, projets,
+                                     MCP « connaissance » (/api/mcp)             applications, carte, parcours, MBT,
+                                                                                 BDD, décisions, runs, demandes
+                                            ▲                                    Storage : captures, vignettes, logs
+                                            │ appels SORTANTS seulement          Realtime : canal poste ↔ nuage
+                                            │ (HTTPS + Realtime, jeton appairé)
+ Poste de l'utilisateur ────────────────────┴───────────────────────────────────────────────────────────
+ Connecteur QA Intelligent (Python, zone de notification, installé par lanceur-atelier.cmd)
+   - détecte les téléphones (adb devices ; iOS : Mac relié) et les publie au nuage
+   - Appium, sessions Discovery, miroir (JPEG léger envoyé à la demande), runs Robot / Kotlin
+   - dépôt Git des tests (code Robot généré, commit / merge request)
+   - exécute les outils MCP de l'appareil relayés par le MCP hébergé
+   - lance les demandes à l'agent (claude -p) déposées depuis QAFlow
+```
+
+Pourquoi ce partage :
+- **Vercel ne peut pas** toucher l'USB du poste, garder un processus ouvert (session Appium, run de 5 min), ni garder
+  des fichiers (pas de disque persistant). Le téléphone, les runs et l'agent restent donc sur le poste, dans un
+  connecteur — même modèle que le Klindoc Connector (appairage par code, appels sortants seulement, jeton chiffré
+  DPAPI), ce qui passe les proxys d'entreprise sans ouvrir de port.
+- **Le navigateur ne détecte pas le téléphone lui-même** : WebUSB (Chrome) sait parler ADB, mais pas faire tourner
+  Appium, UiAutomator2 ni Robot ; et il entre en conflit avec le serveur adb du poste. La page QAFlow affiche les
+  téléphones que le connecteur publie (Supabase Realtime), avec leur état.
+
+## 2. Le MCP
+
+Décision de l'utilisateur (2026-12-03) : **le MCP est hébergé, les règles sont côté serveur.** Cursor et Claude Code de
+la machine de l'utilisateur se connectent à `https://<domaine>/api/mcp` (Streamable HTTP, jeton personnel), plus à
+`127.0.0.1`. Les règles (regles_cursor, règles du projet, leçons apprises) sont servies par le serveur, une seule
+version pour tous les postes.
+- outils de connaissance (discovery_proposer, mbt_*, parcours, BDD, Xray…) : exécutés par l'API hébergée ;
+- outils de l'appareil (start_session, tap, type_text, swipe, discovery_ecran_courant, run_tests…) : le serveur les
+  relaie au connecteur du poste où est branché le téléphone (canal Realtime), qui les exécute et rend le résultat.
+  Coût : un aller-retour réseau par geste (quelques centaines de ms, à mesurer), à garder faible en n'envoyant que
+  le résumé de l'écran, jamais la source XML complète.
+Noms et signatures des 136 outils inchangés (rétrocompatibilité MCP).
+
+## 3. Ce qu'il faut construire
+
+État mesuré du code (2026-12-03) : 212 modules, 74 000 lignes ; 120 modules lisent ou écrivent directement les
+fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ; 21 modules lancent des processus.
+
+| Phase | Contenu | Fin de phase |
+|---|---|---|
+| **0. Socle** | Projet Vercel `qa-intelligent` (séparé de klindoc), projet Supabase en UE ; schéma : organisation → projet → application, `documents(collection, cle, doc, version)` + historique, Storage ; QAFlow statique servi par Vercel ; API Python minimale (santé, projets) | l'URL Vercel affiche QAFlow et lit les projets dans Supabase |
+| **1. Stockage** | Une interface de stockage unique (`atelier/domain/stockage.py` : lire, écrire avec version, lister, fichiers) avec deux moteurs, *fichiers* (actuel, inchangé pour le poste) et *Supabase* ; migration module par module, en commençant par les écrans en lecture (Rapports, Connaissance, carte, parcours) ; outil d'import d'un projet existant vers Supabase | un projet importé s'affiche en entier depuis Vercel |
+| **2. Connecteur** | Atelier en mode « connecteur » (sans interface) : appairage par code, canal Realtime, publication des téléphones, sessions et runs pilotés depuis QAFlow, miroir à la demande, résultats et captures envoyés au Storage | depuis l'URL Vercel : voir le téléphone, lancer un run, voir le résultat |
+| **3. Agent et MCP** | MCP hébergé avec les règles côté serveur (connaissance exécutée par l'API, outils appareil relayés au connecteur) ; demandes à l'agent déposées dans Supabase, exécutées par le connecteur (claude -p / Cursor) | un Discovery complet lancé depuis l'URL Vercel |
+| **4. Comptes et clients** | Supabase Auth, rôles existants (lecteur, automaticien, responsable), séparation par organisation (Row Level Security), secrets Jira / Xray par organisation (chiffrés, jamais rendus) | deux clients isolés sur la même instance |
+
+## 4. Points d'attention
+
+- **Taille des fonctions Vercel** (250 Mo décompressés) : l'API hébergée n'importe pas Robot, Appium, Playwright ni
+  Promptfoo ; ces dépendances ne servent qu'au connecteur. `requirements.txt` est séparé en deux (nuage / poste).
+- **Durée d'un appel** (300 s par défaut) : les calculs longs (graphe ~10 s, MBT) tiennent ; les 34 threads de fond
+  deviennent des tâches du connecteur, des tâches planifiées Vercel, ou un calcul à la demande mis en cache.
+- **4,5 Mo par requête** : captures et rapports passent par des URL signées du Storage Supabase.
+- **Données des clients** : chaque client accepte que sa connaissance soit hébergée (Vercel + Supabase, région UE) ;
+  le code des tests reste dans son dépôt Git, cloné sur le poste.
+- **Règles du dépôt à mettre à jour** : « Interface locale, 127.0.0.1 uniquement » (CLAUDE.md) devient vraie pour le
+  connecteur seulement ; « Aucune donnée client dans le dépôt » reste vraie (les données vont dans Supabase, pas dans
+  le dépôt).

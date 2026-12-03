@@ -1,0 +1,3 @@
+# API hébergée (Vercel) : dépendances du nuage seulement. Robot, Appium, Playwright et Promptfoo restent sur le poste
+# (connecteur), pour que la fonction reste petite (limite Vercel : 250 Mo décompressés).
+fastapi>=0.110

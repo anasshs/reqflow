@@ -6,3 +6,7 @@ results/
 .env
 .pytest_cache/
 dist/
+
+# QA Intelligent hébergé : copie des pages, refaite par cloud/preparer.py
+cloud/public/
+cloud/.vercel/

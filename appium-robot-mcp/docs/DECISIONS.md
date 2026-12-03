@@ -1125,3 +1125,12 @@ Décisions de l'utilisateur :
   robot2kotlin) : une étape n'est écrite deux fois nulle part. Espresso est généré dans le projet de tests (dossier
   espresso/, à intégrer au dépôt de l'application) : l'atelier n'écrit jamais hors du projet de tests. Les résultats
   Kotlin remontent par l'outbox Xray existante (mêmes événements que le listener Robot). Web : Browser ou SeleniumLibrary.
+
+## 2026-12-03 — QA Intelligent hébergé (Vercel + Supabase) et connecteur sur le poste
+
+Décision de l'utilisateur : QA Intelligent devient un service hébergé sur Vercel, base Supabase, pour plusieurs clients ;
+l'authentification et l'isolation des clients sont traitées après le socle. Le téléphone, les runs, le dépôt de tests
+restent sur le poste, dans un connecteur qui n'ouvre aucun port et appelle le nuage (modèle du Klindoc Connector).
+Le MCP est hébergé, avec les règles côté serveur ; les outils de l'appareil sont relayés au connecteur du poste.
+Ce travail vit dans un clone séparé (branche hebergement-vercel) : l'atelier local (127.0.0.1) n'est pas modifié.
+Plan et phases : docs/HEBERGEMENT_VERCEL.md.
