@@ -35,7 +35,10 @@ ALPHABET_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I
 RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api/execution/direct",
           "/api/qaflow/execution", "/api/centre/file", "/api/tests-automatises",
           "/api/discovery", "/api/qaflow/session", "/api/qaflow/fin-discovery", "/api/ecran", "/api/session",
-          "/api/action", "/api/connecter", "/api/patrimoine", "/api/xray", "/api/jira", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester")
+          "/api/action", "/api/connecter", "/api/patrimoine", "/api/xray", "/api/jira", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester",
+          # parcours US (Jira lu par le poste) et demandes à l'agent (Claude Code / Cursor du poste, MCP de son atelier)
+          "/api/testabilite", "/api/qaflow/agent", "/api/qaflow/chat", "/api/agent", "/api/cursor", "/api/agents-ia",
+          "/api/mcp/activite")
 # Opérations du magasin de connaissance que le connecteur peut demander (synchronisation de son projet avec la base)
 OPERATIONS_BASE = ("lister", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
 

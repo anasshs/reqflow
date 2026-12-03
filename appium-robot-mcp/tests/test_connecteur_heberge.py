@@ -91,7 +91,22 @@ def test_poste_hors_ligne_traitement_habituel(cloud):
 def test_chemins_relayes():
     assert ph.relaye("/api/discovery/agir") and ph.relaye("/api/qaflow/session/S1") and ph.relaye("/api/ecran/point")
     assert ph.relaye("/api/devices") and ph.relaye("/api/run/arreter") and ph.relaye("/api/executions/123")
-    assert not ph.relaye("/api/agents-ia") and not ph.relaye("/api/qaflow/parcours") and not ph.relaye("/api/devicesX")
+    assert not ph.relaye("/api/qaflow/parcours") and not ph.relaye("/api/devicesX") and not ph.relaye("/api/agentX")
+
+
+def test_parcours_us_et_agent_relayes():
+    # US (Jira lu par le poste) et demandes à l'agent : exécutés par l'atelier du connecteur, jamais par le serveur
+    for c in ("/api/testabilite/importer", "/api/testabilite/us/DEMO-1", "/api/qaflow/agent/demander", "/api/qaflow/chat",
+              "/api/qaflow/chat/historique", "/api/agent/sessions", "/api/cursor/envoi", "/api/agents-ia/installer",
+              "/api/mcp/activite"):
+        assert ph.relaye(c), c
+
+
+def test_file_de_l_agent_hors_de_la_base():
+    from atelier.domain import stockage
+
+    assert not stockage.dans_le_perimetre("studio/demandes_cursor.json")
+    assert stockage.dans_le_perimetre("studio/empreintes_tests.json")
 
 
 def test_attente_sans_reponse_abandonne():

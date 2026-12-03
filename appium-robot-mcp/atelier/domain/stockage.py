@@ -30,7 +30,7 @@ PERIMETRE = ("app_map", "bdd", "comportement", "conception", "connaissance", "co
 # Jamais dans la base : le référentiel de données de test (valeurs saisies pendant les sessions) ; la copie locale de
 # Xray (patrimoine/) : Xray est lu par le poste avec le compte de l'utilisateur, le serveur n'en garde rien (décision
 # de l'utilisateur du 2026-12-03).
-EXCLUS = ("discovery/donnees", "patrimoine")
+EXCLUS = ("discovery/donnees", "patrimoine", "studio/demandes_cursor.json")  # + la file de demandes à l'agent du poste
 EXT_TEXTE = {".yaml", ".yml", ".json", ".jsonl", ".md", ".feature", ".txt", ".csv", ".robot", ".resource", ".mdc"}
 EXT_IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 FICHIERS_SANS_EXT = (".app_courante",)  # application choisie dans le projet (app_map/.app_courante)

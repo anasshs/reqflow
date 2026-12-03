@@ -119,6 +119,23 @@ class AtelierLocal:
 
         self.web = web
 
+    @staticmethod
+    def regler_agent() -> str:
+        """Premier lancement : les demandes à l'agent du projet du connecteur partent à Claude Code en ligne de commande
+        (claude -p, sans fenêtre, MCP de cet atelier par le .mcp.json du projet). Un réglage déjà fait n'est pas touché."""
+        from atelier.integrations import boite_cursor as b
+
+        if b._reglages().get("agent"):
+            return f"{b.nom_agent()} ({b.envoi()})"
+        b._ecrire_reglages(agent="claude_code", ia="cursor", envoi="cli")
+        try:
+            c = b.cli()
+        except Exception:  # noqa: BLE001
+            c = {}
+        if not c.get("trouvee"):
+            b._ecrire_reglages(envoi="boite")
+        return f"Claude Code ({b.envoi()})"
+
     def demarrer(self) -> None:
         import uvicorn
 
@@ -176,6 +193,7 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     synchro = Synchro(BaseParAPI(nuage), projet, journal=lambda m: print(m, flush=True))
     print(f"Connaissance recopiée depuis QA Intelligent : {synchro.demarrer()} fichier(s)", flush=True)
     atelier = AtelierLocal(projet, port)
+    print(f"Agent des demandes : {atelier.regler_agent()}", flush=True)
     atelier.demarrer()
 
     def synchroniser():
