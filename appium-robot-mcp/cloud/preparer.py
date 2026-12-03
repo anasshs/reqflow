@@ -26,6 +26,8 @@ def preparer() -> list[str]:
     CIBLE.mkdir(parents=True)
     for nom in FICHIERS:
         shutil.copy2(SOURCE / nom, CIBLE / nom)
+    for page in (ICI / "pages").glob("*.html"):  # pages propres à la version hébergée (connecteur…)
+        shutil.copy2(page, CIBLE / page.name)
     if PAQUET_CIBLE.exists():
         shutil.rmtree(PAQUET_CIBLE)
     shutil.copytree(PAQUET, PAQUET_CIBLE, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "static"))

@@ -1,0 +1,243 @@
+"""Postes appairés à QA Intelligent hébergé et file des demandes relayées au connecteur (phase 2,
+docs/HEBERGEMENT_VERCEL.md).
+
+Le connecteur du poste n'ouvre aucun port : il appelle l'API hébergée (HTTPS sortant). L'API hébergée dépose une
+demande (méthode, chemin, corps) dans la table « commandes » ; le connecteur la prend, la rejoue sur sa copie locale de
+l'atelier, et rend la réponse (statut, type, corps). L'API hébergée attend cette réponse et la renvoie à la page.
+
+Appairage : la page crée un code court (10 min) ; le connecteur l'échange contre un jeton. Seule l'empreinte SHA-256 du
+jeton est gardée dans la base ; le jeton vit dans le coffre du poste.
+
+Les tables passent par une petite interface (Tables) : PostgREST en production, mémoire dans les tests.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import threading
+import time
+import urllib.parse
+import uuid
+from datetime import datetime, timedelta, timezone
+
+DUREE_CODE_S = 600
+EN_LIGNE_S = 30          # un poste vu il y a moins de 30 s est « en ligne »
+ATTENTE_REPONSE_S = 25   # l'API hébergée attend la réponse du poste au plus 25 s
+TAILLE_MAX_REPONSE = 3_000_000  # octets ; au-delà le connecteur répond 413 (limite de 4,5 Mo par requête Vercel)
+ALPHABET_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I
+
+# Chemins relayés au poste quand un poste est en ligne. Le connecteur a sa propre liste (il ne rejoue rien d'autre).
+RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api/execution/direct",
+          "/api/qaflow/execution", "/api/centre/file", "/api/tests-automatises")
+
+
+def relaye(chemin: str) -> bool:
+    return any(chemin == p or chemin.startswith(p + "/") for p in RELAIS)
+
+
+def _maintenant() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(d: datetime) -> str:
+    return d.isoformat(timespec="seconds")
+
+
+def _date(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def empreinte(jeton: str) -> str:
+    return hashlib.sha256(jeton.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- tables
+class TablesMemoire:
+    """Tables en mémoire (tests, essais hors ligne) : même contrat que TablesSupabase."""
+
+    def __init__(self):
+        self.t: dict[str, list[dict]] = {}
+        self.verrou = threading.Lock()
+
+    @staticmethod
+    def _ok(ligne: dict, filtres: dict) -> bool:
+        return all(str(ligne.get(k)) == str(v) for k, v in filtres.items())
+
+    def lire(self, table: str, ordre: str = "", **filtres) -> list[dict]:
+        with self.verrou:
+            out = [dict(x) for x in self.t.get(table, []) if self._ok(x, filtres)]
+        if ordre:
+            out.sort(key=lambda x: str(x.get(ordre, "")))
+        return out
+
+    def inserer(self, table: str, ligne: dict) -> dict:
+        with self.verrou:
+            self.t.setdefault(table, []).append(dict(ligne))
+        return dict(ligne)
+
+    def maj(self, table: str, valeurs: dict, **filtres) -> list[dict]:
+        out = []
+        with self.verrou:
+            for x in self.t.get(table, []):
+                if self._ok(x, filtres):
+                    x.update(valeurs)
+                    out.append(dict(x))
+        return out
+
+    def supprimer(self, table: str, **filtres) -> None:
+        with self.verrou:
+            self.t[table] = [x for x in self.t.get(table, []) if not self._ok(x, filtres)]
+
+
+class TablesSupabase:
+    """Tables par PostgREST (clé de service, côté API hébergée seulement)."""
+
+    def __init__(self, base=None):
+        from atelier.domain import stockage
+
+        self.base = base or stockage.Supabase()
+
+    @staticmethod
+    def _q(filtres: dict, ordre: str = "") -> str:
+        q = {k: f"eq.{v}" for k, v in filtres.items()}
+        if ordre:
+            q["order"] = f"{ordre}.asc"
+        return urllib.parse.urlencode(q)
+
+    def lire(self, table: str, ordre: str = "", **filtres) -> list[dict]:
+        return self.base._appel("GET", f"/rest/v1/{table}?select=*&{self._q(filtres, ordre)}") or []
+
+    def inserer(self, table: str, ligne: dict) -> dict:
+        r = self.base._appel("POST", f"/rest/v1/{table}", ligne, {"Prefer": "return=representation"}) or [ligne]
+        return r[0]
+
+    def maj(self, table: str, valeurs: dict, **filtres) -> list[dict]:
+        return self.base._appel("PATCH", f"/rest/v1/{table}?{self._q(filtres)}", valeurs,
+                                {"Prefer": "return=representation"}) or []
+
+    def supprimer(self, table: str, **filtres) -> None:
+        self.base._appel("DELETE", f"/rest/v1/{table}?{self._q(filtres)}")
+
+
+# --------------------------------------------------------------------------- appairage
+def creer_code(tables, organisation: str = "demo") -> dict:
+    code = "".join(secrets.choice(ALPHABET_CODE) for _ in range(6))
+    expire = _maintenant() + timedelta(seconds=DUREE_CODE_S)
+    tables.inserer("appairages", {"code": code, "organisation_id": organisation, "expire_le": _iso(expire)})
+    return {"code": code, "expire_le": _iso(expire), "duree_s": DUREE_CODE_S}
+
+
+def appairer(tables, code: str, nom: str) -> dict:
+    """Code valide et pas encore utilisé → nouveau poste et son jeton (rendu une seule fois)."""
+    code = (code or "").strip().upper().replace("-", "").replace(" ", "")
+    lignes = tables.lire("appairages", code=code) if code else []
+    a = lignes[0] if lignes else None
+    if not a or a.get("poste_id") or (_date(a.get("expire_le")) or _maintenant()) < _maintenant():
+        raise PermissionError("Code d'appairage inconnu, expiré ou déjà utilisé : crée un nouveau code dans QA Intelligent.")
+    poste_id = "poste-" + uuid.uuid4().hex[:12]
+    jeton = secrets.token_urlsafe(32)
+    tables.maj("appairages", {"poste_id": poste_id}, code=code)  # code consommé : un seul poste par code
+    tables.inserer("postes", {"id": poste_id, "organisation_id": a.get("organisation_id") or "demo",
+                              "nom": (nom or "Poste")[:80], "jeton_empreinte": empreinte(jeton), "vu_le": _iso(_maintenant())})
+    return {"poste_id": poste_id, "jeton": jeton, "organisation": a.get("organisation_id") or "demo"}
+
+
+def poste_du_jeton(tables, jeton: str) -> dict:
+    if not jeton:
+        raise PermissionError("Jeton du connecteur absent.")
+    p = tables.lire("postes", jeton_empreinte=empreinte(jeton))
+    if not p:
+        raise PermissionError("Jeton du connecteur inconnu : refais l'appairage.")
+    return p[0]
+
+
+def vu(tables, poste_id: str) -> None:
+    tables.maj("postes", {"vu_le": _iso(_maintenant())}, id=poste_id)
+
+
+def en_ligne(poste: dict) -> bool:
+    d = _date(poste.get("vu_le"))
+    return bool(d and (_maintenant() - d).total_seconds() < EN_LIGNE_S)
+
+
+def postes(tables, organisation: str = "demo") -> list[dict]:
+    out = []
+    for p in tables.lire("postes", ordre="nom", organisation_id=organisation):
+        out.append({"id": p["id"], "nom": p["nom"], "vu_le": p.get("vu_le"), "en_ligne": en_ligne(p),
+                    "appareils": [{k: a.get(k) for k in ("udid", "plateforme", "modele", "etat", "vu_le")}
+                                  for a in tables.lire("appareils", ordre="udid", poste_id=p["id"])]})
+    return out
+
+
+def poste_en_ligne(tables, organisation: str = "demo") -> dict | None:
+    """Le poste en ligne vu le plus récemment (un seul poste servi à la fois tant qu'il n'y a pas de comptes)."""
+    vivants = [p for p in tables.lire("postes", organisation_id=organisation) if en_ligne(p)]
+    return max(vivants, key=lambda p: p.get("vu_le") or "") if vivants else None
+
+
+def publier_appareils(tables, poste_id: str, appareils: dict) -> int:
+    """Remplace les téléphones du poste par ceux que le connecteur voit (forme de list_devices de l'atelier)."""
+    details = {d["udid"]: d.get("details", "") for d in appareils.get("android", [])}
+    etats = {"device": "connecte", "unauthorized": "a_autoriser", "offline": "hors_ligne"}
+    tous = appareils.get("android_tous") or [{"udid": u, "etat": "device"} for u in details]
+    lignes = [{"udid": d["udid"], "plateforme": "android", "modele": details.get(d["udid"], "")[:200],
+               "etat": etats.get(d.get("etat"), d.get("etat") or "connecte")} for d in tous]
+    lignes += [{"udid": d["udid"], "plateforme": "ios", "modele": f"simulateur {d.get('nom', '')}".strip()}
+               for d in appareils.get("ios_simulateurs", [])]
+    lignes += [{"udid": u, "plateforme": "ios", "modele": "iPhone"} for u in appareils.get("ios_physiques", [])]
+    tables.supprimer("appareils", poste_id=poste_id)
+    for x in lignes:
+        tables.inserer("appareils", {"etat": "connecte", **x, "poste_id": poste_id, "vu_le": _iso(_maintenant())})
+    vu(tables, poste_id)
+    return len(lignes)
+
+
+# --------------------------------------------------------------------------- file des demandes
+def deposer(tables, poste_id: str, methode: str, chemin: str, corps: bytes = b"", type_contenu: str = "") -> str:
+    cid = str(uuid.uuid4())
+    tables.inserer("commandes", {"id": cid, "poste_id": poste_id, "methode": methode, "chemin": chemin,
+                                 "corps": base64.b64encode(corps or b"").decode("ascii"), "type_contenu": type_contenu,
+                                 "etat": "en_attente", "cree_le": _iso(_maintenant())})
+    return cid
+
+
+def prendre(tables, poste_id: str, maximum: int = 4) -> list[dict]:
+    """Demandes en attente du poste, marquées « prise » une par une (PATCH filtré sur l'état : deux connecteurs ne
+    prennent jamais la même)."""
+    vu(tables, poste_id)
+    out = []
+    for c in tables.lire("commandes", ordre="cree_le", poste_id=poste_id, etat="en_attente")[:maximum]:
+        if tables.maj("commandes", {"etat": "prise", "pris_le": _iso(_maintenant())}, id=c["id"], etat="en_attente"):
+            out.append({k: c[k] for k in ("id", "methode", "chemin", "corps", "type_contenu")})
+    return out
+
+
+def repondre(tables, poste_id: str, cid: str, statut: int, type_contenu: str, corps_b64: str) -> None:
+    if len(corps_b64 or "") > TAILLE_MAX_REPONSE * 4 // 3 + 8:
+        statut, type_contenu = 413, "application/json"
+        corps_b64 = base64.b64encode(json.dumps({"detail": "Réponse du poste trop lourde pour être relayée."}).encode()).decode()
+    if not tables.maj("commandes", {"etat": "finie", "statut": int(statut), "reponse_type": type_contenu,
+                                    "reponse": corps_b64, "fini_le": _iso(_maintenant())}, id=cid, poste_id=poste_id):
+        raise KeyError(f"Demande {cid} inconnue pour ce poste.")
+
+
+def attendre(tables, cid: str, delai_s: float = ATTENTE_REPONSE_S, pas_s: float = 0.4) -> dict | None:
+    """Réponse du poste ({statut, type, corps}) ou None si le délai passe (la demande est alors abandonnée)."""
+    fin = time.monotonic() + delai_s
+    while True:
+        c = (tables.lire("commandes", id=cid) or [{}])[0]
+        if c.get("etat") == "finie":
+            tables.supprimer("commandes", id=cid)  # la réponse a servi : rien ne reste dans la base
+            return {"statut": int(c.get("statut") or 500), "type": c.get("reponse_type") or "application/json",
+                    "corps": base64.b64decode(c.get("reponse") or "")}
+        if time.monotonic() >= fin:
+            tables.maj("commandes", {"etat": "abandonnee"}, id=cid)
+            return None
+        time.sleep(pas_s)

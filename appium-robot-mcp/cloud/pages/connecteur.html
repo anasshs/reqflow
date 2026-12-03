@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QA Intelligent · Connecteur du poste</title>
+<style>
+  :root { --fond:#f6f7f9; --carte:#fff; --texte:#1d2330; --doux:#5b6475; --bord:#e1e4ea; --accent:#2f5bd3; --ok:#1d7a46; --att:#a15c00; --ko:#9aa1ad; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", sans-serif; background:var(--fond); color:var(--texte); }
+  main { max-width:760px; margin:32px auto; padding:0 16px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sous { color:var(--doux); margin:0 0 24px; }
+  section { background:var(--carte); border:1px solid var(--bord); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  button { font:inherit; background:var(--accent); color:#fff; border:0; border-radius:6px; padding:8px 14px; cursor:pointer; }
+  code, .code { font-family:Consolas, monospace; }
+  .code { font-size:28px; letter-spacing:6px; font-weight:600; }
+  pre { background:#f0f2f5; border-radius:6px; padding:10px 12px; overflow:auto; margin:8px 0 0; }
+  .poste { border-top:1px solid var(--bord); padding:10px 0; }
+  .poste:first-child { border-top:0; }
+  .pastille { display:inline-block; font-size:12px; border-radius:10px; padding:1px 8px; margin-left:6px; border:1px solid currentColor; }
+  .en-ligne { color:var(--ok); } .hors-ligne { color:var(--ko); } .a_autoriser { color:var(--att); } .connecte { color:var(--ok); }
+  ul { margin:6px 0 0; padding-left:20px; }
+  .doux { color:var(--doux); }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connecteur du poste</h1>
+  <p class="sous">Le connecteur relie ton PC (téléphones, runs) à QA Intelligent par des appels sortants : aucun port ouvert. <a href="/">Retour à QAFlow</a></p>
+
+  <section>
+    <h2>1. Appairer un poste</h2>
+    <button id="creer">Créer un code d'appairage</button>
+    <div id="code" class="doux" style="margin-top:10px"></div>
+  </section>
+
+  <section>
+    <h2>2. Postes et téléphones</h2>
+    <div id="postes" class="doux">Chargement…</div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ETATS = {connecte: "prêt", a_autoriser: "à autoriser sur le téléphone", hors_ligne: "hors ligne"};
+
+$("#creer").onclick = async () => {
+  const r = await fetch("/api/connecteur/codes", {method: "POST"});
+  const j = await r.json();
+  if (!r.ok) { $("#code").textContent = j.detail || "Erreur"; return; }
+  $("#code").innerHTML = `<div class="code">${esc(j.code)}</div>
+    <div>Valable 10 minutes. Sur le PC, dans le dossier du connecteur :</div>
+    <pre>python -m connecteur appairer ${esc(j.code)}
+python -m connecteur</pre>`;
+};
+
+async function rafraichir() {
+  try {
+    const j = await (await fetch("/api/postes", {cache: "no-store"})).json();
+    const ps = j.postes || [];
+    $("#postes").innerHTML = ps.length ? ps.map(p => `<div class="poste">
+      <strong>${esc(p.nom)}</strong>
+      <span class="pastille ${p.en_ligne ? "en-ligne" : "hors-ligne"}">${p.en_ligne ? "en ligne" : "hors ligne"}</span>
+      ${p.appareils.length ? `<ul>${p.appareils.map(a => `<li><code>${esc(a.udid)}</code> · ${esc(a.plateforme)} ${esc(a.modele)}
+        <span class="pastille ${esc(a.etat)}">${esc(ETATS[a.etat] || a.etat)}</span></li>`).join("")}</ul>`
+        : `<div class="doux">Aucun téléphone vu par ce poste.</div>`}
+    </div>`).join("") : "Aucun poste appairé.";
+  } catch (e) { $("#postes").textContent = "Lecture impossible : " + e.message; }
+}
+rafraichir();
+setInterval(rafraichir, 5000);
+</script>
+</body>
+</html>

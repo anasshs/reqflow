@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # paquet atelier/ copié par cloud/preparer.py
 
-VERSION = "0.2.0-phase1"
+VERSION = "0.3.0-phase2"
 app = FastAPI(title="QA Intelligent", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -146,6 +146,141 @@ def qaflow_parcours_detail(pid: str):
     return moteur(qaflow.parcours_detail, pid)
 
 
+# --------------------------------------------------------------------------- connecteur du poste (phase 2)
+# Le connecteur n'ouvre aucun port : il appelle ces routes (HTTPS sortant, jeton appairé) pour prendre les demandes
+# relayées et rendre leurs réponses. Tant qu'il n'y a pas de comptes, tout est dans l'organisation « demo ».
+_TABLES: list = []
+
+
+def tables():
+    from atelier.domain import postes_heberges
+
+    if not _TABLES:
+        if not supabase_configure():
+            raise HTTPException(503, "Base non configurée : SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY à définir dans Vercel.")
+        _TABLES.append(postes_heberges.TablesSupabase())
+    return _TABLES[0]
+
+
+def _poste(request: Request) -> dict:
+    from atelier.domain import postes_heberges
+
+    h = request.headers.get("authorization", "")
+    try:
+        return postes_heberges.poste_du_jeton(tables(), h[7:].strip() if h.lower().startswith("bearer ") else "")
+    except PermissionError as e:
+        raise HTTPException(401, str(e)) from e
+
+
+def _base(fn, *a):
+    try:
+        return fn(*a)
+    except RuntimeError as e:
+        raise HTTPException(503, f"Base : {e}") from e
+
+
+@app.get("/api/postes")
+def postes_liste() -> dict:
+    from atelier.domain import postes_heberges
+
+    return {"postes": _base(postes_heberges.postes, tables())}
+
+
+@app.post("/api/connecteur/codes")
+def connecteur_code() -> dict:
+    from atelier.domain import postes_heberges
+
+    return _base(postes_heberges.creer_code, tables())
+
+
+@app.post("/api/connecteur/appairer")
+async def connecteur_appairer(request: Request) -> dict:
+    from atelier.domain import postes_heberges
+
+    b = await request.json()
+    try:
+        return _base(postes_heberges.appairer, tables(), str(b.get("code", "")), str(b.get("nom", "")))
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+
+
+@app.get("/api/connecteur/commandes")
+def connecteur_commandes(request: Request, attente: float = 20.0) -> dict:
+    """Demandes à rejouer sur le poste ; attend jusqu'à `attente` s qu'il en arrive une (appel long, sortant)."""
+    from atelier.domain import postes_heberges
+
+    p = _poste(request)
+    fin = time.monotonic() + max(0.0, min(attente, 25.0))
+    while True:
+        c = _base(postes_heberges.prendre, tables(), p["id"])
+        if c or time.monotonic() >= fin:
+            return {"poste": p["id"], "commandes": c}
+        time.sleep(0.5)
+
+
+@app.post("/api/connecteur/appareils")
+async def connecteur_appareils(request: Request) -> dict:
+    from atelier.domain import postes_heberges
+
+    p = _poste(request)
+    n = _base(postes_heberges.publier_appareils, tables(), p["id"], (await request.json()) or {})
+    return {"ok": True, "appareils": n}
+
+
+@app.post("/api/connecteur/commandes/{cid}")
+async def connecteur_reponse(cid: str, request: Request) -> dict:
+    from atelier.domain import postes_heberges
+
+    p = _poste(request)
+    b = await request.json()
+    try:
+        _base(postes_heberges.repondre, tables(), p["id"], cid, int(b.get("statut") or 500),
+              str(b.get("type") or "application/json"), str(b.get("corps") or ""))
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\"")) from e
+    return {"ok": True}
+
+
+async def relayer(scope, receive, send) -> bool:
+    """Demande d'un chemin du poste quand un poste est en ligne : déposée pour le connecteur, réponse attendue puis
+    renvoyée telle quelle. Faux si aucun poste n'est en ligne (le chemin suit alors son traitement habituel)."""
+    import anyio
+
+    from atelier.domain import postes_heberges
+
+    if not postes_heberges.relaye(scope["path"]) or not supabase_configure():
+        return False
+    try:
+        poste = await anyio.to_thread.run_sync(lambda: postes_heberges.poste_en_ligne(tables()))
+    except (RuntimeError, HTTPException):
+        return False
+    if not poste:
+        return False
+    corps = b""
+    while True:
+        m = await receive()
+        corps += m.get("body", b"")
+        if not m.get("more_body"):
+            break
+    chemin = scope["path"] + (("?" + scope["query_string"].decode("latin-1")) if scope.get("query_string") else "")
+    entetes = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+    try:
+        cid = await anyio.to_thread.run_sync(lambda: postes_heberges.deposer(
+            tables(), poste["id"], scope["method"], chemin, corps, entetes.get("content-type", "")))
+        r = await anyio.to_thread.run_sync(lambda: postes_heberges.attendre(tables(), cid))
+    except RuntimeError as e:
+        await JSONResponse({"detail": f"Base : {e}"}, status_code=503)(scope, receive, send)
+        return True
+    if r is None:
+        await JSONResponse({"detail": f"Le poste « {poste['nom']} » n'a pas répondu à temps."}, status_code=504)(scope, receive, send)
+        return True
+    from starlette.responses import Response
+
+    await Response(r["corps"], status_code=r["statut"], media_type=r["type"],
+                   headers={"X-Poste": poste["id"], "Cache-Control": "no-store"})(scope, receive, send)
+    return True
+
+
 # --------------------------------------------------------------------------- lectures déléguées à l'atelier
 # Toute lecture (GET) sans route ici est confiée à la route de même chemin de l'interface de l'atelier
 # (atelier/adapters/web/app.py), sur le miroir du projet : les écrans en lecture marchent sans réécrire leurs moteurs.
@@ -214,6 +349,8 @@ class LecturesDeLAtelier:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not scope["path"].startswith("/api/") or self._est_propre(scope):
             return await self.app(scope, receive, send)
+        if await relayer(scope, receive, send):
+            return
         if scope["method"] not in ("GET", "HEAD"):
             return await self._ecrire(scope, receive, send)
         if du_poste(scope["path"]):

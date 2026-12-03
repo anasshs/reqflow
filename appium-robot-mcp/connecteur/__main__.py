@@ -1,0 +1,247 @@
+"""Connecteur QA Intelligent (phase 2, docs/HEBERGEMENT_VERCEL.md).
+
+    python -m connecteur appairer CODE [--url https://qa-intelligent.vercel.app] [--nom "PC de ..."]
+    python -m connecteur [--projet DOSSIER] [--port 8775]
+
+Le connecteur n'ouvre aucun port vers l'extérieur : il appelle QA Intelligent hébergé (HTTPS sortant, proxy d'entreprise
+respecté) pour prendre les demandes du poste, les rejoue sur une copie de l'atelier qu'il fait tourner en local
+(127.0.0.1, port à part), et rend les réponses. Il publie aussi les téléphones vus par adb toutes les 10 s.
+
+Isolation : sa copie de l'atelier a son propre dossier (~/.qa-intelligent-connecteur) et son propre projet de tests
+(par défaut une copie du projet de démonstration) ; l'atelier local habituel et ses projets ne sont pas touchés.
+Le jeton du poste est gardé dans le coffre du système (Gestionnaire d'identifiants Windows), jamais dans un fichier.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import platform
+import secrets
+import shutil
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RACINE))
+
+URL_DEFAUT = "https://qa-intelligent.vercel.app"
+SERVICE_COFFRE = "qa-intelligent-connecteur"
+DOSSIER = Path(os.environ.get("QAI_CONNECTEUR_DOSSIER") or Path.home() / ".qa-intelligent-connecteur").expanduser()
+PERIODE_APPAREILS_S = 10
+
+
+# --------------------------------------------------------------------------- configuration et coffre
+def lire_config() -> dict:
+    f = DOSSIER / "config.json"
+    return json.loads(f.read_text("utf-8")) if f.exists() else {}
+
+
+def ecrire_config(c: dict) -> None:
+    DOSSIER.mkdir(parents=True, exist_ok=True)
+    (DOSSIER / "config.json").write_text(json.dumps(c, indent=2, ensure_ascii=False), "utf-8")
+
+
+def garder_jeton(poste_id: str, jeton: str) -> None:
+    import keyring
+
+    keyring.set_password(SERVICE_COFFRE, poste_id, jeton)
+
+
+def lire_jeton(poste_id: str) -> str:
+    if os.environ.get("QAI_JETON"):
+        return os.environ["QAI_JETON"]
+    import keyring
+
+    return keyring.get_password(SERVICE_COFFRE, poste_id) or ""
+
+
+# --------------------------------------------------------------------------- appels sortants
+def _contexte_tls():
+    ca = os.environ.get("QAI_CA_BUNDLE") or os.environ.get("XRAY_CA_BUNDLE")
+    return ssl.create_default_context(cafile=ca) if ca else None
+
+
+class Nuage:
+    def __init__(self, url: str, jeton: str = ""):
+        self.url = url.rstrip("/")
+        self.jeton = jeton
+        self.tls = _contexte_tls()
+
+    def appel(self, methode: str, chemin: str, corps=None, delai: float = 40.0):
+        h = {"Content-Type": "application/json", "User-Agent": "qa-intelligent-connecteur/1"}
+        if self.jeton:
+            h["Authorization"] = f"Bearer {self.jeton}"
+        data = json.dumps(corps).encode("utf-8") if corps is not None else None
+        req = urllib.request.Request(self.url + chemin, data=data, method=methode, headers=h)
+        with urllib.request.urlopen(req, timeout=delai, context=self.tls) as r:  # noqa: S310 — URL de QA Intelligent
+            return json.loads(r.read().decode("utf-8") or "null")
+
+
+def appairer(code: str, url: str, nom: str) -> dict:
+    try:
+        r = Nuage(url).appel("POST", "/api/connecteur/appairer", {"code": code, "nom": nom})
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"Appairage refusé ({e.code}) : {_detail(e)}") from e
+    garder_jeton(r["poste_id"], r["jeton"])
+    ecrire_config({**lire_config(), "url": url, "poste_id": r["poste_id"], "nom": nom})
+    return r
+
+
+def _detail(e: urllib.error.HTTPError) -> str:
+    try:
+        return json.loads(e.read().decode("utf-8")).get("detail", "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# --------------------------------------------------------------------------- atelier local du connecteur
+class AtelierLocal:
+    """L'interface de l'atelier, lancée dans ce processus sur 127.0.0.1:<port>, sur le projet du connecteur."""
+
+    def __init__(self, projet: Path, port: int):
+        self.projet, self.port = projet, port
+        os.environ["WEB_PORT"] = str(port)
+        os.environ["ROBOT_PROJECT_DIR"] = str(projet)
+        os.environ["ATELIER_DOSSIER"] = str(DOSSIER / "atelier")
+        os.environ["ATELIER_CONFIG"] = str(DOSSIER / "atelier-config.json")
+        os.environ["ATELIER_JETON_EVENEMENTS"] = secrets.token_urlsafe(32)  # jamais le fichier de jeton de l'atelier local
+        from atelier.adapters.web import app as web
+
+        self.web = web
+
+    def demarrer(self) -> None:
+        import uvicorn
+
+        serveur = uvicorn.Server(uvicorn.Config(self.web.app, host="127.0.0.1", port=self.port, log_level="warning"))
+        serveur.install_signal_handlers = lambda: None  # dans un thread
+        threading.Thread(target=serveur.run, daemon=True, name="atelier-connecteur").start()
+        for _ in range(100):
+            if serveur.started:
+                return
+            time.sleep(0.1)
+        raise SystemExit(f"L'atelier du connecteur n'a pas démarré sur 127.0.0.1:{self.port} (port déjà pris ?).")
+
+    def rejouer(self, methode: str, chemin: str, corps: bytes, type_contenu: str) -> tuple[int, str, bytes]:
+        from atelier.domain import postes_heberges
+
+        if not postes_heberges.relaye(chemin.split("?")[0]):
+            return 403, "application/json", json.dumps({"detail": "Chemin non relayé par ce connecteur."}).encode()
+        h = {"Host": f"127.0.0.1:{self.port}", "Cookie": f"atelier_jeton={self.web.JETON_SESSION}"}
+        if type_contenu:
+            h["Content-Type"] = type_contenu
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{chemin}", data=corps or None, method=methode, headers=h)
+        ouvreur = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # local : jamais par le proxy
+        try:
+            with ouvreur.open(req, timeout=120) as r:
+                return r.status, r.headers.get("Content-Type", ""), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Content-Type", "application/json"), e.read()
+
+    def appareils(self) -> dict:
+        from atelier.discovery import session
+
+        out = session.list_devices()
+        out["android_tous"] = session.diagnostic_devices().get("android_tous", [])
+        return out
+
+
+def projet_par_defaut() -> Path:
+    """Copie du projet de démonstration (application web fictive), faite une fois : les runs n'écrivent pas dans le dépôt."""
+    cible = DOSSIER / "projets" / "demo"
+    if not cible.exists():
+        shutil.copytree(RACINE / "demo" / "banque_connexion", cible)
+    return cible
+
+
+# --------------------------------------------------------------------------- boucle
+def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
+    jeton = lire_jeton(poste_id)
+    if not jeton:
+        raise SystemExit("Pas de jeton pour ce poste : lance d'abord « python -m connecteur appairer CODE ».")
+    nuage = Nuage(url, jeton)
+    atelier = AtelierLocal(projet, port)
+    atelier.demarrer()
+    print(f"Connecteur prêt : poste {poste_id}, projet {projet}, relié à {url}. Ctrl+C pour arrêter.", flush=True)
+
+    def publier():
+        while True:
+            try:
+                n = nuage.appel("POST", "/api/connecteur/appareils", atelier.appareils(), delai=20)["appareils"]
+                if publier.dernier != n:
+                    print(f"Téléphones publiés : {n}", flush=True)
+                    publier.dernier = n
+            except Exception as e:  # noqa: BLE001 — réseau coupé : on réessaie au tour suivant
+                print(f"Publication des téléphones impossible : {e}", flush=True)
+            time.sleep(PERIODE_APPAREILS_S)
+    publier.dernier = None
+    threading.Thread(target=publier, daemon=True, name="appareils").start()
+
+    def traiter(c: dict):
+        debut = time.monotonic()
+        try:
+            statut, typ, corps = atelier.rejouer(c["methode"], c["chemin"], base64.b64decode(c.get("corps") or ""),
+                                                 c.get("type_contenu") or "")
+        except Exception as e:  # noqa: BLE001
+            statut, typ, corps = 502, "application/json", json.dumps({"detail": f"Poste : {e}"}).encode()
+        try:
+            nuage.appel("POST", f"/api/connecteur/commandes/{c['id']}",
+                        {"statut": statut, "type": typ, "corps": base64.b64encode(corps).decode("ascii")}, delai=30)
+        except Exception as e:  # noqa: BLE001
+            print(f"Réponse non rendue ({c['chemin']}) : {e}", flush=True)
+        print(f"{c['methode']} {c['chemin']} → {statut} ({time.monotonic() - debut:.1f} s)", flush=True)
+
+    pool = ThreadPoolExecutor(4, thread_name_prefix="demande")
+    pause = 1.0
+    while True:
+        try:
+            for c in nuage.appel("GET", "/api/connecteur/commandes?attente=20")["commandes"]:
+                pool.submit(traiter, c)
+            pause = 1.0
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise SystemExit(f"Jeton refusé : {_detail(e)}") from e
+            print(f"QA Intelligent répond {e.code} : nouvel essai dans {pause:.0f} s", flush=True)
+            time.sleep(pause)
+            pause = min(pause * 2, 30)
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            print(f"QA Intelligent injoignable ({e}) : nouvel essai dans {pause:.0f} s", flush=True)
+            time.sleep(pause)
+            pause = min(pause * 2, 30)
+
+
+def main(argv=None) -> None:
+    a = argparse.ArgumentParser(prog="python -m connecteur", description="Connecteur QA Intelligent (poste ↔ hébergé)")
+    a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer"))
+    a.add_argument("code", nargs="?", default="")
+    a.add_argument("--url", default="")
+    a.add_argument("--nom", default="")
+    a.add_argument("--projet", default="")
+    a.add_argument("--port", type=int, default=8775)
+    o = a.parse_args(argv)
+    c = lire_config()
+    url = o.url or c.get("url") or URL_DEFAUT
+    if o.action == "appairer":
+        if not o.code:
+            raise SystemExit("Code d'appairage manquant : python -m connecteur appairer CODE")
+        r = appairer(o.code, url, o.nom or f"{platform.node() or 'Poste'}")
+        print(f"Poste appairé : {r['poste_id']}. Lance maintenant « python -m connecteur ».")
+        return
+    if not c.get("poste_id"):
+        raise SystemExit("Poste non appairé : crée un code dans QA Intelligent puis « python -m connecteur appairer CODE ».")
+    projet = Path(o.projet).expanduser().resolve() if o.projet else projet_par_defaut()
+    try:
+        servir(url, c["poste_id"], projet, o.port)
+    except KeyboardInterrupt:
+        print("Connecteur arrêté.")
+
+
+if __name__ == "__main__":
+    main()

@@ -3,7 +3,8 @@
   "regions": ["fra1"],
   "rewrites": [
     { "source": "/", "destination": "/static/qaflow.html" },
-    { "source": "/qaflow", "destination": "/static/qaflow.html" }
+    { "source": "/qaflow", "destination": "/static/qaflow.html" },
+    { "source": "/connecteur", "destination": "/static/connecteur.html" }
   ],
   "headers": [
     {

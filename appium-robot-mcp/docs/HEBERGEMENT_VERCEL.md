@@ -71,3 +71,21 @@ fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ;
 - **Règles du dépôt à mettre à jour** : « Interface locale, 127.0.0.1 uniquement » (CLAUDE.md) devient vraie pour le
   connecteur seulement ; « Aucune donnée client dans le dépôt » reste vraie (les données vont dans Supabase, pas dans
   le dépôt).
+
+## 5. Phase 2 : premier incrément livré (2026-12-03)
+
+- **Appairage** : page `/connecteur` (code de 6 caractères, 10 min) → `python -m connecteur appairer CODE` ; le jeton
+  va dans le Gestionnaire d'identifiants Windows (keyring), la base ne garde que son empreinte SHA-256.
+- **Connecteur** (`connecteur/__main__.py`, `python -m connecteur`) : appels sortants seulement (appel long de 20 s
+  sur `/api/connecteur/commandes`), téléphones publiés toutes les 10 s (y compris « à autoriser »), copie de
+  l'atelier lancée dans le processus sur 127.0.0.1:8775 avec son propre dossier (`~/.qa-intelligent-connecteur`) et
+  son propre projet (copie du projet de démonstration par défaut, `--projet` sinon).
+- **Relais** (`atelier/domain/postes_heberges.py`, tables `appairages` et `commandes` :
+  `cloud/supabase/phase2_connecteur.sql`) : quand un poste est en ligne, les chemins de `RELAIS` (téléphones, miroir,
+  runs, exécutions, tests automatisés) sont déposés pour le connecteur, rejoués sur son atelier, et la réponse est
+  renvoyée telle quelle (25 s au plus, 504 sinon) ; la réponse est effacée de la base dès qu'elle a servi. Le
+  connecteur refuse tout chemin hors de sa propre liste.
+- **Mesuré** : aller-retour page → poste → page de 2 à 3 s ; run réel du projet démo lancé depuis l'URL Vercel
+  (7 tests, 6 réussis, 1 échec attendu DEMO-304) et résultat lu depuis l'URL Vercel.
+- **Limite connue** : sans comptes (phase 4), quiconque connaît l'URL peut agir sur le poste en ligne : ne lancer le
+  connecteur que pendant les essais, sur le projet de démonstration.
