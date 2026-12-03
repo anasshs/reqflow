@@ -2,15 +2,18 @@
 
     python -m connecteur appairer CODE [--url https://qa-intelligent.vercel.app] [--nom "PC de ..."]
     python -m connecteur [--projet DOSSIER] [--port 8775]
-    python -m connecteur brancher-claude      # déclare le MCP hébergé à Claude Code (dossier courant)
+    python -m connecteur preparer [--workspace DOSSIER]   # crée Workspace-QA (CLAUDE.md, .mcp.json) ; installeur
+    python -m connecteur claude               # ouvre Claude Code dans Workspace-QA
+    python -m connecteur brancher-claude      # déclare aussi le MCP hébergé à Claude Code hors de Workspace-QA
     python -m connecteur entetes              # en-tête d'accès au MCP hébergé (appelé par Claude Code, pas par toi)
 
 Le connecteur n'ouvre aucun port vers l'extérieur : il appelle QA Intelligent hébergé (HTTPS sortant, proxy d'entreprise
 respecté) pour prendre les demandes du poste, les rejoue sur une copie de l'atelier qu'il fait tourner en local
 (127.0.0.1, port à part), et rend les réponses. Il publie aussi les téléphones vus par adb toutes les 10 s.
 
-Isolation : sa copie de l'atelier a son propre dossier (~/.qa-intelligent-connecteur) et son propre projet de tests
-(par défaut une copie du projet de démonstration) ; l'atelier local habituel et ses projets ne sont pas touchés.
+Isolation : sa copie de l'atelier a son propre dossier de données (connecteur/emplacements.py) et travaille dans
+Workspace-QA (par défaut une copie du projet de démonstration) ; l'atelier local habituel et ses projets ne sont pas
+touchés.
 Le jeton du poste est gardé dans le coffre du système (Gestionnaire d'identifiants Windows), jamais dans un fichier.
 """
 from __future__ import annotations
@@ -36,7 +39,9 @@ sys.path.insert(0, str(RACINE))
 
 URL_DEFAUT = "https://qa-intelligent.vercel.app"
 SERVICE_COFFRE = "qa-intelligent-connecteur"
-DOSSIER = Path(os.environ.get("QAI_CONNECTEUR_DOSSIER") or Path.home() / ".qa-intelligent-connecteur").expanduser()
+from connecteur import emplacements  # noqa: E402 — après l'ajout de RACINE au chemin
+
+DOSSIER = emplacements.donnees()
 PERIODE_APPAREILS_S = 10
 
 
@@ -175,11 +180,39 @@ class AtelierLocal:
 
 
 def projet_par_defaut() -> Path:
-    """Copie du projet de démonstration (application web fictive), faite une fois : les runs n'écrivent pas dans le dépôt."""
-    cible = DOSSIER / "projets" / "demo"
+    """Projet de Workspace-QA (démonstration : application web fictive), créé une fois : les runs n'écrivent pas dans le
+    programme. Un poste installé avant Workspace-QA y retrouve sa copie (recopiée, l'ancienne n'est pas effacée)."""
+    cible = emplacements.projet(lire_config())
     if not cible.exists():
-        shutil.copytree(RACINE / "demo" / "banque_connexion", cible)
+        ancien = emplacements.ancien_projet()
+        shutil.copytree(ancien if ancien.exists() else RACINE / "demo" / "banque_connexion", cible)
     return cible
+
+
+def preparer_workspace(url: str) -> Path:
+    from connecteur import workspace
+
+    w = emplacements.workspace(lire_config())
+    r = workspace.preparer(w, url)
+    for f in r["fait"]:
+        print(f"Workspace-QA : {f}", flush=True)
+    if r["erreur"]:
+        print(f"Workspace-QA : {r['erreur']}", flush=True)
+    return w
+
+
+def ouvrir_claude(w: Path) -> None:
+    """Claude Code dans Workspace-QA, dans une nouvelle fenêtre (Windows) ou dans ce terminal."""
+    import subprocess
+
+    claude = shutil.which("claude")
+    if not claude:
+        raise SystemExit("Claude Code (commande « claude ») introuvable : l'installer depuis « Préparer le poste ».")
+    if sys.platform == "win32":
+        subprocess.Popen(["cmd", "/c", "start", "Claude - Workspace-QA", "/d", str(w), "cmd", "/k", "claude"])
+    else:
+        os.chdir(w)
+        os.execvp(claude, [claude])
 
 
 # --------------------------------------------------------------------------- boucle
@@ -190,6 +223,7 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     nuage = Nuage(url, jeton)
     from connecteur.synchro import BaseParAPI, Synchro
 
+    preparer_workspace(url)
     synchro = Synchro(BaseParAPI(nuage), projet, journal=lambda m: print(m, flush=True))
     print(f"Connaissance recopiée depuis QA Intelligent : {synchro.demarrer()} fichier(s)", flush=True)
     atelier = AtelierLocal(projet, port)
@@ -304,13 +338,15 @@ def brancher_claude(url: str, portee: str = "local") -> None:
 
 def main(argv=None) -> None:
     a = argparse.ArgumentParser(prog="python -m connecteur", description="Connecteur QA Intelligent (poste ↔ hébergé)")
-    a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer", "entetes", "brancher-claude"))
+    a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer", "entetes", "brancher-claude",
+                                                                 "preparer", "claude"))
     a.add_argument("code", nargs="?", default="")
     a.add_argument("--url", default="")
     a.add_argument("--nom", default="")
     a.add_argument("--projet", default="")
     a.add_argument("--port", type=int, default=8775)
     a.add_argument("--portee", default="local", choices=("local", "user", "project"))
+    a.add_argument("--workspace", default="", help="dossier de travail (défaut : ~/Workspace-QA), gardé pour la suite")
     o = a.parse_args(argv)
     c = lire_config()
     url = o.url or c.get("url") or URL_DEFAUT
@@ -318,6 +354,14 @@ def main(argv=None) -> None:
         return entetes()
     if o.action == "brancher-claude":
         return brancher_claude(url, o.portee)
+    if o.workspace:
+        c = {**c, "workspace": str(Path(o.workspace).expanduser().resolve())}
+        ecrire_config(c)
+    if o.action == "preparer":
+        print(f"Workspace-QA prêt : {preparer_workspace(url)}")
+        return
+    if o.action == "claude":
+        return ouvrir_claude(preparer_workspace(url))
     if o.action == "appairer":
         if not o.code:
             raise SystemExit("Code d'appairage manquant : python -m connecteur appairer CODE")
