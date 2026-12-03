@@ -87,7 +87,7 @@ PAGE = r"""<!doctype html>
 <h1>Préparer le poste</h1>
 <p class="sous">Ce qu'il faut à côté de QA Intelligent sur ce PC. Rien ne s'installe sans ton clic ; quand Windows demande
 l'administrateur, c'est toi qui acceptes. Chaque étape donne aussi la commande, à passer au service informatique si le poste est verrouillé.</p>
-<section><h2>1. Ce que tu vas tester</h2><div id="profils"></div></section>
+<section><h2>1. Ce que tu vas utiliser</h2><div id="profils"></div></section>
 <section><h2>2. Ce qu'il faut sur le poste</h2><div id="etapes" class="doux">Vérification…</div></section>
 <section><h2>3. Ensuite</h2><div class="doux">Appairer le poste (raccourci « Appairer »), démarrer le connecteur, puis ouvrir Claude dans
 Workspace-QA (raccourci « Claude dans Workspace-QA ») et accepter le serveur MCP « qa-intelligent » à la première ouverture.</div></section>
@@ -106,8 +106,11 @@ async function rafraichir() {
   let e;
   try { e = await api("/api/etat"); } catch (x) { $("#etapes").textContent = "Lecture impossible : " + x.message; return; }
   if (!$("#profils").dataset.fait) {
-    $("#profils").innerHTML = Object.entries(e.choix).map(([k, l]) =>
-      `<label class="p"><input type="checkbox" value="${esc(k)}" ${e.profils.includes(k) ? "checked" : ""}> ${esc(l)}</label>`).join("");
+    const cases = ks => ks.filter(k => k in e.choix).map(k =>
+      `<label class="p"><input type="checkbox" value="${esc(k)}" ${e.profils.includes(k) ? "checked" : ""}> ${esc(e.choix[k])}</label>`).join("");
+    // ce qu'on teste (applications) d'un côté, l'agent IA qui travaille pour toi de l'autre
+    $("#profils").innerHTML = `<div>Applications à tester : ${cases(["android", "web"])}</div>
+      <div style="margin-top:6px">Ton agent IA (il travaille par le MCP de QA Intelligent) : ${cases(["claude", "cursor"])}</div>`;
     $("#profils").dataset.fait = 1;
     $("#profils").onchange = async () => {
       await api("/api/profils", {method: "POST", body: JSON.stringify({profils: [...document.querySelectorAll("#profils input:checked")].map(x => x.value)})});
