@@ -132,24 +132,6 @@ def projets() -> dict:
             "actif": ps[0]["id"] if ps else "", "fichier": "base hébergée", "journal": []}
 
 
-@app.get("/api/qaflow/accueil")
-def accueil() -> dict:
-    ps = lire_table("projets", order="nom.asc")
-    apps = lire_table("applications", projet_id=f"eq.{ps[0]['id']}", order="nom.asc") if ps else []
-    a = apps[0] if apps else None
-    application = {"slug": a["slug"], "nom": a["nom"], "version": a.get("version", ""), "plateformes": a.get("plateformes") or [],
-                   "type": a.get("type", "")} if a else None
-    return {"application": application,
-            "applications": [{"slug": x["slug"], "nom": x["nom"]} for x in apps],
-            "jira_url": ps[0].get("jira_url", "") if ps else "",
-            "agent": {"pret": False, "comment": "", "raison": "Aucun poste relié : le connecteur arrive à la phase 2.",
-                      "a_faire": "", "nom": ""},
-            "centre": {"executions": 0, "en_cours": 0, "en_file": 0, "passes": 0, "echecs": 0, "taux_reussite": None,
-                       "duree_moyenne_s": None, "instables": 0, "runners_actifs": 0},
-            "executions": [], "plans": [], "release": None,
-            "activite": {"a_decider": 0, "en_cours": 0, "echec": 0}}
-
-
 @app.get("/api/qaflow/parcours")
 def qaflow_parcours():
     from atelier.intelligence import qaflow
@@ -164,6 +146,66 @@ def qaflow_parcours_detail(pid: str):
     return moteur(qaflow.parcours_detail, pid)
 
 
+# --------------------------------------------------------------------------- lectures déléguées à l'atelier
+# Toute lecture (GET) sans route ici est confiée à la route de même chemin de l'interface de l'atelier
+# (atelier/adapters/web/app.py), sur le miroir du projet : les écrans en lecture marchent sans réécrire leurs moteurs.
+# Le middleware de sécurité local de l'atelier (127.0.0.1, jeton de page) n'est pas repris : il est propre au poste.
+# Ce qui touche le poste (téléphone, Appium, agents installés, coffre de secrets) attend le connecteur (phase 2).
+DU_POSTE = ("/api/devices", "/api/frame.png", "/api/connexions", "/api/agents-ia", "/api/cursor/modeles", "/api/ws",
+            "/api/events", "/api/externe")
+_ATELIER: dict = {}
+
+
+def routes_atelier():
+    """Routeur des routes de l'interface de l'atelier (importée une fois par instance, sans ses tâches de démarrage)."""
+    if "routeur" not in _ATELIER:
+        os.environ.setdefault("ATELIER_JETON_EVENEMENTS", "heberge")  # pas de fichier de jeton écrit dans le dossier personnel
+        os.environ.setdefault("ATELIER_CONFIG", str(Path(tempfile.gettempdir()) / "atelier-config.json"))
+        os.environ.setdefault("ATELIER_DOSSIER", str(Path(tempfile.gettempdir()) / "atelier-poste"))  # base locale : /tmp
+        from atelier.adapters.web import app as atelier_web
+
+        sous = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)  # sans le middleware local ni les tâches de démarrage
+        sous.router.routes.extend(r for r in atelier_web.app.router.routes if "GET" in (getattr(r, "methods", None) or ()))
+        _ATELIER["routeur"] = sous
+    return _ATELIER["routeur"]
+
+
+def du_poste(chemin: str) -> bool:
+    return any(chemin == p or chemin.startswith(p + "/") or chemin.startswith(p + "?") for p in DU_POSTE)
+
+
+class LecturesDeLAtelier:
+    """Middleware ASGI : GET sans route propre à l'API hébergée → route de l'atelier, sur le miroir du projet actif."""
+
+    def __init__(self, app):
+        self.app = app
+        self.propres = None
+
+    def _est_propre(self, scope) -> bool:
+        from starlette.routing import Match
+
+        return any(r.matches(scope)[0] == Match.FULL for r in app.router.routes if getattr(r, "name", "") != "pas_encore")
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD") or not scope["path"].startswith("/api/")                 or self._est_propre(scope):
+            return await self.app(scope, receive, send)
+        if du_poste(scope["path"]):
+            r = JSONResponse({"detail": "Disponible avec le connecteur du poste (phase 2)."}, status_code=501)
+            return await r(scope, receive, send)
+        import anyio
+
+        try:
+            await anyio.to_thread.run_sync(lambda: miroir(projet_actif()))
+            routeur = await anyio.to_thread.run_sync(routes_atelier)
+        except HTTPException as e:
+            return await JSONResponse({"detail": e.detail}, status_code=e.status_code)(scope, receive, send)
+        return await routeur(scope, receive, send)
+
+
+app.add_middleware(LecturesDeLAtelier)
+
+
 @app.api_route("/api/{reste:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def pas_encore(reste: str, request: Request) -> JSONResponse:
-    return JSONResponse({"detail": "Pas encore disponible dans la version hébergée (phase 0)."}, status_code=501)
+    return JSONResponse({"detail": "Pas encore disponible dans la version hébergée : les modifications arrivent avec la "
+                                   "suite de la phase 1."}, status_code=501)

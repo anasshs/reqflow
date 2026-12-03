@@ -1,5 +1,5 @@
 """API hébergée (cloud/api/index.py, phase 0) : sans base configurée elle le dit, avec Supabase simulé elle rend les
-projets et l'accueil au format attendu par QAFlow, et les écrans pas encore portés répondent 501."""
+projets au format attendu par QAFlow, et les écrans pas encore portés répondent 501."""
 import importlib.util
 from pathlib import Path
 
@@ -37,10 +37,8 @@ def test_projets_accueil_et_ecrans_non_portes(cloud, monkeypatch):
     assert c.get("/api/sante").json()["base"] == "ok" and c.get("/api/sante").json()["fichiers"] == 1
     p = c.get("/api/projets").json()
     assert p["actif"] == "demo" and p["projets"][0]["xray_projet"] == "DEM"
-    a = c.get("/api/qaflow/accueil").json()
-    assert a["application"]["nom"] == "Banque fictive" and a["agent"]["pret"] is False and a["executions"] == []
     r = c.post("/api/discovery/cadrage", json={})
-    assert r.status_code == 501 and "phase 0" in r.json()["detail"]
+    assert r.status_code == 501 and "version hébergée" in r.json()["detail"]
 
 
 def test_preparer_copie_les_pages(tmp_path, monkeypatch):
@@ -71,3 +69,24 @@ def test_parcours_par_le_moteur_sur_le_miroir(cloud, monkeypatch, tmp_path):
     r = TestClient(cloud.app).get("/api/qaflow/parcours")
     assert r.status_code == 200 and r.json() == [{"nom": "x"}]
     assert vus[0] == tmp_path / "tmp" / "qa-intelligent" / "demo" and (vus[0] / "bdd" / "virement.feature").exists()
+
+
+def test_lectures_deleguees_aux_routes_de_l_atelier(cloud, monkeypatch, tmp_path):
+    """Une lecture sans route propre à l'API hébergée passe par la route de même chemin de l'interface de l'atelier,
+    sur le miroir ; ce qui touche le poste (téléphone, miroir d'écran) attend le connecteur ; une écriture est refusée."""
+    import sys
+    sys.path.insert(0, str(RACINE / "tests"))
+    from test_stockage_heberge import FausseBase, _projet
+    from atelier.domain import projet as projet_atelier, stockage
+
+    base = FausseBase()
+    stockage.importer(base, "demo", _projet(tmp_path / "poste"), images=False)
+    monkeypatch.setattr(stockage, "Supabase", lambda: base)
+    monkeypatch.setattr(cloud, "projet_actif", lambda: "demo")
+    monkeypatch.setattr(cloud.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    monkeypatch.setattr(projet_atelier, "PROJECT_DIR", projet_atelier.PROJECT_DIR)
+    c = TestClient(cloud.app)
+    r = c.get("/api/apps")
+    assert r.status_code == 200 and r.json()["applications"][0]["nom"] == "Banque fictive"
+    assert c.get("/api/devices").status_code == 501 and "connecteur" in c.get("/api/frame.png").json()["detail"]
+    assert c.post("/api/apps/choisir", json={"slug": "banque"}).status_code == 501

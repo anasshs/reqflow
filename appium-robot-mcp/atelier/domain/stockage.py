@@ -169,8 +169,11 @@ def hydrater(base: Supabase, projet: str, dossier: Path) -> dict[str, dict]:
         if dossier.resolve() not in cible.parents:  # clé forgée (« ../ ») : jamais écrite hors du dossier
             continue
         texte = (d.get("doc") or {}).get("texte", "")
-        cible.parent.mkdir(parents=True, exist_ok=True)
-        cible.write_text(texte, "utf-8", newline="")
+        try:
+            cible.parent.mkdir(parents=True, exist_ok=True)
+            cible.write_text(texte, "utf-8", newline="")
+        except OSError:  # chemin trop long ou nom refusé par le système : ce fichier manque au miroir, le reste est servi
+            continue
         manifeste[rel] = {"version": d["version"], "sha": sha(texte)}
     return manifeste
 
