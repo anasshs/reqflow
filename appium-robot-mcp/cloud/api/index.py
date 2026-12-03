@@ -62,6 +62,7 @@ def lire_table(table: str, **filtres: str) -> list[dict]:
 # --------------------------------------------------------------------------- miroir du projet (phase 1)
 FRAICHEUR_S = 30.0  # une instance relit la base au plus toutes les 30 s (écrans en lecture)
 _MIROIRS: dict[str, dict] = {}
+_NETTOYES: set = set()
 _VERROU = threading.Lock()
 
 
@@ -89,6 +90,9 @@ def miroir(projet: str, fraicheur_s: float | None = None) -> Path:
                 demo = Path(__file__).resolve().parents[1] / "demo_projet"
                 if projet == "demo" and demo.is_dir() and not base.lister(projet):  # amorce : projet fictif du dépôt
                     stockage.importer(base, projet, demo, par="amorce", images=False)
+                if projet not in _NETTOYES:  # une fois par instance : fichiers sortis du périmètre effacés de la base
+                    stockage.nettoyer(base, projet)
+                    _NETTOYES.add(projet)
                 manifeste = stockage.hydrater(base, projet, dossier)
             except RuntimeError as e:
                 raise HTTPException(503, f"Base : {e}") from e

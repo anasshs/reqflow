@@ -29,12 +29,13 @@ TAILLE_MAX_REPONSE = 3_000_000  # octets ; au-delà le connecteur répond 413 (l
 ALPHABET_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I
 
 # Chemins relayés au poste quand un poste est en ligne. Le connecteur a sa propre liste (il ne rejoue rien d'autre).
+# Xray / Jira : lus par le poste avec le compte de l'utilisateur (secrets dans son coffre, aucune copie dans la base).
 # Discovery : la session (driver Appium, écran courant, gestes) vit dans le processus du connecteur, donc tout ce qui la
 # lit ou la pilote y va ; la connaissance qu'elle produit revient à la base par la synchronisation du connecteur.
 RELAIS = ("/api/devices", "/api/frame.png", "/api/run", "/api/executions", "/api/execution/direct",
           "/api/qaflow/execution", "/api/centre/file", "/api/tests-automatises",
           "/api/discovery", "/api/qaflow/session", "/api/qaflow/fin-discovery", "/api/ecran", "/api/session",
-          "/api/action", "/api/connecter", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester")
+          "/api/action", "/api/connecter", "/api/patrimoine", "/api/xray", "/api/jira", "/api/carte/vignette", "/api/carte/miniature", "/api/apps/source/tester")
 # Opérations du magasin de connaissance que le connecteur peut demander (synchronisation de son projet avec la base)
 OPERATIONS_BASE = ("lister", "inserer", "mettre_a_jour", "supprimer", "historiser", "deposer_image")
 

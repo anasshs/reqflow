@@ -27,7 +27,10 @@ from pathlib import Path
 # Dossiers de connaissance d'un projet de tests (ce que l'interface affiche et que les moteurs relisent)
 PERIMETRE = ("app_map", "bdd", "comportement", "conception", "connaissance", "couverture", "discovery", "gouvernance",
              "patrimoine", "pilotage", "studio", "validations", "analyses", "atelier_regles", "chatbot")
-EXCLUS = ("discovery/donnees",)  # référentiel de données de test : valeurs saisies pendant les sessions
+# Jamais dans la base : le référentiel de données de test (valeurs saisies pendant les sessions) ; la copie locale de
+# Xray (patrimoine/) : Xray est lu par le poste avec le compte de l'utilisateur, le serveur n'en garde rien (décision
+# de l'utilisateur du 2026-12-03).
+EXCLUS = ("discovery/donnees", "patrimoine")
 EXT_TEXTE = {".yaml", ".yml", ".json", ".jsonl", ".md", ".feature", ".txt", ".csv", ".robot", ".resource", ".mdc"}
 EXT_IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 FICHIERS_SANS_EXT = (".app_courante",)  # application choisie dans le projet (app_map/.app_courante)
@@ -257,6 +260,16 @@ def pousser(base: Supabase, projet: str, dossier: Path, manifeste: dict[str, dic
         manifeste.pop(rel)
         bilan["supprimes"] += 1
     return bilan
+
+
+def nettoyer(base: Supabase, projet: str, par: str = "nettoyage") -> list[str]:
+    """Efface de la base les fichiers sortis du périmètre (ex. patrimoine/ après la décision de ne plus l'héberger),
+    historique compris. Rend les chemins effacés."""
+    hors = [d["cle"] for d in base.lister(projet, colonnes="cle,version") if not dans_le_perimetre(d["cle"])]
+    for rel in hors:
+        base.supprimer(projet, rel)
+        base.historiser(projet, rel, 0, None, "suppression", par)
+    return hors
 
 
 def importer(base: Supabase, projet: str, dossier: Path, par: str = "import", images: bool = True) -> dict:

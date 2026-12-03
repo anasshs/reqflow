@@ -111,3 +111,17 @@ def test_historique_efface_a_la_suppression_et_purge(monkeypatch):
     appels.clear()
     base.historiser("demo", "bdd/a.feature", 2, {"texte": "x"}, "ecriture", "qaflow")
     assert [a[0] for a in appels] == ["POST"]  # purge au plus une fois par heure
+
+
+def test_patrimoine_xray_jamais_dans_la_base_et_efface(tmp_path):
+    assert not stockage.dans_le_perimetre("patrimoine/xray.json") and stockage.dans_le_perimetre("bdd/a.feature")
+    base = FausseBase()
+    for rel in ("patrimoine/xray.json", "bdd/a.feature", "discovery/parcours/PU-x.yaml"):
+        base.docs[("demo", "fichier", rel)] = {"doc": {"texte": "x", "sha": ""}, "version": 1}
+    assert stockage.nettoyer(base, "demo") == ["patrimoine/xray.json"]
+    assert {k[2] for k in base.docs} == {"bdd/a.feature", "discovery/parcours/PU-x.yaml"}
+    assert ("patrimoine/xray.json", 0, "suppression") in base.historique
+    p = tmp_path / "p"
+    (p / "patrimoine").mkdir(parents=True)
+    (p / "patrimoine" / "xray.json").write_text("{}", "utf-8")
+    assert "patrimoine/xray.json" not in stockage.fichiers_locaux(p)  # le poste ne l'envoie pas
