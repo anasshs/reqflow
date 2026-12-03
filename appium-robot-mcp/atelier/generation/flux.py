@@ -50,6 +50,32 @@ def regler(m: str) -> dict:
     return etat()
 
 
+REJEUX = {"agent": "L'agent les rejoue avant de terminer", "moi": "Je les rejoue moi-même (l'agent les liste)"}
+
+
+def _fichier_rejeu():
+    return projet.PROJECT_DIR / "conception" / "rejeu_impactes.json"
+
+
+def rejeu_impactes() -> str:
+    """Qui rejoue les tests impactés par une demande à l'agent (fichier partagé modifié) : « agent » (par défaut : il les
+    rejoue en run réel avant de terminer) ou « moi » (il les cite dans son compte rendu ; l'automaticien lance le rejeu)."""
+    try:
+        m = json.loads(_fichier_rejeu().read_text("utf-8")).get("mode")
+    except (OSError, ValueError, AttributeError):
+        m = None
+    return m if m in REJEUX else "agent"
+
+
+def regler_rejeu(m: str) -> dict:
+    if m not in REJEUX:
+        raise ValueError("Rejeu des tests impactés : agent ou moi.")
+    f = _fichier_rejeu()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"mode": m}, ensure_ascii=False), "utf-8")
+    return {"mode": m, "libelle": REJEUX[m]}
+
+
 def etat() -> dict:
     return {"mode": mode(), "impose": os.environ.get("ATELIER_FLUX", "").strip().lower() in MODES,
             "etapes": ["Générer le BDD", "Automatiser", "Publier dans Xray"] if simple()

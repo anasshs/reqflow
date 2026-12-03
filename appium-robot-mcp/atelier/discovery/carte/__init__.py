@@ -21,6 +21,7 @@ from __future__ import annotations
 from atelier.domain import yaml_rapide
 
 import hashlib
+import json
 import heapq
 import os
 import re
@@ -352,6 +353,10 @@ def ecran(ref: str, s: str | None = None, liste: list[dict] | None = None) -> di
     if not str(ref or "").strip():  # une référence vide ne désigne pas « le premier écran sans nom »
         raise KeyError("Écran non précisé.")
     ref_n = _norm(ref)
+    if liste is None and re.fullmatch(r"e_[0-9a-f]{6,}", str(ref)):  # identifiant : son seul fichier, pas toute la carte
+        e = _load(_dir(s) / "ecrans" / f"{ref}.yaml", {})
+        if e and e.get("id") == ref:
+            return e
     for e in (ecrans(s) if liste is None else liste):
         if ref in (e.get("id"), e.get("nom")) or ref in (e.get("ids_fusionnes") or []) or ref_n in [_norm(a) for a in e.get("alias", [])] \
                 or (e.get("nom") and _norm(e["nom"]) == ref_n):
@@ -1056,13 +1061,15 @@ def actions_depuis(eid: str, platform: str, s: str | None = None) -> set:
     return faits
 
 
-def chemin(depuis: str, vers: str, platform: str, s: str | None = None) -> list[dict] | None:
-    """Chemin le plus fiable (Dijkstra pondéré par le taux d'échec des transitions)."""
+def chemin(depuis: str, vers: str, platform: str, s: str | None = None, sans_retours: bool = False) -> list[dict] | None:
+    """Chemin le plus fiable (Dijkstra pondéré par le taux d'échec des transitions). sans_retours : sans retour arrière
+    (son arrivée dépend de l'historique : depuis un écran commun à plusieurs parcours, comme l'OTP, il ramène là d'où l'on
+    vient) : pour un chemin rejoué depuis l'ouverture de l'application, jamais un enchaînement de parcours différents."""
     if depuis == vers:
         return []
     adj: dict = {}
     for t in transitions(s):
-        if t["plateforme"] != platform or t.get("interdite") or t["action"].get("type") == "type_text":
+        if t["plateforme"] != platform or t.get("interdite") or t["action"].get("type") == "type_text"                 or (sans_retours and t["action"].get("type") == "press_back"):
             continue
         fiab = t["reussites"] / max(t["essais"], 1)
         adj.setdefault(t["de"], []).append((1 + 4 * (1 - fiab), t))
@@ -1111,6 +1118,8 @@ def renommer(eid: str, nom: str, module: str | None = None, alias: list | None =
         e["module"] = module
     if alias is not None:
         e["alias"] = alias
+    if e.get("nom") and ancien not in (e["id"], nom):  # l'ancien nom reste connu : sa page dans le code se retrouve
+        e["anciens_noms"] = sorted(set(e.get("anciens_noms") or []) | {ancien})
     _save_ecran(e, s)
     _suivre_renommage(ancien, nom, s)
     _reporter_nom_dans_les_scenarios(e["id"], [ancien], s)
@@ -1175,6 +1184,103 @@ def doublons_d_ecrans(s: str | None = None) -> list[dict]:
                                 "fusionner": [x["id"] for x in memes], "tests": len({t for x in [tete] + memes for t in x.get("utilise_par") or []})})
             restants = [x for x in autres if x not in memes]
     return sorted(groupes, key=lambda g: -len(g["fusionner"]))
+
+
+SEUIL_VISUEL = 6  # distance de Hamming (sur 64) entre empreintes d'image ; constat SimpleQA : même écran 0 à 3,
+#                   connexion complète / connexion avec utilisateur mémorisé 10 (écrans différents, jamais confondus)
+_EMPREINTES: dict = {}
+
+
+def empreinte_vignette(eid: str, plat: str = "android", s: str | None = None) -> int | None:
+    """Empreinte perceptive (dHash 64 bits) de la miniature d'un écran, sans la barre d'état ; None sans miniature ou
+    sans Pillow (la comparaison visuelle est alors simplement absente)."""
+    f = _dir(s) / "vignettes" / f"{eid}_{plat}.png"
+    try:
+        cle = (str(f), f.stat().st_mtime)
+    except OSError:
+        return None
+    if cle not in _EMPREINTES:  # gardée aussi sur disque : un redémarrage ne recalcule pas les 60 images
+        disque = _empreintes_disque(s)
+        connue = disque.get(f.name)
+        if connue and connue[0] == cle[1]:
+            _EMPREINTES[cle] = connue[1]
+            return connue[1]
+    if cle not in _EMPREINTES:
+        try:
+            from PIL import Image  # facultatif : présent avec les dépendances de capture ; sinon pas de comparaison visuelle
+        except ImportError:
+            return None
+        try:
+            im = Image.open(f).convert("L")
+            w, h = im.size
+            im = im.crop((0, int(h * 0.05), w, h)).resize((9, 8))
+            px = list(im.getdata())
+            bits = 0
+            for y in range(8):
+                for x in range(8):
+                    bits = (bits << 1) | (px[y * 9 + x] > px[y * 9 + x + 1])
+            _EMPREINTES[cle] = bits
+            _empreintes_disque(s)[f.name] = [cle[1], bits]
+            _sauver_empreintes(s)
+        except Exception:  # noqa: BLE001 — image illisible
+            _EMPREINTES[cle] = None
+    return _EMPREINTES[cle]
+
+
+_DISQUE: dict = {}
+
+
+def _empreintes_disque(s: str | None = None) -> dict:
+    """{nom de la miniature: [date du fichier, empreinte]} gardé dans vignettes/.mini/empreintes.json."""
+    f = _dir(s) / "vignettes" / ".mini" / "empreintes.json"
+    if str(f) not in _DISQUE:
+        try:
+            _DISQUE[str(f)] = json.loads(f.read_text("utf-8"))
+        except (OSError, ValueError):
+            _DISQUE[str(f)] = {}
+    return _DISQUE[str(f)]
+
+
+def _sauver_empreintes(s: str | None = None):
+    f = _dir(s) / "vignettes" / ".mini" / "empreintes.json"
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(_empreintes_disque(s)), "utf-8")
+    except OSError:  # écriture impossible : l'empreinte reste en mémoire
+        pass
+
+
+def doublons_visuels(s: str | None = None) -> list[dict]:
+    """Écrans de même titre dont les miniatures sont presque identiques, alors que leurs identifiants diffèrent (capture
+    pendant un chargement, sous une animation) : le même écran relevé deux fois. Proposés, jamais fusionnés d'office :
+    {titre, garder, fusionner, distances}. L'écran gardé : nommé, sinon le plus riche (le plus d'éléments)."""
+    par_titre: dict = {}
+    for e in ecrans(s):
+        if e.get("titre"):
+            par_titre.setdefault(_norm(e["titre"]), []).append(e)
+    out = []
+    for es in par_titre.values():
+        if len(es) < 2:
+            continue
+        restants = sorted(es, key=lambda e: (not e.get("nom"), -len(e.get("elements") or {}), e.get("cree") or ""))
+        while restants:
+            tete, autres = restants[0], restants[1:]
+            memes, dist = [], {}
+            for plat in (tete.get("plateformes") or {}):
+                a = empreinte_vignette(tete["id"], plat, s)
+                if a is None:
+                    continue
+                for x in autres:
+                    b = empreinte_vignette(x["id"], plat, s) if plat in (x.get("plateformes") or {}) else None
+                    if b is not None and x not in memes and bin(a ^ b).count("1") <= SEUIL_VISUEL:
+                        memes.append(x)
+                        dist[x["id"]] = bin(a ^ b).count("1")
+            if memes:
+                out.append({"titre": tete.get("titre"), "garder": tete["id"], "nom": tete.get("nom") or "",
+                            "fusionner": [x["id"] for x in memes], "distances": dist, "visuel": True,
+                            "tests": len({t for x in [tete] + memes for t in x.get("utilise_par") or []})})
+            restants = [x for x in autres if x not in memes]
+    return out
 
 
 def fusionner(source: str, cible: str, s: str | None = None) -> dict:

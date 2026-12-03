@@ -93,7 +93,8 @@ def sensibles_autorises(env: str) -> bool:
     """L'application autorise-t-elle les actions sensibles sur cet environnement (réglage de classement) ?"""
     from atelier.discovery import classement
 
-    return bool(env) and "sensitive" in classement.regles()["environnements"].get(env.strip().lower(), [])
+    r = classement.regles()
+    return bool(env) and (classement.sans_restriction(env, r) or "sensitive" in r["environnements"].get(env.strip().lower(), []))
 
 
 def _pour_ecran(eid: str, g, c, ecrans, par_carte, carte, sens_ok: bool = False) -> list[dict]:
@@ -282,7 +283,10 @@ def lancer(noeud: str, suggestion: str, env: str = "") -> dict:
     else:
         objet = CONSIGNES[l["consigne"]].format(ecran=s["ecran_nom"], attendu=s["attendu"], elements=", ".join(f"« {x} »" for x in l.get("elements", [])),
                                                 test=l.get("test", ""), bouton=l.get("bouton", ""))
-    regles = REGLES_SENSIBLES.format(env=env) if s.get("sensible") and sensibles_autorises(env) else REGLES
+    from atelier.discovery import classement
+
+    libre = bool(env) and classement.sans_restriction(env)  # recette sans restriction : pas d'« arrêt avant »
+    regles = REGLES_SENSIBLES.format(env=env) if (s.get("sensible") or libre) and sensibles_autorises(env) else REGLES
     stabiliser = l.get("consigne") == "stabiliser"
     texte = f"{objet}\nPourquoi : {s['pourquoi']}\n" + ("" if stabiliser else SUITE_TRAVAIL) + regles
     agent = boite_cursor.agent()  # agent du projet (Claude Code ou Cursor), réglé dans Paramètres › Cursor / Claude

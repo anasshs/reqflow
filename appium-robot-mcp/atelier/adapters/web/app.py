@@ -269,12 +269,25 @@ async def connexions_secret_effacer(req: Request):
 
 @app.post("/api/projets/activer")
 async def projets_activer(req: Request):
-    r = _call(projets.activer, (await req.json()).get("id", ""), _occupation())
+    """Bascule de projet : répond dès le projet appliqué (les applications du projet s'affichent tout de suite). La
+    préparation de l'agent (MCP et règles copiés dans le projet), la vérification des connexions et le graphe de
+    connaissance du nouveau projet se font ensuite en arrière-plan, sans bloquer l'interface."""
+    pid = (await req.json()).get("id", "")
+    r = await asyncio.to_thread(_call, projets.activer, pid, _occupation())
     from atelier.integrations import agents_ia
 
-    _call_silencieux(agents_ia.preparer_au_lancement, PORT)  # nouveau projet : l'agent y trouve aussi le MCP et les règles
+    def apres():
+        _call_silencieux(agents_ia.preparer_au_lancement, PORT)  # nouveau projet : l'agent y trouve aussi le MCP et les règles
+        _call_silencieux(_verifier_connexions, True, 0)
+
+        def graphe():  # premier écran du projet plus rapide : le graphe est construit une fois, avant qu'on le demande
+            from atelier.discovery import connaissance
+
+            connaissance.construire()
+        _call_silencieux(graphe)
+
     state["sante_cache"].clear()  # état des connexions à revérifier pour le nouveau projet
-    threading.Thread(target=_call_silencieux, args=(_verifier_connexions, True, 0), daemon=True).start()
+    threading.Thread(target=apres, daemon=True).start()
     state["produits"] = []
     emit({"type": "projet_change", "projet": r["actif"]})
     return r
@@ -723,6 +736,31 @@ def session_stop():
     return {"message": _call(outils.stop_session)}
 
 
+@app.get("/api/discovery/ecrans-depart")
+async def discovery_ecrans_depart():
+    """Écrans proposés comme point de départ d'un parcours, sans doublons (avec leurs doublons à fusionner et leur aperçu)."""
+    from atelier.discovery import parcours_utilisateur
+
+    return await asyncio.to_thread(_call, parcours_utilisateur.ecrans_pour_depart)
+
+
+@app.get("/api/qaflow/hypotheses")
+async def qaflow_hypotheses():
+    """Hypothèses MBT à trancher, par parcours de l'application active (écran « Hypothèses »)."""
+    from atelier.intelligence import qaflow as qf
+
+    return await asyncio.to_thread(_call, qf.hypotheses_par_parcours)
+
+
+@app.post("/api/qaflow/rejeu-impactes")
+async def qaflow_rejeu_impactes(req: Request):
+    """Qui rejoue les tests impactés par une demande à l'agent : « agent » ou « moi » (réglage du projet)."""
+    from atelier.generation import flux as flux_
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, flux_.regler_rejeu, str(b.get("mode") or ""))
+
+
 @app.post("/api/flux")
 async def flux(req: Request):
     state["flux"] = await req.json()
@@ -760,13 +798,28 @@ def _flux_suit(platform: str | None, udid: str | None) -> bool:
     return not (session.etat.get("driver") is not None and mien and udid and udid != mien)
 
 
+_CONNECTES = {"t": 0.0, "udids": set()}
+
+
+def _android_connectes() -> set:
+    """Appareils Android connectés, relus au plus toutes les 30 s : le diagnostic complet des appareils coûte 2 à 3 s,
+    il ne doit pas précéder chaque image du miroir."""
+    if time.time() - _CONNECTES["t"] > 30:
+        try:
+            _CONNECTES["udids"] = {d["udid"] for d in session.diagnostic_devices().get("android_tous") or [] if d.get("etat") == "device"}
+        except Exception:  # noqa: BLE001
+            _CONNECTES["udids"] = set()
+        _CONNECTES["t"] = time.time()
+    return _CONNECTES["udids"]
+
+
 def _grab(appareil: str = "") -> bytes | None:
     """Image courante : navigateur du MCP en web, adb / simctl en mobile (sans passer par Appium). appareil : l'écran d'une
     session précise (2 appareils en parallèle) ; sinon l'appareil suivi par le miroir commun."""
     p, udid = state["flux"].get("platform"), state["flux"].get("udid")
     if appareil and appareil != "navigateur" and appareil != udid:
         adb = session.chemin_adb()
-        if adb and appareil in {d["udid"] for d in session.diagnostic_devices().get("android_tous") or [] if d.get("etat") == "device"}:
+        if adb and appareil in _android_connectes():
             return subprocess.run([adb, "-s", appareil, "exec-out", "screencap", "-p"], capture_output=True, timeout=8).stdout or None
     ir = state.get("image_run")  # run web en cours : la dernière image du navigateur du run
     if ir and time.time() - ir["t"] < 20:
@@ -908,9 +961,20 @@ async def cursor_envoi(req: Request):
         _call(boite_cursor.regler_ia, bool(b["ia_cursor"]))  # Cursor est l'IA de l'atelier : affiche les boutons « Demander à Cursor »
     if "modele" in b and str(b["modele"] or "") != boite_cursor.modele_agent():
         _call(boite_cursor.regler_modele, str(b["modele"] or ""))  # modèle de Claude Code en ligne de commande
+    if "modele_cursor" in b and str(b["modele_cursor"] or "") != boite_cursor.modele_cursor():
+        _call(boite_cursor.regler_modele_cursor, str(b["modele_cursor"] or ""))  # modèle de Cursor en ligne de commande
     if "cli_force" in b and bool(b["cli_force"]) != boite_cursor.cli()["force"]:
         _call(boite_cursor.regler_force, bool(b["cli_force"]))  # option --force de la ligne de commande : choix explicite
     return _call(boite_cursor.regler_envoi, b.get("envoi") or boite_cursor.envoi())
+
+
+@app.get("/api/cursor/modeles")
+async def cursor_modeles():
+    """Modèles proposés par le compte Cursor (« agent models », relu au plus une fois par heure) et le modèle réglé."""
+    from atelier.integrations import boite_cursor
+
+    l = await asyncio.to_thread(_call, boite_cursor.modeles_cursor, True)
+    return {"modeles": l, "modele": boite_cursor.modele_cursor(), "erreur": boite_cursor._MODELES_CURSOR["erreur"]}
 
 
 @app.post("/api/cursor/cli/verifier")
@@ -950,9 +1014,49 @@ async def mcp_activite(depuis: int = 0):
             "surlignage": state.get("surlignage") if time.time() - (state.get("surlignage") or {}).get("t", 0) < 4 else None}
 
 
+_MIROIR = {"verrou": threading.Lock(), "img": {}, "t": {}}
+
+
+def _leger(img: bytes) -> bytes:
+    """Image du miroir allégée : JPEG 480 px de large, qualité 70 (≈ 30 Ko au lieu de 200 Ko et plus) ; telle quelle sans
+    Pillow ou si elle est déjà petite."""
+    if not img or len(img) < 60_000:
+        return img
+    try:
+        import io
+
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(img)).convert("RGB")
+        im.thumbnail((480, 1100))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=70)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001
+        return img
+
+
+def _grab_miroir(appareil: str = "") -> bytes | None:
+    """Une seule capture à la fois par appareil : pendant qu'une capture tourne, la dernière image est rendue tout de
+    suite (les rafraîchissements du miroir ne s'empilent plus en captures adb concurrentes, de 0,6 s à 6 s chacune)."""
+    cle = appareil or "commun"
+    if not _MIROIR["verrou"].acquire(blocking=False):
+        if _MIROIR["img"].get(cle):
+            return _MIROIR["img"][cle]
+        _MIROIR["verrou"].acquire()
+    try:
+        img = _leger(_grab(appareil) or b"")
+        if img:
+            _MIROIR["img"][cle], _MIROIR["t"][cle] = img, time.time()
+        return img or _MIROIR["img"].get(cle)
+    finally:
+        _MIROIR["verrou"].release()
+
+
 @app.get("/api/frame.png")
-async def frame(appareil: str = ""):
-    png = await asyncio.to_thread(_grab, appareil)
+async def frame(appareil: str = "", leger: bool = False):
+    """Écran courant. leger=1 (miroirs de l'interface) : JPEG réduit, une capture à la fois ; sinon l'image d'origine."""
+    png = await asyncio.to_thread(_grab_miroir if leger else _grab, appareil)
     if not png:
         raise HTTPException(404, "Rien à afficher.")
     return Response(png, media_type="image/jpeg" if png[:3] == b"\xff\xd8\xff" else "image/png", headers={"Cache-Control": "no-store"})
@@ -1384,6 +1488,29 @@ def carte_ecran(eid: str):
     return _call(carte_outils.ecran_detail, eid)
 
 
+@app.get("/api/carte/miniature/{nom}")
+def carte_miniature(nom: str):
+    """Miniature légère d'un écran (JPEG 160 px, qualité réduite), faite une fois et gardée à côté des vignettes :
+    pour les carrousels de choix (écran de départ), où des dizaines d'écrans s'affichent d'un coup."""
+    if not re.fullmatch(r"e_[0-9a-f]{8}_(android|ios|web)\.png", nom):
+        raise HTTPException(404, "Vignette inconnue.")
+    src = amap._dir() / "vignettes" / nom
+    if not src.exists():
+        raise HTTPException(404, "Vignette absente.")
+    mini = amap._dir() / "vignettes" / ".mini" / nom.replace(".png", ".jpg")
+    try:
+        if not mini.exists() or mini.stat().st_mtime < src.stat().st_mtime:
+            from PIL import Image  # facultatif : sans Pillow, la vignette d'origine est servie
+
+            mini.parent.mkdir(parents=True, exist_ok=True)
+            im = Image.open(src).convert("RGB")
+            im.thumbnail((160, 360))
+            im.save(mini, "JPEG", quality=55, optimize=True)
+        return FileResponse(mini, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+    except Exception:  # noqa: BLE001 — pas de Pillow ou image illisible : la vignette d'origine
+        return FileResponse(src)
+
+
 @app.get("/api/carte/vignette/{nom}")
 def carte_vignette(nom: str):
     if not re.fullmatch(r"e_[0-9a-f]{8}_(android|ios|web)\.png", nom):
@@ -1396,8 +1523,31 @@ def carte_vignette(nom: str):
 
 @app.post("/api/carte/renommer")
 async def carte_renommer(req: Request):
+    """Nom métier d'un écran. code=true : sa page dans le code des tests suit le nouveau nom (fichiers, variable des
+    locators, imports ; dry-run avant / après, tout remis comme avant en cas d'échec). Les keywords ne changent pas."""
     b = await req.json()
+    ancienne_page = ""
+    if b.get("code"):
+        from atelier.generation import pom
+
+        try:
+            ancienne_page = pom.nom_page(b["id"]) if pom._page_existe(pom.nom_page(b["id"])) else ""
+        except Exception:  # noqa: BLE001 — sans page connue : seul l'écran est renommé
+            ancienne_page = ""
     e = _call(amap.renommer, b["id"], b["nom"], b.get("module"))
+    code = None
+    if b.get("code"):
+        from atelier.generation import renommage_code
+
+        if e["id"] != b["id"]:  # nom déjà pris : les deux écrans ont été fusionnés, la page du code n'est pas touchée
+            code = {"fait": False, "motif": "Nom déjà porté par un autre écran : écrans fusionnés, code inchangé."}
+        elif not ancienne_page:
+            code = {"fait": False, "motif": "Aucune page de cet écran dans le code : rien à renommer."}
+        else:
+            try:
+                code = await asyncio.to_thread(renommage_code.renommer_page, ancienne_page, e.get("nom") or "")
+            except (ValueError, RuntimeError) as ex:
+                code = {"fait": False, "motif": str(ex)}
 
     def suivre():  # les modèles MBT reprennent le nouveau nom (reconstruction, à part : elle peut prendre du temps)
         from atelier.intelligence import mbt
@@ -1407,7 +1557,7 @@ async def carte_renommer(req: Request):
     threading.Thread(target=_call_silencieux, args=(suivre,), daemon=True).start()
     emit({"type": "carte_change"})
     emit({"type": "kanban"})
-    return {"id": e["id"], "nom": e.get("nom")}
+    return {"id": e["id"], "nom": e.get("nom"), "code": code}
 
 
 @app.post("/api/carte/fusionner")
@@ -2668,6 +2818,16 @@ async def mbt_impact(id: str, de: str, vers: str = "courante"):
     return await asyncio.to_thread(_call, lambda: _mbt().impact(id, de, vers))
 
 
+@app.post("/api/mbt/keyword-choix")
+async def mbt_keyword_choix(req: Request):
+    """Étape d'un cas proposé par le MBT : reprendre un keyword existant (keyword) ou en créer un nouveau (keyword vide)."""
+    from atelier.generation import mbt_bdd
+
+    b = await req.json()
+    return await asyncio.to_thread(_call, mbt_bdd.choisir_keyword, str(b.get("id") or ""), str(b.get("etape") or ""),
+                                   str(b.get("keyword") or ""))
+
+
 @app.get("/api/mbt/carte")
 async def mbt_carte(id: str):
     """États et transitions du modèle avec leur couverture et leurs manques (vue visuelle du parcours, onglet MBT)."""
@@ -3477,6 +3637,19 @@ async def discovery_cadrage_enregistrer(req: Request):
                                 {k: b[k] for k in parcours_utilisateur.LIBELLES if k in b})
     emit({"type": "carte_change"})
     return _avec_bdd(r)
+
+
+@app.post("/api/discovery/sans-restriction")
+async def discovery_sans_restriction(req: Request):
+    """Recette « sans restriction » (payer, envoyer, ajouter, supprimer… sans liste rouge ni confirmation) sur un
+    environnement : {environnement, autoriser}. Refusé pour un environnement de production ; journalisé."""
+    from atelier.discovery import classement
+
+    b = await req.json()
+    r = await asyncio.to_thread(_call, classement.autoriser_sans_restriction, str(b.get("environnement") or ""),
+                                bool(b.get("autoriser", True)), b.get("app") or None)
+    emit({"type": "carte_change"})
+    return r
 
 
 @app.post("/api/discovery/deconnexion")
@@ -4927,6 +5100,21 @@ def _demarrer_orchestrateur():
     if not os.environ.get("PYTEST_CURRENT_TEST"):  # runs lancés avant le redémarrage et encore vivants : rouverts puis suivis
         _call_silencieux(historique.suivre_orphelins)
     _call_silencieux(boite_cursor.relancer_en_attente)  # demandes restées dans la boîte : à l'agent s'il est prêt
+
+
+@app.on_event("startup")
+def _prechauffer():
+    """Premier affichage rapide après un redémarrage : la carte, les empreintes d'image des écrans (doublons) et le graphe
+    de connaissance sont calculés en arrière-plan dès le lancement, au lieu de l'être par le premier écran ouvert."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+
+    def chauffer():
+        from atelier.discovery import connaissance, parcours_utilisateur
+
+        _call_silencieux(parcours_utilisateur.ecrans_pour_depart)
+        _call_silencieux(connaissance.construire)
+    threading.Thread(target=chauffer, daemon=True).start()
 
 
 @app.get("/api/kanban")

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import unicodedata
 from datetime import datetime
 
 from atelier.domain import projet
@@ -45,7 +46,7 @@ LIMITES = {"nom": 120, "objectif": 1000, "point_depart": 150, "point_depart_ecra
 LIBELLES = {"nom": "nom", "objectif": "objectif", "point_depart": "point de départ", "resultat_attendu": "résultat attendu",
             "exigences": "exigences", "profil_donnees": "profil de données", "plateforme": "plateforme",
             "environnement": "environnement", "pilote": "qui navigue", "actions_autorisees": "actions autorisées pendant le Discovery",
-            "point_depart_ecran": "écran de départ"}
+            "point_depart_ecran": "écran de départ", "points_entree": "autres points d'entrée"}
 JOURNAL_MAX = 300
 _ID = re.compile(r"^PU-[a-z0-9_]{1,60}$")
 _verrou = threading.RLock()
@@ -193,7 +194,55 @@ def _controler(champs: dict, p: dict, app: str) -> dict:
             if not str(champs.get("point_depart") or "").strip():  # le nom de l'écran choisi, sauf texte donné avec
                 out["point_depart"] = e.get("nom") or e.get("titre") or eid
         out["point_depart_ecran"] = eid
+    if "points_entree" in champs:  # autres écrans par lesquels on entre dans le parcours (Menu › …, Virement › …)
+        brut = champs["points_entree"] if isinstance(champs["points_entree"], list) else re.split(r"[,\n;]", str(champs["points_entree"] or ""))
+        ids = []
+        for x in (str(y).strip() for y in brut):
+            if not x:
+                continue
+            try:
+                ids.append(carte.ecran(x)["id"])
+            except KeyError:
+                raise ValueError(f"Point d'entrée inconnu de la carte : {x}.") from None
+        out["points_entree"] = list(dict.fromkeys(ids))[:5]
     return out
+
+
+def _norme_nom(t: str) -> str:
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().casefold()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", t).split())
+
+
+def resoudre_depart(texte: str) -> list[str]:
+    """Écrans de la carte que désigne un point de départ écrit en texte libre (« Virement », « Menu, Virement »,
+    « à partir du menu > Ajout ») : le premier mot-écran de chaque entrée, retrouvé par le nom, le titre ou un alias
+    d'un écran découvert. Rien d'inventé : un nom sans écran découvert ne donne rien (il le sera après une session)."""
+    from atelier.discovery import carte
+
+    entrees = [re.split(r"\s*[>›]\s*", x.strip())[0] for x in re.split(r"[,\n;]|\bou\b", str(texte or "")) if x.strip()]
+    entrees = [re.sub(r"(?i)^(depuis|à partir|a partir)\s+(de\s+|du\s+|de la\s+|de l'|des\s+)?(l'écran\s+|l'ecran\s+|le\s+|la\s+)?", "", x).strip() for x in entrees]
+    voulus = [_norme_nom(x) for x in entrees if _norme_nom(x)]
+    if not voulus:
+        return []
+    index: dict = {}
+    for e in carte.ecrans():
+        for n in [e.get("nom"), e.get("titre"), *(e.get("alias") or [])]:
+            if n:
+                index.setdefault(_norme_nom(str(n).replace("_", " ")), e["id"])
+    return list(dict.fromkeys(index[v] for v in voulus if v in index))
+
+
+def ecrans_depart(p: dict) -> list[dict]:
+    """Écrans de départ du parcours (le point de départ choisi et les autres points d'entrée), sinon ceux que désigne
+    le point de départ écrit en texte libre : [{ecran, deduit}]. Ce qui les précède (connexion, menu…) est l'accès :
+    le Setup du test, hors du parcours (modèle MBT, cas, couverture)."""
+    choisis = [x for x in [p.get("point_depart_ecran") or "", *(p.get("points_entree") or [])] if x]
+    if choisis:
+        return [{"ecran": x, "deduit": False} for x in dict.fromkeys(choisis)]
+    try:
+        return [{"ecran": x, "deduit": True} for x in resoudre_depart(p.get("point_depart") or "")]
+    except Exception:  # noqa: BLE001 — carte illisible : pas de départ déduit
+        return []
 
 
 def _actions_autorisees(v) -> list[str]:
@@ -431,6 +480,8 @@ def liste_rouge_sur_le_chemin(p: dict) -> list[str]:
 
         app = p.get("app") or None
         r = classement.regles(app)
+        if classement.sans_restriction(str(p.get("environnement") or ""), r):
+            return []  # recette sans restriction : rien n'arrête le déroulé
         motifs = (r.get("liste_rouge") or {}).get("textes") or carte.LISTE_ROUGE_DEFAUT
         leves = classement.leves(r, str(p.get("environnement") or ""))
     except Exception:  # noqa: BLE001 — application inconnue : rien à signaler
@@ -480,9 +531,41 @@ def options() -> dict:
             "environnements": envs, "pilotes": PILOTES,
             "ecrans": sorted({e.get("nom") or e.get("titre") or e["id"] for e in carte.ecrans()}),
             # point de départ choisi parmi les écrans connus : l'agent y va directement (goto_screen)
-            "ecrans_carte": sorted(({"id": e["id"], "nom": e.get("nom") or e.get("titre") or e["id"], "module": e.get("module") or "",
-                                     "plateformes": sorted((e.get("plateformes") or {}).keys()) if isinstance(e.get("plateformes"), dict)
-                                     else list(e.get("plateformes") or [])} for e in carte.ecrans()), key=lambda x: (x["module"], x["nom"]))}
+            "ecrans_carte": ecrans_pour_depart()}
+
+
+def ecrans_pour_depart() -> list[dict]:
+    """Écrans proposés comme point de départ, SANS doublons : un écran relevé plusieurs fois (même titre et mêmes
+    identifiants, ou même titre et même image) n'apparaît qu'une fois, avec ses doublons (« doublons ») à fusionner d'un
+    clic. Deux écrans différents de même titre (connexion complète / avec utilisateur mémorisé) se distinguent par leur
+    nom, leur module ou leur identifiant, et par leur aperçu. {id, nom, libelle, module, plateformes, doublons, vignette}"""
+    from atelier.discovery import carte, recalibrage
+
+    es = carte.ecrans()
+    try:
+        groupes = recalibrage.doublons()
+    except Exception:  # noqa: BLE001 — sans détection, la liste reste complète
+        groupes = []
+    absorbes, doublons = set(), {}
+    for g in groupes:
+        doublons.setdefault(g["garder"], []).extend(g["fusionner"])
+        absorbes.update(g["fusionner"])
+    out = []
+    for e in es:
+        if e["id"] in absorbes:
+            continue
+        pl = sorted((e.get("plateformes") or {}).keys()) if isinstance(e.get("plateformes"), dict) else list(e.get("plateformes") or [])
+        nom = (e.get("nom") or e.get("titre") or e["id"]).strip()
+        out.append({"id": e["id"], "nom": nom, "module": e.get("module") or "", "plateformes": pl, "doublons": doublons.get(e["id"], []),
+                    "titre": (e.get("titre") or "").strip(), "elements": len(e.get("elements") or {}),
+                    "vignette": next((f"{e['id']}_{p}.png" for p in pl if (carte._dir() / "vignettes" / f"{e['id']}_{p}.png").exists()), "")})
+    memes = {}
+    for x in out:
+        memes.setdefault(x["nom"].casefold(), []).append(x)
+    for l in memes.values():  # même libellé pour des écrans différents : le module, sinon l'identifiant, les distingue
+        for x in l:
+            x["libelle"] = x["nom"] if len(l) == 1 else f"{x['nom']} · {x['module'] or x['id']}"
+    return sorted(out, key=lambda x: (x["module"], x["libelle"].casefold()))
 
 
 def _deconnexion_env(p: dict) -> bool:
@@ -495,16 +578,47 @@ def _deconnexion_env(p: dict) -> bool:
         return False
 
 
+def _sans_restriction_env(p: dict) -> bool:
+    """L'environnement du parcours est-il réglé « sans restriction » (tout est permis) ?"""
+    try:
+        from atelier.discovery import classement
+
+        return classement.sans_restriction(str(p.get("environnement") or ""), classement.regles(p.get("app") or None))
+    except Exception:  # noqa: BLE001 — application inconnue
+        return False
+
+
+def _departs_nommes(p: dict) -> list[dict]:
+    from atelier.discovery import carte
+
+    out = []
+    for d in ecrans_depart(p):
+        try:
+            e = carte.ecran(d["ecran"])
+            out.append({**d, "nom": e.get("nom") or e.get("titre") or d["ecran"]})
+        except KeyError:
+            continue
+    return out
+
+
 def obtenir(pid: str) -> dict:
+    from atelier.domain import memo
+
+    with memo.portee():  # le chemin vers le départ n'est calculé qu'une fois (fiche ET consigne de l'agent)
+        return _obtenir(pid)
+
+
+def _obtenir(pid: str) -> dict:
     p = _lire(pid)
     sessions = _sessions(p)
     exigences, donnees_ = _exigences(p), _donnees(p)
     ecrans = _ecrans(p)
     return {**_resume(p), "statut": statut(p, sessions), "point_depart": p.get("point_depart", ""),
             "point_depart_ecran": p.get("point_depart_ecran", ""), "point_arrivee_ecran": p.get("point_arrivee_ecran", ""), "acces_depart": acces_depart(p),
+            "points_entree": list(p.get("points_entree") or []), "departs": _departs_nommes(p),
             "pilotes": PILOTES, "resultat_attendu": p.get("resultat_attendu", ""), "app": p.get("app", ""), "exigences": exigences,
             "actions_autorisees": list(p.get("actions_autorisees") or []), "liste_rouge_sur_le_chemin": liste_rouge_sur_le_chemin(p),
-            "deconnexion_autorisee": _deconnexion_env(p), "donnees": donnees_, "controles": _controles(p, exigences, donnees_), "sessions": sessions, "ecrans": ecrans,
+            "deconnexion_autorisee": _deconnexion_env(p), "sans_restriction": _sans_restriction_env(p), "donnees": donnees_, "controles": _controles(p, exigences, donnees_), "sessions": sessions, "ecrans": ecrans,
             "ecrans_a_valider": sum(e.get("lien") == "à valider" for e in ecrans),
             "session_active": next((s["id"] for s in sessions if s["statut"] in ("En cours", "En pause")), ""),
             "historique": list(reversed(p.get("historique", [])))[:60], "demande_cursor": demande_cursor(p)}
@@ -891,7 +1005,16 @@ def exigences_des_ecrans() -> dict:
 
 def acces_depart(p: dict) -> dict:
     """Comment l'agent rejoint le point de départ : le chemin connu de la carte, et les étapes déjà automatisées qui y
-    mènent dans les tests du dépôt (préambule Given / And à reproduire à l'écran)."""
+    mènent dans les tests du dépôt (préambule Given / And à reproduire à l'écran). Une fois par portée de calcul."""
+    import copy
+
+    from atelier.domain import memo
+
+    cle = ("acces_depart", p.get("point_depart_ecran") or "", p.get("point_depart") or "", p.get("plateforme") or "")
+    return copy.deepcopy(memo.memoiser(cle, lambda: _acces_depart(p)))
+
+
+def _acces_depart(p: dict) -> dict:
     a = _acces_carte(p)
     noms = [a.get("nom") or "", p.get("point_depart") or ""]
     if a.get("ecran"):
@@ -934,7 +1057,7 @@ def _acces_carte(p: dict) -> dict:
             return x
 
     try:
-        c = sessions_discovery.chemin(eid, plateforme=p.get("plateforme") or "")
+        c = sessions_discovery.chemin(eid, plateforme=p.get("plateforme") or "", sans_retours=True)
     except Exception as ex:  # noqa: BLE001 — carte sans écran d'ouverture : dit, jamais bloquant
         return {"ecran": eid, "nom": e.get("nom") or eid, "trouve": False, "etapes": [], "note": f"Chemin non calculable : {ex}"}
     etapes = []
@@ -949,7 +1072,12 @@ def _acces_carte(p: dict) -> dict:
     else:
         note = ("Aucun chemin connu dans la carte depuis l'écran d'ouverture (souvent une connexion à saisir) : l'agent "
                 "passe la connexion avec les données du profil, puis goto_screen depuis l'écran atteint.")
+    try:  # écran d'ouverture non déclaré : celui du chemin est deviné (souvent faux), à faire régler
+        devine = not (carte.config_app() or {}).get("ecran_depart")
+    except Exception:  # noqa: BLE001
+        devine = False
     return {"ecran": eid, "nom": e.get("nom") or e.get("titre") or eid, "depuis": nom(c["depuis"]) if c.get("depuis") else "",
+            "depuis_id": c.get("depuis") or "", "ouverture_devinee": devine,
             "trouve": bool(c["trouve"]), "etapes": etapes, "note": note}
 
 
@@ -1012,6 +1140,26 @@ CONSIGNE_PILOTE = {
 }
 
 
+def _ouverture_application(plateforme: str) -> str:
+    """Arguments de start_session qui ouvrent directement l'application (paquet et activité de la fiche) : sans eux,
+    l'agent ouvre une session vide puis la rouvre sur l'application (10 à 20 s perdues)."""
+    try:
+        from atelier.discovery import carte
+
+        cfg = carte.config_app()
+    except Exception:  # noqa: BLE001
+        return ""
+    plats = [plateforme] if plateforme else list(cfg.get("plateformes") or [])
+    if "android" in plats:
+        a = cfg.get("android") or {}
+        if a.get("app_package"):
+            act = f', app_activity="{a["app_activity"]}"' if a.get("app_activity") else ""
+            return f', app_package="{a["app_package"]}"{act}'
+    if "ios" in plats and (cfg.get("ios") or {}).get("bundle_id"):
+        return f', bundle_id="{cfg["ios"]["bundle_id"]}"'
+    return ""
+
+
 def demande_cursor(p: dict) -> str:
     """Demande précise à l'agent pour dérouler ce parcours : rejoindre le point de départ par le chemin connu, avancer
     jusqu'au résultat attendu (sa condition d'arrêt), le vérifier, terminer."""
@@ -1035,6 +1183,7 @@ def demande_cursor(p: dict) -> str:
              "(écran, message) au lieu d'explorer ailleurs." if attendu else
              "Aucun résultat attendu n'est écrit : arrête-toi à la fin de l'objectif et dis ce que tu as observé.")
     plat = f", plateforme {p['plateforme']}" if p.get("plateforme") else ""
+    plat += _ouverture_application(p.get("plateforme") or "")
     return (f"Déroule le parcours utilisateur « {p['nom']} » ({pid}). Commence par discovery_parcours_cadre(\"{pid}\") : "
             "objectif, point de départ, résultat attendu, exigences avec leurs critères d'acceptation, profil de données et "
             f"variables prêtes. Ouvre la session (start_session{plat}) puis discovery_demarrer(parcours=\"{pid}\") (le mode de "

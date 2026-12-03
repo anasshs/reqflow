@@ -29,7 +29,12 @@ body { background: var(--fond); color: var(--texte); font: 14px/1.5 system-ui, -
 .qf-chat[hidden] { display: none; }
 .qf-chat > header { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--bord);
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, var(--fond-2)), var(--fond-2)); }
-.qf-chat > header .qf-icone { margin-left: auto; width: 28px; height: 28px; }
+.qf-chat > header .qf-icone { width: 28px; height: 28px; }
+.qf-chat > header #qf-chat-plein { margin-left: auto; }
+/* plein écran : la fenêtre occupe la page (au-dessus du pied de page), le fil se lit sur une colonne centrée */
+.qf-chat.qf-chat-plein { top: 12px; left: 12px; right: 12px; bottom: 46px; width: auto; height: auto; z-index: 95; border-radius: 12px; }
+.qf-chat.qf-chat-plein .qf-chat-fil, .qf-chat.qf-chat-plein .qf-chat-idees, .qf-chat.qf-chat-plein .qf-chat-saisie { padding-left: max(12px, calc((100% - 900px) / 2)); padding-right: max(12px, calc((100% - 900px) / 2)); }
+.qf-chat.qf-chat-plein .qf-chat-msg { max-width: 80%; font-size: 14.5px; }
 .qf-chat-fil { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .qf-chat-msg { max-width: 88%; padding: 8px 11px; border-radius: 12px; font-size: 13.5px; line-height: 1.45; }
 .qf-chat-texte { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1309,3 +1314,74 @@ details.qf-cn-fichiers:not([open]) { padding: 9px 14px; }
 .qf-ca-jauge i { display: block; height: 10px; border-radius: 5px; background: var(--accent); min-width: 2px; }
 .qf-ca-claude_code .qf-ca-jauge i { background: #d97757; }
 @media (max-width: 1000px) { .qf-ca-grille { grid-template-columns: 1fr; } }
+/* Paramètres : une carte par réglage (état en un coup d'œil), un clic ouvre son formulaire en dessous */
+.qf-param-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin: 4px 0 16px; }
+.qf-param-carte { display: flex; flex-direction: column; gap: 8px; text-align: left; padding: 14px; border: 1px solid var(--bord);
+  border-radius: var(--rayon); background: var(--carte); color: var(--texte); font: inherit; cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, transform .15s; }
+.qf-param-carte:hover { border-color: var(--bord-2); transform: translateY(-1px); }
+.qf-param-carte:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.qf-param-carte.qf-actif { border-color: var(--accent); box-shadow: 0 0 0 3px var(--halo); }
+.qf-param-tete { display: flex; align-items: center; gap: 8px; }
+.qf-param-tete i { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; font-style: normal;
+  background: color-mix(in srgb, var(--accent) 18%, var(--carte)); color: var(--accent-2); }
+.qf-param-tete b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.qf-param-tete .qf-statut { flex: none; }
+.qf-param-carte ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 12.5px; }
+.qf-param-carte li { display: flex; justify-content: space-between; gap: 10px; color: var(--texte-3); }
+.qf-param-carte li b { color: var(--texte-2); font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+.qf-param-action { margin-top: auto; font-size: 12.5px; color: var(--accent-2); font-weight: 600; }
+.qf-param-volet { margin-bottom: 14px; scroll-margin-top: 12px; }
+.qf-param-volet[hidden] { display: none; }
+
+/* MBT : accès au point de départ (connexion, menu…) = Setup du test, hors du parcours : grisé */
+.qf-mbt-acces { opacity: .35; filter: grayscale(1); }
+.qf-mbt-acces:hover, .qf-mbt-acces:focus { opacity: .7; }
+
+/* MBT : étapes alignées sur les keywords du dépôt dès la proposition */
+.qf-gk-kw { font-size: .8em; padding: 0 4px; border-radius: 4px; opacity: .85; }
+.qf-gk-kw-existant, .qf-gk-kw-aligne, .qf-gk-kw-choisi { color: var(--vert, #2e9d5b); }
+.qf-gk-kw-proche, .qf-gk-kw-renomme { color: var(--orange, #d98a1f); }
+.qf-gk-kw-nouveau, .qf-gk-kw-nouveau_agent { color: var(--accent, #4c7dff); }
+
+/* Hypothèses tranchées depuis le compte rendu : une icône par décision */
+.qf-icone-ok, .qf-icone-ko { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--bord, #3a4152); background: transparent;
+  cursor: pointer; font-size: 15px; line-height: 1; color: var(--texte-2, #9aa3b5); }
+.qf-icone-ok:hover, .qf-icone-ok:focus-visible { background: var(--vert, #2e9d5b); border-color: var(--vert, #2e9d5b); color: #fff; }
+.qf-icone-ko:hover, .qf-icone-ko:focus-visible { background: var(--rouge, #d0463b); border-color: var(--rouge, #d0463b); color: #fff; }
+.qf-icone-ok:disabled, .qf-icone-ko:disabled { opacity: .4; cursor: default; }
+.qf-cr-hypotheses { margin-top: 10px; }
+
+/* Aperçu de l'écran de départ d'un parcours */
+.qf-apercu-depart { display: flex; gap: 12px; align-items: flex-start; margin: 8px 0; padding: 8px; border: 1px solid var(--bord, #3a4152); border-radius: 8px; }
+.qf-apercu-depart img { width: 110px; max-height: 230px; object-fit: contain; border-radius: 6px; background: #000; }
+.qf-apercu-vide { width: 110px; height: 80px; display: grid; place-items: center; font-size: .8em; opacity: .6; border: 1px dashed var(--bord, #3a4152); border-radius: 6px; }
+
+/* Déroulé d'un run en direct : étapes Gherkin, keywords dessous, durée et statut */
+.qf-run-etape td { border-top: 1px solid var(--bord, #3a4152); }
+.qf-run-ouvert td { background: color-mix(in srgb, var(--accent, #4c7dff) 12%, transparent); }
+.qf-run-lent { color: var(--orange, #d98a1f); font-weight: 600; }
+.qf-run-tests { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.qf-etapes-run { max-height: 360px; overflow: auto; }
+
+/* Carrousel de choix de l'écran de départ : recherche + miniatures légères */
+.qf-masque { display: none !important; }
+.qf-carrousel { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; min-width: 0; }
+.qf-carrousel-bande { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; scroll-snap-type: x proximity; }
+.qf-ec-carte { flex: 0 0 104px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px; scroll-snap-align: start;
+  border: 1px solid var(--bord, #3a4152); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; text-align: center; }
+.qf-ec-carte img { width: 88px; height: 150px; object-fit: cover; object-position: top; border-radius: 5px; background: #111; }
+.qf-ec-carte b { font-size: 12px; line-height: 1.2; overflow-wrap: anywhere; }
+.qf-ec-carte small { font-size: 11px; opacity: .7; }
+.qf-ec-carte[aria-selected="true"] { border-color: var(--accent, #4c7dff); box-shadow: 0 0 0 2px var(--accent, #4c7dff); }
+.qf-ec-carte:hover, .qf-ec-carte:focus-visible { border-color: var(--accent, #4c7dff); }
+.qf-ec-vide { width: 88px; height: 150px; display: grid; place-items: center; font-size: 11px; opacity: .6; border: 1px dashed var(--bord, #3a4152); border-radius: 5px; }
+
+/* l attribut hidden l emporte toujours sur les display des formulaires (label en grid, etc.) */
+[hidden] { display: none !important; }
+/* Cadrage : le carrousel des écrans défile DANS sa colonne, jamais au-delà (une colonne de grille « auto » prend sinon
+   la largeur de tout son contenu, plusieurs milliers de pixels) */
+.qf-dl { grid-template-columns: 130px minmax(0, 1fr); }
+.qf-dl > dd, .qf-grille2 > * { min-width: 0; }
+.qf-carrousel { width: 100%; max-width: 100%; }
+.qf-dl > dd select, .qf-dl > dd .qf-champ { max-width: 100%; }

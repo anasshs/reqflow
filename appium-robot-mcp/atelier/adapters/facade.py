@@ -545,7 +545,9 @@ def mbt_chemins(modele: str, strategie: str = "transitions", mode: str = "explor
 @outil
 def mbt_deposer_propositions(modele: str, propositions: dict) -> dict:
     """Dépose des propositions d'enrichissement du modèle (Cursor ou autre IA) : {"etats": [{nom, type, justification}],
-    "transitions": [{de, vers, action, garde, issue, justification}], "conditions": [{libelle, justification}],
+    "transitions": [{de, vers, action, garde, issue, justification, question}], "conditions": [{libelle, justification, question}],
+    question = ce que la QA tranchera par Oui / Non, en langage métier (« Le retour arrière depuis Bénéficiaires ramène-t-il
+    à Virement ? ») : jamais un identifiant ni un nom technique.
     "incoherences": [texte], "revisions": [{scenario, proposition}]} (révisions de scénarios : proposées, jamais appliquées). Toujours « déduit » et « à valider » : rien n'est confirmé sans le QA. Ne jamais inventer un
     message d'erreur ni une règle absente des textes fournis par mbt_modele.
     Un état, une transition ou une condition qui découle DIRECTEMENT d'une règle déclarée du profil de l'application porte
@@ -559,6 +561,9 @@ def mbt_deposer_propositions(modele: str, propositions: dict) -> dict:
     "preuve" (obligatoire pour observé), "scenarios": [clés BDD existantes], "donnees": [données de référence], "ecart"}] —
     rangées sous leur règle ; une vérification = une chose constatable (action, effet, message, absence, état, calcul,
     donnée obligatoire). La liste déposée pour une règle remplace la découpe précédente de l'agent.
+    Keywords des cas proposés (avant qu'ils soient retenus) : "keywords": [{"etape": "<texte exact d'une étape d'un cas
+    « proche » ou sans keyword>", "verdict": "reutiliser" | "creer", "keyword": "<nom exact d'un keyword du dépôt>",
+    "justification"}] — jugés sur le SENS (synonyme = même keyword) ; l'automaticien tranche dans les cas proposés.
     CONSTAT d'une session sur une vérification existante : {"regle": "R-…", "id": "V-…", "statut": "observé", "preuve",
     "ecart"} — met à jour cette seule vérification (statut, preuve), sans toucher à la découpe."""
     from atelier.intelligence import mbt

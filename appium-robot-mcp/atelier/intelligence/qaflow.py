@@ -213,7 +213,7 @@ def _parcours_detail(pid: str) -> dict:
                                      "resultat_attendu", "plateforme", "environnement", "controles",
                                      "pilote", "profil_donnees", "auteur", "cree", "modifie", "noeud", "session_active",
                                      "point_arrivee_ecran", "actions_autorisees", "liste_rouge_sur_le_chemin",
-                                     "deconnexion_autorisee")},
+                                     "deconnexion_autorisee", "sans_restriction", "departs", "points_entree")},
             "dernier_deroule": parcours_utilisateur.dernier_deroule(pid),
             "statut": statut_parcours(d["statut"], len(d.get("sessions", [])), sc), "statut_atelier": d["statut"],
             "exigences": d.get("exigences", []), "ecrans": d.get("ecrans", []), "sessions": d.get("sessions", []),
@@ -446,7 +446,68 @@ def travail_agent(did: str) -> dict:
                "compte_rendu": str(d.get("resultat") or "")[-3000:], "erreur": str(d.get("erreur") or "")[:3000]},
             "agent": boite_cursor.nom_agent(), "questions": qs, "natures": questions_agent.NATURES,
             "ouvertes": sum(q["statut"] == "ouverte" for q in qs), "tests": tests_de_la_demande(str(d.get("texte") or "")),
-            "impactes": impactes_de_la_demande(str(d.get("texte") or ""))}
+            "impactes": impactes_de_la_demande(str(d.get("texte") or "")), "rejeu": _rejeu(), "mobile": _app_mobile(),
+            "hypotheses": hypotheses_de_la_demande(str(d.get("ecran") or ""))}
+
+
+def hypotheses_par_parcours() -> dict:
+    """Écran « Hypothèses » : pour chaque parcours de l'application active qui a un modèle MBT, ses hypothèses encore à
+    trancher (mêmes éléments que le modèle : une décision prise ici vaut dans l'onglet MBT et les cas proposés)."""
+    out = []
+    try:
+        from atelier.discovery import parcours_utilisateur as pu
+    except Exception:  # noqa: BLE001
+        return {"parcours": [], "total": 0}
+    for p in pu.lister():
+        if p.get("archive"):
+            continue
+        h = hypotheses_de_la_demande(f"#parcours/{p['id']}")
+        if h and h["points"]:
+            out.append({"id": p["id"], "nom": p.get("nom") or p["id"], **h})
+    out.sort(key=lambda x: (-len(x["points"]), x["nom"].casefold()))
+    return {"parcours": out, "total": sum(len(x["points"]) for x in out)}
+
+
+def hypotheses_de_la_demande(ecran: str) -> dict | None:
+    """Hypothèses du modèle MBT du parcours d'une demande (Dérouler le parcours, Analyse MBT : écran « #parcours/PU-… »
+    ou « #session/PU-… ») encore à trancher, une fois chacune : tranchées depuis le compte rendu, elles ne sont plus
+    reposées dans les cas proposés. Hors accès au point de départ (Setup du test). None sans parcours ni modèle."""
+    import re
+
+    mo = re.match(r"#(?:parcours|session)/(PU-[a-z0-9_]+)", ecran or "")
+    if not mo:
+        return None
+    try:
+        from atelier.discovery import parcours_utilisateur as pu
+        from atelier.domain import comportement as cm
+        from atelier.intelligence import mbt
+
+        p = pu._lire(mo.group(1))
+        m = cm.charger(cm.identifiant("parcours", p.get("noeud") or ""))
+        if not m:
+            return None
+        acces = mbt.etats_acces(m)
+        ts = [k for k, t in m["transitions"].items() if t.get("de") not in acces and t.get("vers") not in acces]
+        return {"modele": m["id"], "parcours": p["id"], "points": mbt.points_a_confirmer(m, [], ts)}
+    except Exception:  # noqa: BLE001 — parcours ou modèle illisible : le compte rendu s'affiche sans
+        return None
+
+
+def _rejeu() -> dict:
+    from atelier.generation import flux
+
+    return {"mode": flux.rejeu_impactes(), "modes": flux.REJEUX}
+
+
+def _app_mobile() -> bool:
+    """Application mobile (Android / iOS sans web) : le choix « avec ou sans écran » d'un navigateur n'a pas de sens."""
+    try:
+        from atelier.discovery import carte
+
+        pl = {str(x).lower() for x in (carte.config_app().get("plateformes") or [])}
+        return bool(pl) and not (pl & {"web", "navigateur", "browser"})
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def impactes_de_la_demande(texte: str) -> list[dict]:

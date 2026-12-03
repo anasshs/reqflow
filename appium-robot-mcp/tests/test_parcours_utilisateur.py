@@ -711,3 +711,24 @@ def test_un_nom_technique_ne_remplace_pas_le_titre_affiche_dans_le_bdd(banque):
     textes = [e["texte"] for e in bdd.charger("scn_titre")["scenarios"][0]["etapes"]]
     assert textes[0] == f"l'écran « {titre} » s'affiche"                 # le titre affiché est gardé
     assert textes[1] == "l'écran « planifie hebergement » s'affiche"    # un identifiant périmé prend le nom courant
+
+
+def test_consigne_ouvre_directement_l_application_mobile(projet, monkeypatch):
+    """La consigne de déroulé donne à start_session le paquet et l'activité de la fiche : une seule ouverture de session.
+    Une activité qui a ouvert l'application est retenue dans la fiche si elle n'en avait pas."""
+    from atelier.discovery import carte, session
+    from atelier.integrations import appium as appium_int
+    from atelier.discovery import parcours_utilisateur as pu
+
+    carte.creer_app("Banque Mobile", ["android"], android={"app_package": "fr.exemple.banque"}, type_="mobile")
+    assert pu._ouverture_application("android") == ', app_package="fr.exemple.banque"'
+
+    class FauxDriver:
+        session_id = "s1"
+
+    monkeypatch.setattr(appium_int, "creer_driver", lambda *a, **k: FauxDriver())
+    monkeypatch.setitem(session.etat, "platform", None)
+    session.start_session("android", "UDID1", app_package="fr.exemple.banque", app_activity=".Lancement")
+    session.etat.update(driver=None, platform=None, udid="")
+    assert carte.config_app()["android"]["app_activity"] == ".Lancement"
+    assert pu._ouverture_application("android") == ', app_package="fr.exemple.banque", app_activity=".Lancement"'

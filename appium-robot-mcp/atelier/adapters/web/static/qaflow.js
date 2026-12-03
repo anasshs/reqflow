@@ -59,7 +59,7 @@
     // projet de tests actif : même sélecteur que l'application (bascule par l'API des projets, refusée si un run tourne)
     const pr = S.projets || {projets: [], actif: ""};
     $("#qf-projet").innerHTML = (pr.projets.map(x => `<option value="${esc(x.id)}" ${x.id === pr.actif ? "selected" : ""}>${esc(x.nom || x.id)}</option>`).join("")
-      || '<option value="">Aucun projet</option>');
+      || '<option value="">Aucun projet</option>') + '<option value="__nouveau">+ Nouveau projet…</option>';
     $("#qf-app").innerHTML = (((S.accueil || {}).applications || []).map(x => `<option value="${esc(x.slug)}" ${x.slug === a.slug ? "selected" : ""}>${esc(x.nom)}</option>`).join("")
       || '<option value="">Aucune application</option>') + '<option value="__nouvelle">+ Nouvelle application…</option>';
     $("#qf-contexte").innerHTML = [a.version && `Version ${a.version}`, ...(a.plateformes || [])].filter(Boolean)
@@ -477,7 +477,28 @@
     resultats: ecranResultats,
     rapports: ecranRapports,
     alertes: ecranAlertes,
+    hypotheses: ecranHypotheses,
   };
+
+  /* ------------------------------------------------------------------ Hypothèses : à trancher, parcours par parcours
+     Les hypothèses du modèle MBT de chaque parcours (transitions et règles supposées) : ✓ c'est le comportement attendu,
+     ✗ non. Mêmes éléments que l'onglet Modèle (MBT) : une décision prise ici y est déjà, et dans les cas de test proposés. */
+  async function majCompteurHypotheses() {
+    const r = await api("/api/qaflow/hypotheses").catch(() => null), b = $("#qf-hypotheses-n");
+    if (r && b) { b.hidden = !r.total; b.textContent = r.total; }
+    return r;
+  }
+  async function ecranHypotheses() {
+    const r = await majCompteurHypotheses() || {parcours: [], total: 0};
+    return `<h1 class="qf-titre">Hypothèses à trancher</h1>
+      <p class="qf-sous">Ce que le modèle de chaque parcours suppose sans l'avoir vu ni lu dans une exigence. ✓ : c'est le comportement attendu
+        (les étapes des cas de test deviennent sûres). ✗ : non (le MBT ne le propose plus). ${r.total ? `<b>${r.total}</b> à trancher sur ${r.parcours.length} parcours.` : ""}</p>
+      ${r.parcours.length ? r.parcours.map(p => `<section class="qf-carte" style="margin-bottom:12px">
+          <div class="qf-tache-tete"><h3 style="margin:0">${esc(p.nom)} <span class="qf-statut qf-attente">${p.points.length}</span></h3>
+            <a class="qf-lien" href="#parcours/${encodeURIComponent(p.id)}/mbt">Modèle du parcours ↗</a></div>
+          ${hypothesesCompteRendu(p).replace(/<h4[\s\S]*?<\/h4>/, "")}</section>`).join("")
+        : vide("Aucune hypothèse en attente : tout ce que les modèles supposent a été tranché.")}`;
+  }
 
   /* ------------------------------------------------------------------ Alertes : uniquement les bugs possibles */
   async function majCompteurAlertes(force) {
@@ -1200,7 +1221,9 @@
         <textarea id="qf-autorisees-texte" rows="2" maxlength="1300" placeholder="Ex. : checkout">${esc(l.join(", "))}</textarea></label>
       <div class="qf-boutons"><button type="button" class="qf-bouton qf-secondaire qf-petit" id="qf-autorisees-enregistrer">Enregistrer</button>
         <small class="qf-vide">Valable pour ce parcours, quel que soit qui navigue ; l'environnement doit permettre l'action. Journalisé.</small></div>
-      ${p.environnement ? `<label class="qf-deconnexion"><input type="checkbox" id="qf-deconnexion" data-env="${esc(p.environnement)}"${p.deconnexion_autorisee ? " checked" : ""}>
+      ${p.environnement ? `<label class="qf-deconnexion"><input type="checkbox" id="qf-sans-restriction" data-env="${esc(p.environnement)}"${p.sans_restriction ? " checked" : ""}>
+        <b>Sans restriction</b> sur « ${esc(p.environnement)} » <small class="qf-vide">(payer, envoyer, ajouter, supprimer, se déconnecter… : tout est permis, à toi comme à l'IA, sans confirmation ; jamais en production ; journalisé)</small></label>` : ""}
+      ${p.environnement && !p.sans_restriction ? `<label class="qf-deconnexion"><input type="checkbox" id="qf-deconnexion" data-env="${esc(p.environnement)}"${p.deconnexion_autorisee ? " checked" : ""}>
         Autoriser la déconnexion sur « ${esc(p.environnement)} » <small class="qf-vide">(tous les parcours et les vérifications de tests de cet environnement ; jamais l'exploration autonome ; journalisé)</small></label>` : ""}
       <p class="qf-erreur" id="qf-autorisees-erreur" role="alert" hidden></p></div>`;
   }
@@ -1224,6 +1247,12 @@
       err.hidden = true; dx.disabled = true;
       try { await api("/api/discovery/deconnexion", {method: "POST", body: {environnement: dx.dataset.env, autoriser: dx.checked}}); afficher(); }
       catch (e) { dx.checked = !dx.checked; dx.disabled = false; err.textContent = e.message; err.hidden = false; }
+    };
+    const sr = z.querySelector("#qf-sans-restriction");
+    if (sr) sr.onchange = async () => {
+      err.hidden = true; sr.disabled = true;
+      try { await api("/api/discovery/sans-restriction", {method: "POST", body: {environnement: sr.dataset.env, autoriser: sr.checked}}); afficher(); }
+      catch (e) { sr.checked = !sr.checked; sr.disabled = false; err.textContent = e.message; err.hidden = false; }
     };
   }
 
@@ -1303,11 +1332,21 @@
             <div class="qf-boutons"><button class="qf-bouton qf-petit" type="submit">Enregistrer</button>
               <button type="button" class="qf-bouton qf-secondaire qf-petit" id="qf-cadrage-annuler">Annuler</button></div></form>
           <dl class="qf-dl" id="qf-cadrage-lecture"><dt>Objectif</dt><dd>${esc(p.objectif || "—")}</dd><dt>Point de départ</dt><dd>${esc(p.point_depart || "—")}${p.ecrans.filter(e => e.connu).length ? `<br>
-            <select class="qf-champ" id="qf-pu-depart" data-pid="${esc(p.id)}" aria-label="Écran de départ du parcours" title="L'écran où le parcours commence : c'est l'état initial du modèle (MBT) et le début des scénarios">
+            <select class="qf-champ" id="qf-pu-depart" data-pid="${esc(p.id)}" data-actuel="${esc(p.point_depart_ecran || "")}" aria-label="Écran de départ du parcours" title="L'écran où le parcours commence : c'est l'état initial du modèle (MBT) et le début des scénarios">
               <option value="">${p.point_depart_ecran ? "— retirer l'écran de départ —" : "Choisir l'écran de départ…"}</option>
               ${p.ecrans.filter(e => e.connu).map(e => `<option value="${esc(e.id)}" ${e.id === p.point_depart_ecran ? "selected" : ""}>${esc(e.nom || e.titre || e.id)}${e.titre && e.titre !== e.nom ? " · " + esc(e.titre) : ""}</option>`).join("")}</select>
-            ${p.point_depart_ecran ? "" : '<br><small class="qf-vide">Sans écran de départ, le modèle (MBT) n\u2019a pas d\u2019état initial : les scénarios partent de la fin de la dernière session.</small>'}` : ""}${(p.acces_depart || {}).ecran ? `<br><small class="qf-vide">${(p.acces_depart.trouve && p.acces_depart.etapes.length)
-            ? "L'IA y va par : " + esc([p.acces_depart.depuis, ...p.acces_depart.etapes.map(x => x.vers)].join(" → ")) : esc(p.acces_depart.note || "")}</small>` : ""}</dd>
+            ${p.point_depart_ecran ? `<br><span class="qf-vide">Autres points d'entrée :</span> ${(p.departs || []).filter(d => d.ecran !== p.point_depart_ecran).map(d => `<span class="qf-statut">${esc(d.nom)} <button type="button" class="qf-lien-bouton" data-entree-retirer="${esc(d.ecran)}" data-pid="${esc(p.id)}" aria-label="Retirer ${esc(d.nom)}">✕</button></span>`).join(" ")}
+              <select class="qf-champ" id="qf-pu-entree" data-pid="${esc(p.id)}" aria-label="Ajouter un point d'entrée" title="Un autre écran par lequel on entre dans ce parcours (Menu › …, Virement › …)">
+                <option value="">+ Ajouter un point d'entrée…</option>
+                ${p.ecrans.filter(e => e.connu && e.id !== p.point_depart_ecran && !(p.points_entree || []).includes(e.id)).map(e => `<option value="${esc(e.id)}">${esc(e.nom || e.titre || e.id)}</option>`).join("")}</select>
+              <br><small class="qf-vide">Ce qui précède le départ (connexion, accueil, menu…) est l'accès : le Setup du test, grisé dans le modèle MBT, sans cas ni question.</small>`
+            : (p.departs || []).length ? `<br><small class="qf-vide">Départ déduit du texte : <b>${esc(p.departs.map(d => d.nom).join(", "))}</b>. Ce qui le précède (connexion, menu…) est l'accès : le Setup du test, hors des cas MBT. Choisis l'écran ci-dessus pour le fixer.</small>`
+            : '<br><small class="qf-vide">Sans écran de départ, le modèle (MBT) n’a pas d’état initial : les scénarios partent du premier écran des sessions (souvent la connexion). Choisis l’écran où le parcours commence.</small>'}` : ""}${(p.acces_depart || {}).ecran ? `<br><small class="qf-vide">${(p.acces_depart.trouve && p.acces_depart.etapes.length)
+            ? "L'IA y va par : " + esc([p.acces_depart.depuis, ...p.acces_depart.etapes.map(x => x.vers)].join(" → ")) : esc(p.acces_depart.note || "")}</small>
+            ${p.acces_depart.ouverture_devinee ? `<br><small class="qf-erreur">Écran d'ouverture de l'application non déclaré : « ${esc(p.acces_depart.depuis || "?")} » est deviné, d'où ce chemin.
+              Choisis l'écran affiché au lancement (souvent la connexion) :</small>
+              <select class="qf-champ" id="qf-ouverture" aria-label="Écran d'ouverture de l'application"><option value="">Écran d'ouverture…</option>
+                ${(S.ecransDepart || []).map(e => `<option value="${esc(e.id)}">${esc(e.libelle || e.nom)}</option>`).join("")}</select>` : ""}` : ""}</dd>
           <dt>Résultat attendu (arrêt)</dt><dd>${esc(p.resultat_attendu || "—")}</dd><dt>Qui navigue</dt><dd>${esc((p.pilotes || {})[p.pilote] || p.pilote || "—")}</dd><dt>Cible</dt><dd>${esc([p.plateforme, p.environnement].filter(Boolean).join(" · ") || "—")}</dd>
           <dt>Profil de données</dt><dd>${esc(p.profil_donnees || "—")}</dd></dl>
           ${blocActionsAutorisees(p)}</div>
@@ -1399,11 +1438,13 @@
      un texte. Résultat attendu : la condition d'arrêt du déroulé, et ce que le test devra prouver. */
   function champsDepartArrivee(o, p) {
     const ecrans = o.ecrans_carte || [], modules = {};
+    S.ecransDepart = ecrans;
     ecrans.forEach(e => (modules[e.module || "Sans module"] = modules[e.module || "Sans module"] || []).push(e));
     return `<div class="qf-carte qf-depart" style="margin:0">
         <label>Point de départ (écran connu)<select name="point_depart_ecran" id="qf-depart-ecran">
           <option value="">— Autre : décrire en texte —</option>
-          ${Object.entries(modules).map(([m, l]) => `<optgroup label="${esc(m)}">${l.map(e => `<option value="${esc(e.id)}" ${e.id === p.point_depart_ecran ? "selected" : ""}>${esc(e.nom)}</option>`).join("")}</optgroup>`).join("")}</select></label>
+          ${Object.entries(modules).map(([m, l]) => `<optgroup label="${esc(m)}">${l.map(e => `<option value="${esc(e.id)}" ${e.id === p.point_depart_ecran ? "selected" : ""}>${esc(e.libelle || e.nom)}${(e.doublons || []).length ? ` (+${e.doublons.length} doublon)` : ""}</option>`).join("")}</optgroup>`).join("")}</select></label>
+        <div id="qf-depart-apercu"></div>
         <label id="qf-depart-texte" ${p.point_depart_ecran ? "hidden" : ""}>Point de départ (texte)<input name="point_depart" maxlength="150" value="${esc(p.point_depart_ecran ? "" : p.point_depart || "")}" placeholder="Tableau de bord"></label>
         <div id="qf-acces-depart" class="qf-vide" role="status">${ecrans.length ? "Choisis l'écran où le scénario commence : l'IA y va directement par le chemin déjà connu de la carte."
           : "Aucun écran connu pour l'instant : décris le point de départ en texte (une première session remplira la carte)."}</div>
@@ -1425,12 +1466,88 @@
       <ol>${k.etapes.map(x => `<li>${esc(x)}</li>`).join("")}</ol><small>L'IA les reproduit à l'écran ; elles deviennent les étapes « Étant donné » du scénario.</small></div>` : "";
   };
 
+  /* Aperçu de l'écran de départ choisi : sa miniature, son titre, ses identifiants ; ses doublons (même écran relevé
+     plusieurs fois) se fusionnent d'un clic, l'écran gardé étant celui-ci. */
+  function apercuDepart(e) {
+    if (!e) return "";
+    const n = (e.doublons || []).length;
+    return `<div class="qf-apercu-depart">${e.vignette ? `<img src="/api/carte/miniature/${encodeURIComponent(e.vignette)}" alt="Aperçu de l'écran ${esc(e.libelle || e.nom)}" loading="lazy">` : '<div class="qf-apercu-vide">pas d’aperçu</div>'}
+      <div><b>${esc(e.libelle || e.nom)}</b><br><small class="qf-vide">${esc([e.titre && e.titre !== e.nom ? "titre « " + e.titre + " »" : "", e.module, `${e.elements || 0} élément(s)`, e.id].filter(Boolean).join(" · "))}</small>
+        ${n ? `<p class="qf-vide" style="margin:6px 0 0">⚠ Le même écran a été relevé ${n + 1} fois (même titre, même image). <button type="button" class="qf-bouton qf-petit qf-secondaire" data-fusion-garder="${esc(e.id)}" data-fusion-autres="${esc(e.doublons.join(","))}">Fusionner en un seul écran</button></p>` : ""}</div></div>`;
+  }
+  document.addEventListener("click", async e => {  // fusion des doublons d'un écran de départ : l'écran affiché est gardé
+    const b = e.target.closest("[data-fusion-garder]");
+    if (!b) return;
+    const autres = b.dataset.fusionAutres.split(",").filter(Boolean);
+    if (!confirm(`Fusionner ${autres.length} relevé(s) en double dans cet écran ? Leurs éléments, locators, tests et anciens identifiants sont gardés.`)) return;
+    b.disabled = true;
+    try {
+      await api("/api/recalibrage/decision", {method: "POST", body: {decision: "fusionner", garder: b.dataset.fusionGarder, autres, rapport: false}});
+      S.ecransDepart = await api("/api/discovery/ecrans-depart");
+      b.closest("p").textContent = "✓ Écrans fusionnés.";
+    } catch (err) { b.disabled = false; alert(err.message); }
+  });
+  /* Choix de l'écran de départ en carrousel : recherche (nom, titre, module) et miniatures légères (JPEG réduit, chargé
+     à l'affichage) ; un clic choisit. La liste déroulante d'origine reste la source (masquée) : même enregistrement. */
+  function carrouselDepart(sel, liste, autreTexte) {
+    if (!sel) return;
+    sel.closest("label, dd")?.querySelector(".qf-carrousel")?.remove();
+    sel.parentElement.querySelector(":scope > .qf-carrousel")?.remove();
+    sel.classList.add("qf-masque");
+    const carte = e => `<button type="button" role="option" class="qf-ec-carte" data-ec="${esc(e.id)}" aria-selected="${e.id === sel.value}"
+        data-q="${esc([e.libelle, e.nom, e.titre, e.module, e.id].filter(Boolean).join(" ").toLowerCase())}" title="${esc((e.titre || e.libelle || "") + " · " + e.id)}">
+        ${e.vignette ? `<img loading="lazy" decoding="async" alt="" src="/api/carte/miniature/${encodeURIComponent(e.vignette)}">` : '<span class="qf-ec-vide">pas d’aperçu</span>'}
+        <b>${esc(e.libelle || e.nom)}</b><small>${esc(e.module || "")}${(e.doublons || []).length ? ` · +${e.doublons.length} doublon` : ""}</small></button>`;
+    const z = document.createElement("div");
+    z.className = "qf-carrousel";
+    z.innerHTML = `<input type="search" class="qf-champ" placeholder="Rechercher un écran de départ (nom, titre, module)…" aria-label="Rechercher un écran de départ">
+      <div class="qf-carrousel-bande" role="listbox" aria-label="Écrans de départ">
+        ${autreTexte ? `<button type="button" role="option" class="qf-ec-carte qf-ec-autre" data-ec="" aria-selected="${!sel.value}" data-q="autre texte"><span class="qf-ec-vide">✎</span><b>Autre</b><small>décrire en texte</small></button>` : ""}
+        ${[...(liste || [])].sort((x, y) => (y.id === sel.value) - (x.id === sel.value)).map(carte).join("")}</div>`;  // l'écran choisi en tête
+    sel.insertAdjacentElement("afterend", z);
+    const q = z.querySelector("input"), bande = z.querySelector(".qf-carrousel-bande");
+    q.oninput = () => { const t = q.value.trim().toLowerCase(); bande.querySelectorAll("[data-ec]").forEach(b => { b.hidden = !!t && !b.dataset.q.includes(t); }); };
+    bande.onclick = e => {
+      const b = e.target.closest("[data-ec]");
+      if (!b || b.dataset.ec === sel.value) return;
+      bande.querySelectorAll("[data-ec]").forEach(x => x.setAttribute("aria-selected", String(x === b)));
+      sel.value = b.dataset.ec;
+      sel.dispatchEvent(new Event("change", {bubbles: true}));
+    };
+    const choisi = bande.querySelector('[aria-selected="true"]');
+    if (choisi) choisi.scrollIntoView({block: "nearest", inline: "center"});
+  }
+
+  async function garnirDepartFiche() {  // fiche du parcours : tous les écrans connus, sans doublons, et l'aperçu du départ
+    const sel = $("#qf-pu-depart");
+    if (!sel) return;
+    if (!S.ecransDepart) {  // première fois : on attend la liste ; ensuite, la liste en mémoire s'affiche tout de suite
+      try { S.ecransDepart = await api("/api/discovery/ecrans-depart"); } catch (e) { return; }
+    } else {
+      api("/api/discovery/ecrans-depart").then(l => { S.ecransDepart = l; }).catch(() => {});  // rafraîchie en arrière-plan
+    }
+    if (!document.body.contains(sel)) return;
+    const v = sel.dataset.actuel ?? sel.value, l = S.ecransDepart;  // l'écran enregistré, même absent des écrans du parcours
+    sel.innerHTML = `<option value="">${v ? "— retirer l'écran de départ —" : "Choisir l'écran de départ…"}</option>`
+      + l.map(e => `<option value="${esc(e.id)}" ${e.id === v ? "selected" : ""}>${esc(e.libelle)}${e.doublons.length ? ` (+${e.doublons.length} doublon)` : ""}</option>`).join("");
+    if (v && !l.some(e => e.id === v)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(v)}" selected>${esc(v)} (fusionné)</option>`);
+    carrouselDepart(sel, l, false);
+    const ouv = $("#qf-ouverture");  // écran d'ouverture à déclarer : la liste arrive avec les écrans
+    if (ouv && ouv.options.length < 2) ouv.insertAdjacentHTML("beforeend", l.map(e => `<option value="${esc(e.id)}">${esc(e.libelle || e.nom)}</option>`).join(""));
+    let ap = $("#qf-pu-apercu");
+    if (!ap) { ap = document.createElement("div"); ap.id = "qf-pu-apercu"; (sel.parentElement.querySelector(".qf-carrousel") || sel).insertAdjacentElement("afterend", ap); }
+    ap.innerHTML = apercuDepart(l.find(e => e.id === v));
+  }
+
   function brancherDepart(f) {
     const sel = f.querySelector("#qf-depart-ecran");
     if (!sel) return;
+    carrouselDepart(sel, S.ecransDepart || [], true);
     const z = f.querySelector("#qf-acces-depart"), texte = f.querySelector("#qf-depart-texte");
     const maj = async () => {
       texte.hidden = !!sel.value;
+      const ap = f.querySelector("#qf-depart-apercu");
+      if (ap) ap.innerHTML = apercuDepart((S.ecransDepart || []).find(e => e.id === sel.value));
       if (!sel.value) return;
       z.textContent = "Calcul du chemin depuis l'ouverture de l'application…";
       try {
@@ -2693,7 +2810,11 @@
     : c.genere ? ["À VALIDER", "qf-cas-avalider"] : (c.scenarios_existants || []).length ? ["DÉJÀ COUVERT", "qf-cas-couvert-e"] : ["NOUVEAU CAS", "qf-cas-nouveau"];
   const otpCas = c => (c.pas || []).some(x => /\botp\b/i.test(x.libelle));
   function gherkinColore(c) {
-    const mots = (c.etapes || []).map(e => `<span class="qf-gk-mot">${esc(e.mot)}</span> ${esc(e.texte)}`);
+    const MARQUE = {existant: ["✓", "keyword existant"], aligne: ["✓", "réécrite comme le keyword existant"], choisi: ["✓", "keyword choisi"],
+      proche: ["≈", "proche d'un keyword existant : à trancher plus bas"], renomme: ["↺", "renommée : même nom qu'un keyword d'un autre écran"],
+      nouveau: ["＋", "nouveau keyword (décidé)"], nouveau_agent: ["＋", "nouveau keyword (jugé par l'agent)"]};
+    const mots = (c.etapes || []).map(e => `<span class="qf-gk-mot">${esc(e.mot)}</span> ${esc(e.texte)}${MARQUE[e.alignement]
+      ? ` <span class="qf-gk-kw qf-gk-kw-${esc(e.alignement)}" title="${esc(MARQUE[e.alignement][1] + (e.keyword ? " : " + e.keyword : ""))}">${MARQUE[e.alignement][0]}</span>` : ""}`);
     return `<span class="qf-gk-cle">Fonctionnalité:</span> ${esc(S.mbtCas.nom)}\n\n<span class="qf-gk-cle">Scénario:</span> <span class="qf-gk-titre">${esc(c.titre)}</span>\n  ${mots.join("\n  ")}`;
   }
   const texteGherkin = c => `Fonctionnalité: ${S.mbtCas.nom}\n\n  Scénario: ${c.titre}\n` + (c.etapes || []).map(e => `    ${e.mot} ${e.texte}`).join("\n");
@@ -2701,17 +2822,33 @@
     const [lib, cls] = etatCas(c), [plib, pcls] = PRIO_CAS[c.priorite] || PRIO_CAS.normale;
     const sures = (c.etapes || []).filter(e => e.sur).length, conf = (c.etapes || []).length - sures;
     return `<div class="qf-cas-tete"><div class="qf-cas-icone ${cls}" aria-hidden="true">🗎<small>${lib}</small></div>
-      <div class="qf-cas-texte"><div><b class="qf-cas-titre">${esc(c.titre)}</b> <span class="qf-prio ${pcls}">Priorité : ${plib}</span></div>
+      <div class="qf-cas-texte"><div>${ouvert ? `<b class="qf-cas-titre">${esc(c.titre)}</b>`
+          : `<button type="button" class="qf-lien-bouton qf-cas-titre" data-cas-voir="${esc(c.id)}" title="Voir le détail du cas">${esc(c.titre)}</button>`}
+          <span class="qf-prio ${pcls}">Priorité : ${plib}</span></div>
         ${(c.documentation || []).length ? `<p class="qf-cas-doc">${c.documentation.map(esc).join("<br>")}</p>` : ""}
         <p><b>Couvre</b> : ${esc(c.couvre || String(c.valeur_ajoutee || "").replace(/^Couvre /, ""))}</p>
         <p class="qf-cas-compte"><span class="qf-pastille qf-sure-p"></span>${sures} étape(s) sûre(s) <small class="qf-vide">(vues pendant les runs)</small>
-          <span class="qf-pastille qf-conf-p" style="margin-left:10px"></span>${conf} à confirmer${otpCas(c) ? ' <span style="margin-left:10px">⚠ demande un OTP valide</span>' : ""}</p></div>
-      <div class="qf-boutons qf-cas-actions">${ouvert ? "" : `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-cas-voir="${esc(c.id)}">Voir</button>`}
-        ${c.genere ? `<button type="button" class="qf-bouton qf-petit qf-secondaire" data-scenario-bdd="${esc(c.genere)}">Ouvrir le BDD</button>
-            ${c.bdd_statut === "validé" ? `<span class="qf-statut qf-ok">${c.automatise ? "Validé · automatisé" : "Validé"}</span>`
-              : `<button type="button" class="qf-bouton qf-petit qf-garder" data-bdd-valider="${esc(c.genere)}" data-a-confirmer="${conf}">Valider le BDD</button>`}`
-          : `<button type="button" class="qf-bouton qf-petit qf-garder" data-cas-garder="${esc(c.id)}" title="Crée le scénario BDD (brouillon), à valider ensuite">Garder</button>`}
-        <button type="button" class="qf-bouton qf-petit qf-ecarter" data-cas-ecarter="${esc(c.id)}">Écarter</button></div></div>`;
+          <span class="qf-pastille qf-conf-p" style="margin-left:10px"></span>${conf} à confirmer${(c.points || []).length ? ` <small class="qf-vide">(${c.points.length} question(s) plus haut)</small>` : ""}${c.a_rapprocher ? ` <span class="qf-statut qf-attente" title="Étapes proches d'un keyword existant : Reprendre ou Nouveau, dans le détail du cas">≈ ${c.a_rapprocher} keyword(s) à trancher</span>` : ""}${otpCas(c) ? ' <span style="margin-left:10px">⚠ demande un OTP valide</span>' : ""}</p></div>
+      <div class="qf-boutons qf-cas-actions">
+        ${c.genere ? `${c.bdd_statut === "validé" ? `<span class="qf-statut qf-ok">${c.automatise ? "Retenu · automatisé" : "Retenu"}</span>`
+              : `<button type="button" class="qf-bouton qf-petit qf-garder" data-bdd-valider="${esc(c.genere)}" data-a-confirmer="${conf}" title="Valide le scénario BDD : il passe à l'automatisation">Valider</button>`}
+            <button type="button" class="qf-lien-bouton" data-scenario-bdd="${esc(c.genere)}">Ouvrir le BDD</button>`
+          : `<button type="button" class="qf-bouton qf-petit qf-garder" data-cas-retenir="${esc(c.id)}" title="Crée le scénario BDD et le valide s'il ne reste rien à confirmer">Retenir</button>
+            <button type="button" class="qf-bouton qf-petit qf-ecarter" data-cas-ecarter="${esc(c.id)}" title="Ce cas ne sera plus proposé">Écarter</button>`}</div></div>`;
+  }
+  /* Questions sur le comportement : celles de TOUS les cas, une seule fois (une réponse vaut pour chaque cas concerné). */
+  function questionsModele(chemins) {
+    const vus = new Map();
+    chemins.forEach(c => (c.points || []).forEach(q => { const k = q.collection + "/" + q.id; if (!vus.has(k)) vus.set(k, {...q, cas: 0}); vus.get(k).cas++; }));
+    const l = [...vus.values()];
+    if (!l.length) return "";
+    return `<div class="qf-hypotheses qf-questions-modele" data-modele="${esc(S.mbtCas.mid)}"><h4 style="margin:0">Questions sur le comportement (${l.length})
+        <span class="qf-aide" tabindex="0" title="Oui : c'est bien le comportement attendu, les étapes concernées deviennent sûres. Non : le MBT ne le propose plus. Une réponse vaut pour tous les cas concernés.">?</span></h4>
+      ${l.map((q, i) => `<div class="qf-hypothese" ${i >= 5 && !S.mbtCas.tout ? "hidden" : ""} data-collection="${esc(q.collection)}" data-element="${esc(q.id)}">
+        <span>${esc(q.question)}${q.detail ? `<br><small class="qf-vide">${esc(q.detail)}</small>` : ""}${q.cas > 1 ? ` <small class="qf-vide">· ${q.cas} cas</small>` : ""}</span>
+        <span class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-oui" data-decision="valider">Oui</button>
+        <button type="button" class="qf-bouton qf-petit qf-non" data-decision="rejeter">Non</button></span></div>`).join("")}
+      ${l.length > 5 && !S.mbtCas.tout ? `<button type="button" class="qf-lien-bouton" data-cas-tout>Voir les ${l.length - 5} autres questions ▾</button>` : ""}</div>`;
   }
   function casOuvert(c) {
     const pas = c.pas || [], pts = c.points || [];
@@ -2724,11 +2861,23 @@
         </div>
         <div class="qf-gk"><div class="qf-tache-tete"><h4 style="margin:0">BDD – Scénario (Gherkin)</h4><button type="button" class="qf-lien-bouton" data-cas-copier="${esc(c.id)}">⧉ Copier</button></div>
           <pre class="qf-gherkin qf-gherkin-colore">${gherkinColore(c)}</pre></div></div>
-        ${pts.length ? `<div class="qf-hypotheses" data-modele="${esc(S.mbtCas.mid)}"><h4 style="margin:0">À confirmer (${pts.length})</h4>
-          ${pts.map((q, i) => `<div class="qf-hypothese" ${i >= 3 && !S.mbtCas.tout ? "hidden" : ""} data-collection="${esc(q.collection)}" data-element="${esc(q.id)}">
-            <span>❔ ${esc(q.question)}${q.detail ? ` <small class="qf-vide">${esc(q.detail)}</small>` : ""}</span><span class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-oui" data-decision="valider">Oui, c'est la règle</button>
-            <button type="button" class="qf-bouton qf-petit qf-non" data-decision="rejeter">Non / À reconsidérer</button></span></div>`).join("")}
-          ${pts.length > 3 && !S.mbtCas.tout ? `<button type="button" class="qf-lien-bouton" data-cas-tout>Voir les ${pts.length - 3} autres hypothèses ▾</button>` : ""}</div>` : ""}</article>`;
+        ${blocKeywordsCas(c)}
+        ${pts.length ? `<p class="qf-vide" style="margin:6px 0 0">Ce cas attend ${pts.length} réponse(s) dans « Questions sur le comportement », plus haut.</p>` : ""}</article>`;
+  }
+  /* Keywords du dépôt, dès la proposition : ce que l'atelier a déjà aligné, et les étapes à trancher (Reprendre / Nouveau).
+     Le choix vaut pour tous les cas qui ont la même étape ; le BDD retenu ne changera plus à l'automatisation. */
+  function blocKeywordsCas(c) {
+    const et = c.etapes || [], proches = et.filter(e => e.alignement === "proche");
+    const alignees = et.filter(e => ["aligne", "renomme"].includes(e.alignement));
+    if (!proches.length && !alignees.length) return "";
+    return `<div class="qf-hypotheses qf-kw-cas"><h4 style="margin:0">Keywords du dépôt${proches.length ? ` · ${proches.length} étape(s) à trancher` : ""}</h4>
+      ${alignees.map(e => `<p class="qf-vide" style="margin:4px 0">${e.alignement === "renomme"
+        ? `↺ « ${esc(e.texte_origine)} » renommée en « ${esc(e.texte)} » : ce nom est déjà un keyword d'un autre écran (${esc(((e.keyword_conflit || {}).fichier || "").split("/").pop())}).`
+        : `✓ « ${esc(e.texte_origine)} » réécrite comme le keyword existant « ${esc(e.keyword)} ».`}</p>`).join("")}
+      ${proches.map(e => `<div class="qf-hypothese" data-kw-etape="${esc(e.texte_origine || e.texte)}">
+        <span>« ${esc(e.texte)} » ressemble à ${e.proches.map(p => `« <b>${esc(p.keyword)}</b> »${p.agent ? ` <small class="qf-vide">(l'agent : ${esc(p.justification || "même action")})</small>` : ""}`).join(" ou ")}</span>
+        <span class="qf-boutons">${e.proches.map(p => `<button type="button" class="qf-bouton qf-petit qf-oui" data-kw-reprendre="${esc(p.keyword)}" title="L'étape prend le libellé de ce keyword">Reprendre « ${esc(p.keyword.length > 28 ? p.keyword.slice(0, 27) + "…" : p.keyword)} »</button>`).join("")}
+          <button type="button" class="qf-bouton qf-petit qf-non" data-kw-reprendre="">Nouveau keyword</button></span></div>`).join("")}</div>`;
   }
   function rendreCas() {
     const z = $("#qf-cas-liste");
@@ -2751,8 +2900,27 @@
       return `<h4 class="qf-cas-groupe"><span class="qf-nature ${NATURE_CAS[t][1]}">${NATURE_CAS[t][0]}</span> <small class="qf-vide">${g.length}</small></h4>`
         + vis.map(c => `<article class="qf-cas-petit" data-cas="${esc(c.id)}">${teteCas(c, false)}</article>`).join("");
     }).join("");
-    z.innerHTML = !l.length ? vide("Aucun cas ne correspond.") : casOuvert(sel) + html
+    const nouveaux = st.chemins.filter(c => !c.genere && etatCas(c)[0] === "NOUVEAU CAS").length;
+    z.innerHTML = questionsModele(st.chemins)
+      + (nouveaux > 1 ? `<p style="margin:8px 0"><button type="button" class="qf-bouton qf-petit qf-garder" data-cas-retenir-tous>Retenir les ${nouveaux} nouveaux cas</button>
+          <small class="qf-vide"> chacun devient un scénario BDD, validé d'office s'il ne reste rien à confirmer</small></p>` : "")
+      + (!l.length ? vide("Aucun cas ne correspond.") : casOuvert(sel) + html)
       + (caches ? `<p style="text-align:center;margin:8px 0 0"><button type="button" class="qf-lien-bouton" data-cas-plus>Voir les ${caches} autres scénarios ▾</button></p>` : "");
+  }
+  /* Retenir un cas : le scénario BDD est créé, puis validé d'office s'il ne reste ni étape à confirmer ni étape à
+     rapprocher d'un keyword existant ; sinon il reste « à valider » (bouton Valider sur le cas). */
+  async function retenirCas(st, id) {
+    const r = await api("/api/mbt/generer", {method: "POST", body: {id: st.mid, chemins: [id], strategie: "transitions", inclure_couverts: true}});
+    const cle = ((r.crees || [])[0] || {}).cle || ((r.ignores || [])[0] || {}).scenario || "";
+    const c = st.chemins.find(x => x.id === id);
+    if (!cle) { await rechargerCas(); throw new Error("Un cas a changé depuis l'affichage : la liste est relue."); }
+    if (c) c.genere = cle;
+    const aConfirmer = c ? (c.etapes || []).filter(e => !e.sur).length + (c.points || []).length + (c.a_rapprocher || 0) : 1;
+    if (aConfirmer) return;
+    const kw = await decisionsKeywords([cle]).catch(() => [{etapes: [1]}]);
+    if (kw.reduce((t, x) => t + x.etapes.length, 0)) return;
+    await api(`/api/bdd/${encodeURIComponent(cle)}/operation`, {method: "POST", body: {op: "valider"}});
+    if (c) c.bdd_statut = "validé";
   }
   async function rechargerCas() {
     const st = S.mbtCas;
@@ -2798,27 +2966,34 @@
       const st = S.mbtCas;
       if (b.dataset.casVoir) { st.sel = b.dataset.casVoir; st.tout = false; rendreCas(); z.scrollIntoView({block: "start", behavior: "smooth"}); return; }
       if (b.hasAttribute("data-cas-tout")) { st.tout = true; rendreCas(); return; }
+      if (b.hasAttribute("data-kw-reprendre")) {  // étape proche d'un keyword : reprendre son libellé, ou nouveau keyword
+        const h = b.closest("[data-kw-etape]");
+        h.querySelectorAll("button").forEach(x => { x.disabled = true; });
+        try {
+          await api("/api/mbt/keyword-choix", {method: "POST", body: {id: st.mid, etape: h.dataset.kwEtape, keyword: b.dataset.kwReprendre}});
+          await rechargerCas();
+        } catch (err) { h.querySelectorAll("button").forEach(x => { x.disabled = false; }); erreur(err.message); }
+        return;
+      }
       if (b.hasAttribute("data-cas-plus")) { st.tousCas = true; rendreCas(); return; }
       if (b.dataset.casCopier) {
         const c = st.chemins.find(x => x.id === b.dataset.casCopier);
         try { await navigator.clipboard.writeText(texteGherkin(c)); b.textContent = "✓ Copié"; } catch (err) { b.textContent = "Copie impossible"; }
         return;
       }
-      if (b.dataset.casGarder) {
+      if (b.dataset.casRetenir || b.hasAttribute("data-cas-retenir-tous")) {
+        const ids = b.dataset.casRetenir ? [b.dataset.casRetenir] : st.chemins.filter(c => !c.genere && etatCas(c)[0] === "NOUVEAU CAS").map(c => c.id);
         b.disabled = true; b.textContent = "Création…"; erreur("");
-        try {
-          const r = await api("/api/mbt/generer", {method: "POST", body: {id: st.mid, chemins: [b.dataset.casGarder], strategie: "transitions", inclure_couverts: true}});
-          const cle = ((r.crees || [])[0] || {}).cle || ((r.ignores || [])[0] || {}).scenario || "";
-          const c = st.chemins.find(x => x.id === b.dataset.casGarder);
-          if (c && cle) c.genere = cle;
-          if (!cle) { erreur("Ce cas n'existe plus tel quel : le modèle a changé depuis l'affichage. La liste est relue."); await rechargerCas(); return; }
-          rendreCas();
-        } catch (err) { b.disabled = false; b.textContent = "Garder"; erreur(err.message); }
+        const echecs = [];
+        for (const id of ids) {
+          try { await retenirCas(st, id); } catch (err) { echecs.push(err.message); }
+        }
+        if (echecs.length) erreur(echecs.join(" · "));
+        if (S.mbtCas === st) rendreCas();
         return;
       }
-      if (b.dataset.casEcarter) {
-        const motif = prompt("Écarter ce cas : il ne sera plus proposé. Pourquoi ? (facultatif)", "");
-        if (motif === null) return;
+      if (b.dataset.casEcarter) {  // un clic : le cas n'est plus proposé (récupérable : « Les proposer de nouveau »)
+        const motif = "Écarté par la QA";
         b.disabled = true;
         try {
           await api("/api/mbt/chemin/ecarter", {method: "POST", body: {id: st.mid, chemin: b.dataset.casEcarter, motif}});
@@ -2882,7 +3057,7 @@
       else if (b.x > a.x) { const x1 = a.x + MBT_L, y1 = a.y + MBT_H / 2, x2 = b.x, y2 = b.y + MBT_H / 2, m = (x2 - x1) / 2; d = `M${x1},${y1} C${x1 + m},${y1} ${x2 - m},${y2} ${x2},${y2}`; }
       else { const x1 = a.x + MBT_L / 2, y1 = a.y + MBT_H, x2 = b.x + MBT_L / 2, y2 = b.y + MBT_H, bas = Math.max(y1, y2) + 46; d = `M${x1},${y1} C${x1},${bas} ${x2},${bas} ${x2},${y2}`; }
       const manque = t.manques.length;
-      return `<g class="qf-mbt-arete ${manque ? "qf-mbt-manque" : ""}" data-mbt-t="${esc(t.id)}" tabindex="0" role="button"
+      return `<g class="qf-mbt-arete ${manque ? "qf-mbt-manque" : ""} ${t.acces ? "qf-mbt-acces" : ""}" data-mbt-t="${esc(t.id)}" tabindex="0" role="button"
           aria-label="${esc(`Transition ${t.libelle || ""} : ${lib}${manque ? ", " + manque + " manque(s)" : ""}`)}">
         <title>${esc(`${t.libelle || "(sans action)"}${t.condition ? ` [si ${t.condition}${t.issue ? " : " + t.issue : ""}]` : ""}\n${lib}${hyp ? " · hypothèse" : ""}${manque ? "\n— " + t.manques.join("\n— ") : ""}`)}</title>
         <path d="${d}" class="qf-mbt-zone"/><path d="${d}" fill="none" stroke="${coul}" stroke-width="${t.couverture ? 2 : 2.2}"
@@ -2891,7 +3066,7 @@
     const noeuds = c.etats.map(e => {
       const p = pos[e.id], grave = e.manques.some(x => /^Impasse|^Jamais/.test(x)), hyp = e.niveau_modele === "Déduit" || e.niveau_modele === "À confirmer";
       const bord = grave ? "var(--rouge)" : hyp ? "var(--orange)" : e.couverture ? (COUV_MBT[e.couverture] || [])[1] : "var(--bord-2)";
-      return `<g class="qf-mbt-noeud ${e.manques.length ? "qf-mbt-manque" : ""}" data-mbt-e="${esc(e.id)}" tabindex="0" role="button" transform="translate(${p.x},${p.y})"
+      return `<g class="qf-mbt-noeud ${e.manques.length ? "qf-mbt-manque" : ""} ${e.acces ? "qf-mbt-acces" : ""}" data-mbt-e="${esc(e.id)}" tabindex="0" role="button" transform="translate(${p.x},${p.y})"
           aria-label="${esc(`État ${e.nom}${e.manques.length ? ", " + e.manques.length + " manque(s)" : ""}`)}">
         <title>${esc(`${e.nom}${e.initial ? " (initial)" : ""}${e.final ? " (final)" : ""}\n${(COUV_MBT[e.couverture] || COUV_MBT[""])[0]} · ${e.niveau_modele}${e.manques.length ? "\n— " + e.manques.join("\n— ") : ""}`)}</title>
         <rect width="${MBT_L}" height="${MBT_H}" rx="10" fill="var(--carte-2)" stroke="${bord}" stroke-width="${grave ? 2.4 : 1.6}" ${hyp ? 'stroke-dasharray="4 3"' : ""}/>
@@ -2917,7 +3092,7 @@
       <div class="qf-mbt-defile"><svg class="qf-mbt-svg" width="${largeur}" height="${hauteur + 40}" viewBox="0 0 ${largeur} ${hauteur + 40}" role="img" aria-label="Carte des états et transitions du modèle">
         <defs>${fleches}</defs>${titreIsoles}${aretes}${noeuds}</svg></div>
       <div class="qf-mbt-legende">${Object.entries(COUV_MBT).filter(([n]) => n !== "conception" && n !== "execution").map(([n, [l, coul]]) => `<span><i style="border-color:${coul};${n ? "" : "border-top-style:dashed"}"></i>${esc(l)}</span>`).join("")}
-        <span><i style="border-color:var(--texte-3);border-top-style:dotted"></i>Hypothèse à confirmer</span><span><b class="qf-mbt-pastille">n</b> manques de l'état</span><span>▶ état initial · double cadre : final</span></div>
+        <span><i style="border-color:var(--texte-3);border-top-style:dotted"></i>Hypothèse à confirmer</span><span><b class="qf-mbt-pastille">n</b> manques de l'état</span><span>▶ état initial · double cadre : final</span>${k.acces ? `<span class="qf-mbt-acces-leg">grisé : accès au départ (${k.acces} écran(s), Setup du test, hors cas)</span>` : ""}</div>
       <div id="qf-mbt-detail" class="qf-mbt-detail" aria-live="polite"><p class="qf-vide">Clique sur un état ou une transition pour voir ce qui manque.</p></div>
       ${(c.chemins_observes || []).length ? `<details style="margin-top:8px"><summary>Chemins réellement parcourus par les tests (${c.chemins_observes.length})</summary>
         ${c.chemins_observes.map(x => `<div class="qf-ligne"><span>${esc(x.etats.join(" → "))}<br><small class="qf-vide">${esc(x.test)} · ${esc(x.nom)}</small></span>${statut(x.statut === "PASS" ? "termine" : "echec")}</div>`).join("")}</details>` : ""}</section>`;
@@ -3031,7 +3206,7 @@
     if (mobile) {
       const img = new Image();
       img.onload = () => { const m = $("#qf-direct-ecran"); if (m) m.replaceChildren(img); };
-      img.src = "/api/frame.png?t=" + Date.now();
+      img.src = "/api/frame.png?leger=1&t=" + Date.now();
     }
     const chemin = (gr && gr.ecrans || []).filter(e => e.etat !== "a_venir");
     z.innerHTML = `<div class="qf-tache-tete"><b>${esc(r.nom || r.suite || r.id)}</b><span class="qf-statut qf-cours">En cours · ${r.termines ?? 0} / ${r.total ?? "?"}</span></div>
@@ -3041,17 +3216,55 @@
           ${chemin.length ? `<p class="qf-vide">Chemin : ${chemin.map(e => `<span class="qf-statut ${e.etat === "echec" ? "qf-ko" : e.etat === "en_cours" ? "qf-cours" : e.etat === "reussi" ? "qf-ok" : ""}">${esc(e.nom)}</span>`).join(" → ")}</p>` : ""}
           <div style="max-height:260px;overflow:auto">${(r.tests || []).map(t => `<div class="qf-ligne"><span>${esc(t.nom)}${t.keyword_en_echec ? `<br><small class="qf-erreur">${esc(t.keyword_en_echec)}</small>` : ""}</span>
             <span class="qf-statut ${ST_TEST[t.statut] || ""}">${esc(t.statut)}</span></div>`).join("")}</div>
-          ${(r.etapes || []).length ? `<h3 style="margin-top:10px">Étapes${r.etapes_test ? ` · ${esc(r.etapes_test)}` : ""}</h3>
-          <div class="qf-etapes-run" id="qf-etapes-run"><table class="qf-table"><thead><tr><th>Heure</th><th>Étape</th><th>Durée</th><th>Statut</th></tr></thead><tbody>
-            ${r.etapes.map(e => { const ouvert = !e.statut, duree = ouvert ? (Date.now() - new Date(e.t).getTime()) / 1000 : e.duree_s;
-              return `<tr class="${e.niveau > 1 ? "qf-sous-etape" : ""}"><td class="qf-mono">${esc((e.t || "").slice(11, 19))}</td>
-              <td>${e.niveau > 1 ? "↳ " : ""}${esc(e.nom)}</td><td class="qf-mono">${duree != null && isFinite(duree) ? duree.toFixed(1) + " s" : "—"}</td>
-              <td><span class="qf-statut ${ouvert ? "qf-cours" : e.statut === "PASS" ? "qf-ok" : e.statut === "FAIL" ? "qf-ko" : ""}">${ouvert ? "en cours" : e.statut === "PASS" ? "réussi" : e.statut === "FAIL" ? "échec" : esc((e.statut || "").toLowerCase())}</span></td></tr>`; }).join("")}
-          </tbody></table></div>` : ""}
+          <h3 style="margin-top:10px">Étapes${r.etapes_test ? ` · ${esc(r.etapes_test)}` : ""}</h3>${deroulementRun(r)}
           <div class="qf-boutons" style="margin-top:8px"><button class="qf-bouton qf-petit qf-secondaire" id="qf-arreter-run">Arrêter l'exécution</button></div></div></div>`;
-    const er = $("#qf-etapes-run");
+    const er = z.querySelector("[data-etapes-run]");
     if (er) er.scrollTop = er.scrollHeight;  // la dernière étape reste visible
     $("#qf-arreter-run").onclick = async () => { if (confirm("Arrêter l'exécution en cours ?")) { await api("/api/run/arreter", {method: "POST", body: {}}).catch(err => alert(err.message)); majDirect(); } };
+  }
+
+  /* ------------------------------------------------------------------ déroulé d'un run en direct (commun)
+     Étapes du test en cours (Gherkin) et, dessous, les keywords qu'elles appellent : statut et durée, celle de l'étape en
+     cours comptée en direct. Même bloc dans Exécution (runs lancés par l'utilisateur) et sur la page d'une demande à
+     l'agent (runs de l'automatisation). */
+  const MOT_GK = {given: "Étant donné", when: "Quand", then: "Alors", and: "Et", but: "Mais"};
+  function nomEtapeRun(nom) {
+    const n = String(nom || "").replace(/^[\w]+\.(?=\S)/, "");  // « experiences_lifestyle.Given … » -> « Given … »
+    const m = /^(given|when|then|and|but)\s+(.*)$/i.exec(n);
+    return m ? {mot: MOT_GK[m[1].toLowerCase()], texte: m[2]} : {mot: "", texte: n.replace(/^(AppiumLibrary|BuiltIn|Collections|Browser|SeleniumLibrary)\./, "")};
+  }
+  function deroulementRun(r) {
+    const et = r.etapes || [];
+    if (!et.length) return vide("Les étapes s'afficheront dès que le premier test démarre.");
+    const lignes = et.map(e => {
+      const ouvert = !e.statut, duree = ouvert ? (Date.now() - new Date(e.t).getTime()) / 1000 : e.duree_s;
+      const {mot, texte} = nomEtapeRun(e.nom), n1 = (e.niveau || 1) <= 1;
+      const st = ouvert ? ["⏳", "qf-cours", "en cours"] : e.statut === "PASS" ? ["✓", "qf-ok", "réussi"] : e.statut === "FAIL" ? ["✗", "qf-ko", "échec"] : ["–", "", (e.statut || "").toLowerCase()];
+      const lent = !ouvert && duree >= 15 ? " qf-run-lent" : "";
+      return `<tr class="${n1 ? "qf-run-etape" : "qf-sous-etape"}${ouvert ? " qf-run-ouvert" : ""}"><td class="qf-mono">${esc((e.t || "").slice(11, 19))}</td>
+        <td>${n1 ? (mot ? `<b>${esc(mot)}</b> ` : "") + esc(texte) : `<span class="qf-vide">↳ ${esc(texte)}</span>`}</td>
+        <td class="qf-mono${lent}">${duree != null && isFinite(duree) ? duree.toFixed(1) + " s" : "—"}</td>
+        <td><span class="qf-statut ${st[1]}" title="${esc(st[2])}">${st[0]} ${esc(st[2])}</span></td></tr>`;
+    }).join("");
+    return `<div class="qf-etapes-run" data-etapes-run><table class="qf-table"><thead><tr><th>Heure</th><th>Étape · keyword</th><th>Durée</th><th>Statut</th></tr></thead><tbody>${lignes}</tbody></table></div>`;
+  }
+  function blocRunDirect(r) {
+    const ST = {"réussi": "qf-ok", "échec": "qf-ko", "en cours": "qf-cours"};
+    return `<div class="qf-tache-tete"><b>${esc(r.nom || r.suite || r.id)}</b><span class="qf-statut qf-cours">En cours · ${r.termines ?? 0} / ${r.total ?? "?"} test(s)</span></div>
+      ${(r.tests || []).length ? `<div class="qf-run-tests">${r.tests.map(t => `<span class="qf-statut ${ST[t.statut] || ""}" title="${esc(t.statut)}${t.duree_s != null ? " · " + t.duree_s + " s" : ""}">${t.statut === "réussi" ? "✓" : t.statut === "échec" ? "✗" : t.statut === "en cours" ? "⏳" : "·"} ${esc(t.nom.length > 60 ? t.nom.slice(0, 59) + "…" : t.nom)}${t.duree_s != null ? ` <small>${t.duree_s} s</small>` : ""}</span>`).join("")}</div>` : ""}
+      <h4 style="margin:10px 0 4px">Test en cours : ${esc(r.etapes_test || r.courant || "—")}</h4>
+      ${deroulementRun(r)}`;
+  }
+  async function majRunAgent() {  // page d'une demande à l'agent : le run qu'il a lancé, en direct
+    const z = $("#qf-agent-run");
+    if (!z || document.hidden) return;
+    const d = await api("/api/execution/direct").catch(() => null), r = d && d.en_cours;
+    if (!$("#qf-agent-run")) return;
+    z.hidden = !r;
+    if (!r) return;
+    z.innerHTML = `<h3 style="margin-top:0">Run en direct</h3>${blocRunDirect(r)}`;
+    const er = z.querySelector("[data-etapes-run]");
+    if (er) er.scrollTop = er.scrollHeight;
   }
 
   /* ------------------------------------------------------------------ graphe de l'exécution en direct */
@@ -3308,20 +3521,119 @@
     };
   }
 
+  /* Paramètres › Tests Xray de l'application : quels tests Xray la copie locale lit (JQL, dossiers), les Test Plans et
+     Test Executions de l'application, et la synchronisation (lecture seule dans Jira / Xray). */
+  function voletSourceXray(cf) {
+    const s = cf.source || {}, cle = cf.application.projet_xray || "";
+    const dos = (cf.dossiers || []).map(d => typeof d === "string" ? d : d.chemin || d.path || "").filter(Boolean);
+    return `<form class="qf-form qf-carte" id="qf-form-xray" style="max-width:none" onsubmit="return false">
+      <h3>Tests Xray de l'application « ${esc(cf.application.nom)} »</h3>
+      <p class="qf-vide" style="margin-top:-4px">Ce que la copie locale de Xray lit pour cette application : elle alimente Rapports (couverture, performance,
+        pilotage), Tests manuels et la couverture des US. ${s.deduite ? `<b>Aujourd'hui : tout le projet ${esc(cle)}</b> (JQL déduite).` : "JQL réglée pour l'application."}</p>
+      <label>JQL des tests ${s.deduite ? '<span class="qf-statut qf-attente">déduite : tout le projet</span>' : ""}
+        <textarea class="qf-champ qf-mono" name="jql" rows="2" placeholder='project = "${esc(cle)}" AND issuetype = "Test" AND labels = SIMPLE'>${esc(s.jql || "")}</textarea></label>
+      <p class="qf-vide" style="margin:-4px 0 6px">Pour ne lire que les tests de l'application : ajouter un critère qui les distingue (label, composant, clés…), puis « Tester ».</p>
+      <label>Dossiers Xray de l'application (rangement des tests publiés) <select class="qf-champ" name="dossiers" multiple size="${Math.min(6, Math.max(2, dos.length))}">
+        ${dos.map(d => `<option value="${esc(d)}" ${(s.dossiers || []).includes(d) ? "selected" : ""}>${esc(d)}</option>`).join("") || '<option disabled>Dossiers inconnus : importer les définitions Xray (Tests › Tests manuels)</option>'}</select></label>
+      <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" data-xr="tester">Tester la JQL</button>
+        <button type="button" class="qf-bouton qf-petit" data-xr="enregistrer">Enregistrer</button>
+        <button type="button" class="qf-bouton qf-petit qf-secondaire" data-xr="synchroniser">Synchroniser maintenant</button></div>
+      <p class="qf-vide" id="qf-xr-res" role="status"></p>
+      <h3 style="margin-top:10px">Test Plans et Test Executions</h3>
+      <label>JQL des Test Plans ${s.plans_deduite ? '<span class="qf-statut">tout le projet</span>' : ""}<textarea class="qf-champ qf-mono" name="jql_plans" rows="2" placeholder='project = "${esc(cle)}" AND issuetype = "Test Plan"'>${esc(s.plans_deduite ? "" : s.jql_plans || "")}</textarea></label>
+      <label>JQL des Test Executions ${s.executions_deduite ? '<span class="qf-statut">tout le projet</span>' : ""}<textarea class="qf-champ qf-mono" name="jql_executions" rows="2" placeholder='project = "${esc(cle)}" AND issuetype = "Test Execution"'>${esc(s.executions_deduite ? "" : s.jql_executions || "")}</textarea></label>
+      <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" data-xr="tester_plans">Tester (plans)</button>
+        <button type="button" class="qf-bouton qf-petit" data-xr="conteneurs">Enregistrer</button></div>
+      <p class="qf-vide" id="qf-xr-res2" role="status"></p></form>`;
+  }
+  function brancherSourceXray() {
+    const f = $("#qf-form-xray");
+    if (!f) return;
+    const dire = (id, h) => { $(id).innerHTML = h; };
+    const tester = async (jql, id) => {
+      if (!jql.trim()) { dire(id, "JQL vide : tout le projet Xray."); return; }
+      dire(id, "Interrogation de Jira…");
+      try { const r = await api("/api/apps/source/tester", {method: "POST", body: {jql}});
+        dire(id, `<b>${r.nombre}${r.plafond ? "+" : ""}</b> ticket(s) : ${r.exemples.map(x => `${esc(x.cle)} ${esc(x.resume)} <small>(${esc(x.type)})</small>`).join(" · ")}`); }
+      catch (e) { dire(id, `<span class="qf-erreur">${esc(e.message)}</span>`); }
+    };
+    f.onclick = async e => {
+      const b = e.target.closest("[data-xr]");
+      if (!b) return;
+      const k = b.dataset.xr, dossiers = [...f.dossiers.selectedOptions].map(o => o.value).filter(Boolean);
+      if (k === "tester") return tester(f.jql.value, "#qf-xr-res");
+      if (k === "tester_plans") return tester(f.jql_plans.value, "#qf-xr-res2");
+      b.disabled = true;
+      try {
+        if (k === "enregistrer") { await api("/api/apps/source", {method: "POST", body: {jql: f.jql.value, dossiers}}); dire("#qf-xr-res", "✓ Périmètre des tests enregistré."); }
+        if (k === "conteneurs") { await api("/api/apps/source/conteneurs", {method: "POST", body: {jql_plans: f.jql_plans.value, jql_executions: f.jql_executions.value}}); dire("#qf-xr-res2", "✓ Enregistré."); }
+        if (k === "synchroniser") {
+          dire("#qf-xr-res", "Synchronisation : lecture des tests, exigences et liens dans Jira / Xray (une ou deux minutes)…");
+          const r = await api("/api/patrimoine/synchroniser", {method: "POST", body: {}});
+          dire("#qf-xr-res", `✓ Copie locale synchronisée${r && r.tests_application != null ? ` : ${r.tests_application} test(s)` : ""}. Rapports › Couverture la lit maintenant.`);
+        }
+      } catch (err) { dire(k === "conteneurs" ? "#qf-xr-res2" : "#qf-xr-res", `<span class="qf-erreur">${esc(err.message)}</span>`); }
+      b.disabled = false;
+    };
+  }
+
   async function ecranParametres(arg = "") {
-    const [apps, cx, ia, technos] = await Promise.all([api("/api/apps"), api("/api/connexions").catch(() => null), carteIa(),
-      api("/api/automatisation/technologies").catch(() => [])]);
+    const [apps, cx, ia, technos, cf] = await Promise.all([api("/api/apps"), api("/api/connexions").catch(() => null), carteIa(),
+      api("/api/automatisation/technologies").catch(() => []), api("/api/apps/configuration").catch(() => null)]);
     const a = (apps.applications || []).find(x => x.slug === apps.active) || {};
     const pl = a.plateformes || [];
     const champ = (nom, lib, val, ph = "", extra = "") => `<label>${lib}<input name="${nom}" value="${esc(val || "")}" placeholder="${esc(ph)}" ${extra}></label>`;
     const secrets = ((cx || {}).secrets || []).filter(s => /XRAY_CLIENT_ID|XRAY_CLIENT_SECRET|JIRA_API_TOKEN|GITLAB_TOKEN/.test(s.nom));
     const LIB_S = {XRAY_CLIENT_ID: "Xray : client id", XRAY_CLIENT_SECRET: "Xray : client secret", JIRA_API_TOKEN: "Jira : jeton d'API", GITLAB_TOKEN: "GitLab : jeton"};
     const creee = S.appCreee; S.appCreee = "";
-    return `<h1 class="qf-titre">Paramètres</h1><p class="qf-sous">L'application porte ses cibles, ses projets Jira / Xray et le dépôt de ses tests ; le projet porte les accès (jamais affichés).</p>
+    // une carte par réglage, avec son état ; un clic ouvre le formulaire (un seul à la fois, gardé après un enregistrement)
+    if (arg === "nouvelle" || !a.slug) S.paramVolet = "nouvelle";
+    if (arg === "projet") S.paramVolet = "projet";
+    if (arg === "xray") S.paramVolet = "xray";
+    if (creee) S.paramVolet = "app";
+    const vol = S.paramVolet || "";
+    const depots = depotsUniques(a).filter(d => d.dossier || d.gitlab_url);
+    const sec = secrets.filter(s => s.present).length;
+    const jira = ((cx || {}).general_effectif || {}).jira_url || "";
+    const ie = S.iaEtat || {};
+    const ligne = (lib, val) => `<li><span>${esc(lib)}</span><b>${esc(val)}</b></li>`;
+    const carteP = (id, titre, ok, okLib, koLib, lignes, ico) => `<button type="button" class="qf-param-carte ${vol === id ? "qf-actif" : ""}" data-volet-ouvrir="${id}" aria-expanded="${vol === id}">
+        <span class="qf-param-tete"><i aria-hidden="true">${ico}</i><b>${esc(titre)}</b>
+          <span class="qf-statut ${ok ? "qf-ok" : "qf-attente"}">${esc(ok ? okLib : koLib)}</span></span>
+        <ul>${lignes}</ul><span class="qf-param-action">${vol === id ? "Fermer" : "Paramétrer →"}</span></button>`;
+    const volet = (id, html) => `<section class="qf-param-volet" data-volet="${id}" ${vol === id ? "" : "hidden"}>${html}</section>`;
+    const grille = `<div class="qf-param-grille">
+      ${ia ? carteP("ia", "IA de l'atelier", ie.pret, "Prêt", "À régler",
+        ligne("Agent", ie.agent || "—") + ligne("Modèle", ie.modele || "par défaut") + ligne("MCP et règles", ie.mcp && ie.regles ? "À jour" : "À installer"), "✦") : ""}
+      ${a.slug ? carteP("app", `Application « ${a.nom || a.slug} »`, !!(pl.length && depots.length), "Configurée", "Dépôt à déclarer",
+        ligne("Plateformes", pl.join(", ") || "aucune") + ligne("Projet Xray", a.projet_xray || "—") + ligne("Dépôts de tests", String(depots.length))
+        + ligne("Technologie", (a.automatisation || {}).technologie_defaut || "selon le type"), "▣") : ""}
+      ${cx ? carteP("acces", "Accès Jira et Xray", !!jira && sec === secrets.length, "Complets", "Incomplets",
+        ligne("Jira", jira ? jira.replace(/^https?:\/\//, "") : "URL absente") + ligne("Secrets", `${sec} / ${secrets.length} dans le coffre`), "⚿") : ""}
+      ${cf && cf.application ? (src => carteP("xray", "Tests Xray de l'application", !src.deduite, "Périmètre réglé", "Tout le projet " + (cf.application.projet_xray || ""),
+        ligne("Tests lus", src.deduite ? "tout le projet " + (cf.application.projet_xray || "") : "JQL de l'application") + ligne("Dossiers Xray", String((src.dossiers || []).length))
+        + ligne("Copie locale", cf.copie_marquee ? "synchronisée" : "jamais synchronisée"), "⇅"))(cf.source || {}) : ""}
+      ${carteP("projet", "Nouveau projet", true, "Optionnel", "",
+        ligne("Projets déclarés", String(((S.projets || {}).projets || []).length)) + ligne("Projet actif", ((S.projets || {}).projets || []).find(x => x.id === (S.projets || {}).actif)?.nom || "—"), "⊕")}
+      ${carteP("nouvelle", "Nouvelle application", true, "Optionnel", "",
+        ligne("Applications du projet", String((apps.applications || []).length)) + ligne("Application courante", a.nom || "aucune"), "+")}
+    </div>`;
+    return `<h1 class="qf-titre">Paramètres</h1><p class="qf-sous">Chaque carte montre l'état d'un réglage : clique pour le paramétrer.</p>
       ${creee ? `<p class="qf-succes" role="status">Application « ${esc(creee)} » créée : c'est maintenant l'application courante. Déclare ses dépôts de tests ci-dessous.</p>` : ""}
-      ${carteNouvelleApp(a.projet_xray, arg === "nouvelle" || !a.slug)}
-      ${ia}
-      ${a.slug ? `<form class="qf-form qf-carte" id="qf-form-app" data-slug="${esc(a.slug)}" style="max-width:none">
+      ${grille}
+      ${volet("nouvelle", carteNouvelleApp(a.projet_xray, true))}
+      ${cf && cf.application ? volet("xray", voletSourceXray(cf)) : ""}
+      ${volet("projet", `<form class="qf-form qf-carte" id="qf-form-nouveau-projet" style="max-width:none">
+        <h3>Nouveau projet de tests</h3>
+        <p class="qf-vide" style="margin-top:-4px">Un projet = un dossier de tests sur ce poste (clone du dépôt) : sa connaissance, ses parcours, ses tests et ses réglages y sont rangés. Il apparaît ensuite dans le menu « Projet » en haut.</p>
+        <div class="qf-grille2">${champ("nom", "Nom du projet", "", "Ex. SimpleQA", 'required maxlength="80"')}${champ("dossier", "Dossier du dépôt sur ce poste", "", "C:\\Users\\moi\\Documents\\mon-projet", "required")}</div>
+        <div class="qf-grille2">${champ("xray_projet", "Projet Xray (clé, facultatif)", "", "TAM")}${champ("jira_projet", "Projet Jira (clé, facultatif)", "", "TAM")}</div>
+        ${champ("jira_url", "Jira : URL (facultatif)", "", "https://exemple.atlassian.net")}
+        <label class="qf-case"><input type="checkbox" name="ouvrir"> L'ouvrir maintenant (il devient le projet actif ; refusé pendant un run)</label>
+        <p class="qf-erreur" id="qf-np-erreur" role="alert" hidden></p>
+        <div class="qf-boutons"><button class="qf-bouton">Créer le projet</button></div></form>`)}
+      ${volet("ia", ia)}
+      ${volet("app", a.slug ? `<form class="qf-form qf-carte" id="qf-form-app" data-slug="${esc(a.slug)}" style="max-width:none">
         <h3>Application « ${esc(a.nom || a.slug)} »</h3>
         <p class="qf-vide" style="margin-top:-4px">Écrans attendus, données de référence, règles : <a class="qf-lien" href="#connaissance">Connaissance de l'application</a>.</p>
         <div class="qf-grille2">${champ("nom", "Nom", a.nom)}${champ("projet_xray", "Projet Xray (clé)", a.projet_xray, "TAM")}</div>
@@ -3345,8 +3657,8 @@
         <button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-ajout-depot">+ Ajouter un dépôt</button>
         <p class="qf-erreur" id="qf-erreur" role="alert" hidden></p>
         <div class="qf-boutons"><button class="qf-bouton">Enregistrer l'application</button><span class="qf-vide" id="qf-app-ok"></span></div>
-      </form>` : vide("Aucune application : la créer avec « + Nouvelle application » ci-dessus.")}
-      ${cx ? `<form class="qf-form qf-carte" id="qf-form-projet" style="max-width:none;margin-top:14px">
+      </form>` : vide("Aucune application : la créer avec « + Nouvelle application » ci-dessus."))}
+      ${volet("acces", cx ? `<form class="qf-form qf-carte" id="qf-form-projet" style="max-width:none">
         <h3>Projet : accès Jira et Xray</h3>
         <div class="qf-grille2">${champ("jira_url", "Jira : URL", cx.general.jira_url, "https://exemple.atlassian.net")}${champ("jira_email", "Jira : e-mail du compte", cx.general.jira_email)}</div>
         ${champ("xray_url", "Xray : URL (facultatif)", cx.general.xray_url, "https://xray.cloud.getxray.app")}
@@ -3362,7 +3674,7 @@
             <td><input class="qf-champ" type="password" autocomplete="new-password" data-secret="${esc(s.nom)}" placeholder="saisir pour remplacer"></td>
             <td><button type="button" class="qf-bouton qf-petit qf-secondaire" data-enregistrer-secret="${esc(s.nom)}">Enregistrer</button></td></tr>`).join("")}</tbody></table>
         <p class="qf-vide">Les secrets vont au coffre du système (${esc((cx.coffre || {}).systeme || "coffre")}) : jamais écrits dans un fichier, jamais renvoyés.</p>
-      </form>` : ""}`;
+      </form>` : "")}`;
   }
 
   /* Paramètres › IA de l'atelier : quel agent (Claude Code, Cursor) traite les demandes, comment elles lui parviennent,
@@ -3376,6 +3688,9 @@
     const reglesOk = regles.length && regles.every(x => x === "identique");
     const f = b.ia || {}, cli = b.cli || {};
     const etat = (ok, oui, non) => `<span class="qf-statut ${ok ? "qf-ok" : "qf-attente"}">${esc(ok ? oui : non)}</span>`;
+    const modeleLib = b.agent === "claude_code" ? (b.modeles || {})[b.modele || ""] : (b.modeles_cursor || {})[b.modele_cursor || ""];
+    S.iaEtat = {agent: b.agent_nom, modele: modeleLib || (b.agent === "claude_code" ? b.modele : b.modele_cursor) || "par défaut",
+      pret: !!pret.pret, raison: pret.raison || "", mcp: !!(mcp.installe && mcp.a_jour), regles: !!reglesOk};
     return `<form class="qf-form qf-carte" id="qf-form-ia" style="max-width:none;margin-bottom:14px">
       <h3>IA de l'atelier</h3>
       <p class="qf-vide">L'agent choisi reçoit toutes les demandes de l'atelier (automatisation, analyse MBT, jugements, releases, testabilité) et travaille par le MCP de l'atelier. Chaque demande est suivie dans Activité IA.</p>
@@ -3385,7 +3700,10 @@
         ${Object.entries(b.envois || {}).filter(([k]) => b.agent === "cursor" || !(b.envois_cursor_seul || []).includes(k))
           .map(([k, l]) => `<option value="${esc(k)}" ${k === b.envoi ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
       ${b.agent === "claude_code" ? `<label>Modèle de Claude Code pour les demandes de l'atelier<select name="modele" class="qf-champ">
-        ${Object.entries(b.modeles || {}).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.modele || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : ""}
+        ${Object.entries(b.modeles || {}).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.modele || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`
+      : `<label>Modèle de Cursor pour les demandes de l'atelier<select name="modele_cursor" class="qf-champ" id="qf-modele-cursor">
+        ${Object.entries(b.modeles_cursor || {"": "Celui du compte Cursor (auto)"}).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.modele_cursor || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        <small class="qf-vide" id="qf-modele-cursor-info">Liste de ton compte Cursor (agent models)…</small></label>`}
       <label class="qf-case"><input type="checkbox" name="ia_cursor" ${f.fournisseur === "cursor" ? "checked" : ""} ${f.impose ? "disabled" : ""}>
         ${esc(b.agent_nom)} est l'IA de l'atelier, par le MCP (Discovery, MBT, automatisation, jugements, releases, testabilité et
         QA Agent Assistant : sinon règles seules)</label>
@@ -3409,10 +3727,21 @@
     const res = $("#qf-ia-res");
     const dire = t => { res.textContent = t; };
     f.querySelectorAll("[name=agent]").forEach(x => x.onchange = () => f.requestSubmit());  // la liste des envois dépend de l'agent
+    const selC = $("#qf-modele-cursor");
+    if (selC) {  // modèles du compte Cursor : lus par la ligne de commande (quelques secondes, puis gardés une heure)
+      api("/api/cursor/modeles").then(m => {
+        if (!document.body.contains(selC)) return;
+        const choisi = selC.value;
+        selC.innerHTML = Object.entries(m.modeles || {}).map(([k, l]) => `<option value="${esc(k)}" ${k === choisi ? "selected" : ""}>${esc(l)}</option>`).join("");
+        const n = Object.keys(m.modeles || {}).length - 1;
+        $("#qf-modele-cursor-info").textContent = n > 0 ? `${n} modèles de ton compte Cursor.` : `Liste du compte indisponible${m.erreur ? " : " + m.erreur : ""} : le modèle par défaut du compte s'applique.`;
+      }).catch(e => { const i = $("#qf-modele-cursor-info"); if (i) i.textContent = e.message; });
+    }
     f.onsubmit = async e => {
       e.preventDefault();
       try {
-        await api("/api/cursor/envoi", {method: "POST", body: {agent: f.agent.value, envoi: f.envoi.value, ...(f.modele ? {modele: f.modele.value} : {}), ...(f.ia_cursor.disabled ? {} : {ia_cursor: f.ia_cursor.checked})}});
+        await api("/api/cursor/envoi", {method: "POST", body: {agent: f.agent.value, envoi: f.envoi.value, ...(f.modele ? {modele: f.modele.value} : {}),
+          ...(f.modele_cursor ? {modele_cursor: f.modele_cursor.value} : {}), ...(f.ia_cursor.disabled ? {} : {ia_cursor: f.ia_cursor.checked})}});
         await api("/api/agents-ia/installer", {method: "POST", body: {agent: f.agent.value === "claude_code" ? "claude_code" : "cursor"}}).catch(() => null);
         S.accueil = await api("/api/qaflow/accueil").catch(() => S.accueil); entete();
         afficher();
@@ -3444,8 +3773,33 @@
   }
 
   function brancherParametres() {
+    document.querySelectorAll("[data-volet-ouvrir]").forEach(c => c.onclick = () => {  // une carte ouvre son volet, la même le referme
+      const id = c.dataset.voletOuvrir, ouvrir = S.paramVolet !== id;
+      S.paramVolet = ouvrir ? id : "";
+      document.querySelectorAll("[data-volet]").forEach(v => { v.hidden = !ouvrir || v.dataset.volet !== id; });
+      document.querySelectorAll("[data-volet-ouvrir]").forEach(x => {
+        const actif = ouvrir && x === c;
+        x.classList.toggle("qf-actif", actif); x.setAttribute("aria-expanded", actif);
+        x.querySelector(".qf-param-action").textContent = actif ? "Fermer" : "Paramétrer →";
+      });
+      if (ouvrir) document.querySelector(`[data-volet="${id}"]`)?.scrollIntoView({behavior: "smooth", block: "start"});
+    });
     brancherIa();
     brancherNouvelleApp();
+    brancherSourceXray();
+    const np = $("#qf-form-nouveau-projet");
+    if (np) np.onsubmit = async e => {
+      e.preventDefault();
+      const v = Object.fromEntries([...new FormData(np)].map(([k, x]) => [k, String(x).trim()]));
+      const z = $("#qf-np-erreur"); z.hidden = true;
+      try {
+        const r = await api("/api/projets", {method: "POST", body: {nom: v.nom, dossier: v.dossier, xray_projet: v.xray_projet, jira_projet: v.jira_projet, jira_url: v.jira_url}});
+        const cree = {id: r.enregistre || ((r.projets || []).find(x => x.nom === v.nom) || {}).id};
+        if (v.ouvrir && cree.id) await api("/api/projets/activer", {method: "POST", body: {id: cree.id}});
+        S.accueil = null; S.paramVolet = ""; await charger();
+        location.hash = v.ouvrir ? "#parametres/nouvelle" : "#parametres"; afficher();
+      } catch (err) { z.textContent = err.message; z.hidden = false; }
+    };
     const fa = $("#qf-form-app");
     const plus = $("#qf-ajout-depot");
     if (plus) plus.onclick = () => $("#qf-depots").insertAdjacentHTML("beforeend", ligneDepot({}, document.querySelectorAll("[data-depot]").length));
@@ -4192,12 +4546,13 @@
     brancherAjout();
     if (ecran === "session") { brancherSession(arg); brancherDerouleIa(); brancherFin(); }
     if (ecran === "alertes") brancherAlertes();
+    if (ecran === "hypotheses") S.hypoT = Date.now();
     if (ecran === "automatiser") { brancherAutomatiser(); brancherPortageIos(); }
     if (ecran === "releases") { brancherReleases(); brancherRelease(); }
     if (ecran === "graphe") { brancherGraphe(); brancherRecalibrage(); brancherGestesGraphe(); }
     if (ecran === "parametres") brancherParametres();
     if (ecran === "consommation") brancherConsommation();
-    if (ecran === "parcours") brancherMbt();
+    if (ecran === "parcours") { brancherMbt(); garnirDepartFiche(); }
     if (ecran === "execution") { majDirect(); S.minuteur = setInterval(majDirect, 2000); brancherLancer(); }
     if (ecran === "tests") brancherTests();
     if (ecran === "design") brancherDesign();
@@ -4206,7 +4561,8 @@
     if (ecran === "agent") {
       brancherAgent(arg); brancherStudioDirect(); majKeywordsAgent(arg);
       let tic = 0;
-      S.minuteur = setInterval(() => { majStudioDirect(); if (++tic % 2 === 0) majAgent(arg); }, 1500);
+      majRunAgent();
+      S.minuteur = setInterval(() => { majStudioDirect(); majRunAgent(); if (++tic % 2 === 0) majAgent(arg); }, 1500);
     }
     if (ecran === "plans") brancherPlans(arg);
     if (ecran === "chatbot") brancherChatbot();
@@ -4339,6 +4695,20 @@
      texte ; listes, gras et code rendus. Un compte rendu sans ces titres reste lisible (mise en forme légère). */
   const BLOCS_CR = [[/^(fait|ce qui a été fait|réalisé)/i, "qf-cr-fait", "Fait"], [/^(à trancher|ce que vous devez|à décider|à confirmer|décisions?)/i, "qf-cr-trancher", "À trancher"],
     [/^(bloqu|blocage|ce qui manque|limites?)/i, "qf-cr-bloque", "Bloqué"]];
+  /* Compte rendu d'un Discovery ou d'une analyse MBT : les hypothèses du modèle du parcours se tranchent ICI, d'une icône
+     (✓ c'est le comportement attendu, ✗ non) : elles ne seront plus reposées dans les cas de test proposés. */
+  function hypothesesCompteRendu(h) {
+    const pts = (h || {}).points || [];
+    if (!pts.length) return "";
+    return `<div class="qf-hypotheses qf-cr-hypotheses" data-modele="${esc(h.modele)}"><h4 style="margin:0">Hypothèses à trancher (${pts.length})
+        <span class="qf-aide" tabindex="0" title="✓ : c'est bien le comportement attendu, les étapes concernées des cas de test deviennent sûres. ✗ : ce n'est pas le cas, le MBT ne le propose plus. Modifiable ensuite dans l'onglet Modèle (MBT) du parcours.">?</span>
+        <a class="qf-lien" style="font-weight:normal;font-size:.85em;margin-left:8px" href="#parcours/${encodeURIComponent(h.parcours)}/mbt">voir le modèle</a></h4>
+      ${pts.map(q => `<div class="qf-hypothese" data-collection="${esc(q.collection)}" data-element="${esc(q.id)}">
+        <span>${esc(q.question)}${q.detail ? `<br><small class="qf-vide">${esc(q.detail)}</small>` : ""}</span>
+        <span class="qf-boutons"><button type="button" class="qf-icone-ok" data-decision="valider" title="Oui, c'est le comportement attendu" aria-label="Valider : ${esc(q.question)}">✓</button>
+          <button type="button" class="qf-icone-ko" data-decision="rejeter" title="Non, à éliminer" aria-label="Éliminer : ${esc(q.question)}">✗</button></span></div>`).join("")}</div>`;
+  }
+
   function compteRendu(texte) {
     const enLigne = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
     const blocs = [];
@@ -4641,7 +5011,10 @@
         <li><span class="qf-cn-pas-n">2</span><span class="qf-cn-pas-c">${esc(remplir)}</span></li>
         <li><span class="qf-cn-pas-n">3</span><span class="qf-cn-pas-c">${importer}</span></li>
       </ol></details>`;
-  const CN_FILTRE = {q: "", module: "", statut: "", type: ""};
+  const CN_FILTRE = {q: "", module: "", ecran: "", statut: "", type: ""};
+  // écrans proposés au filtre : ceux des règles du module choisi (tous sans module) ; « transverse » = règle sans écran
+  const ecransRegles = (regles, module) => [...new Set(regles.filter(r => !module || r.module === module)
+    .map(r => r.ecran || "transverse"))].sort((a, b) => a === "transverse" ? 1 : b === "transverse" ? -1 : a.localeCompare(b, "fr"));
   // énoncés presque identiques à une règle existante (texte retouché dans un fichier = nouvelle règle) : signalés, jamais fusionnés
   const texteProches = proches => (proches || []).length
     ? `\n⚠ ${proches.length} règle(s) presque identique(s) à une règle existante : garde l'une ou l'autre dans l'onglet 2.\n`
@@ -4673,10 +5046,10 @@
           <button type="button" class="qf-bouton qf-petit qf-secondaire" id="qf-cn-devalider" disabled>Retirer la validation</button>
           <span class="qf-cn-legende"><i class="qf-cn-l-a-valider"></i>à valider <i class="qf-cn-l-valide"></i>validée <i class="qf-cn-l-prouve"></i>prouvée <i class="qf-cn-l-ecart"></i>écart</span></div>
         <div class="qf-ts-defile"><table class="qf-ts qf-cn-table">
-        <thead><tr><th class="qf-cn-sel"><span class="qf-sr">Sélection</span></th><th>${opts("module", "Module", R.modules || [])}</th><th>Écran</th><th>${opts("type", "Type", R.types || [])}</th>
+        <thead><tr><th class="qf-cn-sel"><span class="qf-sr">Sélection</span></th><th>${opts("module", "Module", R.modules || [])}</th><th>${opts("ecran", "Écran", ecransRegles(l, CN_FILTRE.module))}</th><th>${opts("type", "Type", R.types || [])}</th>
           <th><input type="search" class="qf-champ qf-ts-recherche" data-cn-filtre="q" placeholder="Énoncé… (rechercher)" value="${esc(CN_FILTRE.q)}"></th>
           <th>${opts("statut", "Statut", R.statuts || [])}</th><th>Vérif.</th><th></th></tr></thead>
-        ${l.map((r, i) => `<tbody data-cn-regle="${i}" data-q="${esc((r.texte + " " + r.ecran + " " + r.module).toLowerCase())}" data-module="${esc(r.module)}"
+        ${l.map((r, i) => `<tbody data-cn-regle="${i}" data-q="${esc((r.texte + " " + r.ecran + " " + r.module).toLowerCase())}" data-module="${esc(r.module)}" data-ecran="${esc(r.ecran || "transverse")}"
             data-statut="${esc(r.statut_affiche)}" data-type="${esc(r.type)}" class="qf-cn-r-${r.ecarts.length ? "ecart" : r.statut_affiche === "prouvé" ? "prouve" : r.statut_affiche === "validé" ? "valide" : r.a_valider ? "a-valider" : "autre"}"><tr class="${r.ecarts.length ? "qf-ts-ko" : ""}">
           <td class="qf-cn-sel">${r.statut_affiche === "prouvé" ? "" : `<input type="checkbox" class="qf-cn-cocher-regle" value="${i}" data-a-valider="${r.a_valider ? 1 : ""}" aria-label="Sélectionner cette règle">`}</td>
           <td>${esc(r.module) || '<span class="qf-ts-non">—</span>'}</td><td>${esc(r.ecran) || '<span class="qf-ts-non">transverse</span>'}</td>
@@ -4716,9 +5089,17 @@
   }
   function filtrerRegles() {
     const q = CN_FILTRE.q.trim().toLowerCase();
+    // la liste des écrans suit le module choisi ; un écran absent du module est oublié
+    const selE = document.querySelector('select[data-cn-filtre="ecran"]');
+    if (selE) {
+      const vals = ecransRegles((S.regles || {}).regles || [], CN_FILTRE.module);
+      if (!vals.includes(CN_FILTRE.ecran)) CN_FILTRE.ecran = "";
+      selE.innerHTML = `<option value="">Écran</option>` + vals.map(x => `<option ${CN_FILTRE.ecran === x ? "selected" : ""}>${esc(x)}</option>`).join("");
+    }
     let n = 0;
     document.querySelectorAll("tbody[data-cn-regle]").forEach(b => {
       const ok = (!q || b.dataset.q.includes(q)) && (!CN_FILTRE.module || b.dataset.module === CN_FILTRE.module)
+        && (!CN_FILTRE.ecran || b.dataset.ecran === CN_FILTRE.ecran)
         && (!CN_FILTRE.statut || b.dataset.statut === CN_FILTRE.statut) && (!CN_FILTRE.type || b.dataset.type === CN_FILTRE.type);
       b.dataset.filtre = ok ? "1" : "0"; n += ok;
     });
@@ -5396,13 +5777,13 @@
     const b = e.target.closest(".qf-hypothese [data-decision]");
     if (!b) return;
     const h = b.closest(".qf-hypothese"), mid = b.closest("[data-modele]").dataset.modele;
-    let motif = "";
-    if (b.dataset.decision === "rejeter") { motif = prompt("Pourquoi ce n'est pas le cas ? (le MBT ne le reproposera plus)", ""); if (!motif) return; }
+    const motif = b.dataset.decision === "rejeter" ? "Non, selon la QA" : "";  // un clic : pas de motif à écrire
     h.querySelectorAll("button").forEach(x => { x.disabled = true; });
     try {
       await api("/api/mbt/element", {method: "POST", body: {id: mid, operation: b.dataset.decision, collection: h.dataset.collection, element: h.dataset.element, motif}});
       h.classList.add(b.dataset.decision === "valider" ? "qf-tranchee-oui" : "qf-tranchee-non");
       h.querySelector(".qf-boutons").textContent = b.dataset.decision === "valider" ? "✓ confirmé" : "✗ écarté";
+      majCompteurHypotheses();
       if (S.mbtCas && S.mbtCas.mid === mid && $("#qf-cas-liste")) setTimeout(rechargerCas, 600);
     } catch (err) { h.querySelectorAll("button").forEach(x => { x.disabled = false; }); alert(err.message); }
   });
@@ -6432,6 +6813,36 @@
   }
 
   /* Rapports : couverture, exécutions, performance, ce qu'il faut surveiller, pilotage dans le temps. */
+  /* Couverture sans instantané Xray (copie locale jamais synchronisée) : la couverture des tests de l'atelier, et la
+     synchronisation à lancer d'un clic (lecture seule dans Jira / Xray, selon la JQL de Paramètres › Configuration). */
+  function couvertureSansXray(i) {
+    const a = i.atelier || {}, t = a.tests_bdd || {}, p = a.parcours || {}, e = a.ecrans || {};
+    const pct = x => x == null ? "—" : Math.round(100 * x) + " %";
+    return `<div class="qf-carte qf-alerte"><b>Aucune copie locale de Xray pour cette application</b>
+        <p class="qf-vide" style="margin:4px 0 8px">La couverture Xray (tests, exigences, modules), la performance des campagnes et le pilotage lisent une copie
+          locale de Xray, faite à la demande. Elle n'a jamais été faite ici : la configuration Jira / Xray est bonne, il suffit de synchroniser
+          (lecture seule, rien n'est écrit dans Xray). Périmètre lu : Paramètres › Tests Xray de l'application.</p>
+        <div class="qf-boutons"><button type="button" class="qf-bouton qf-petit" id="qf-sync-xray">Synchroniser depuis Xray</button>
+          <a class="qf-lien" href="#parametres/xray">Régler le périmètre lu (JQL, dossiers)</a></div>
+        <p class="qf-vide" id="qf-sync-xray-res" role="status" style="margin:6px 0 0"></p></div>
+      <h3>En attendant : la couverture des tests de l'atelier</h3>
+      <div class="qf-chiffres qf-chiffres-ligne"><div><b>${t.total ?? 0}</b><span>scénarios BDD</span></div><div><b>${t.automatises ?? 0}</b><span>automatisés (${pct(t.taux_automatisation)})</span></div>
+        <div><b>${t.reussis ?? 0}</b><span>réussis au dernier run</span></div><div><b>${p.couverts ?? 0} / ${p.total ?? 0}</b><span>parcours couverts</span></div>
+        <div><b>${e.couverts ?? 0} / ${e.total ?? 0}</b><span>écrans couverts</span></div></div>
+      ${(p.non_couverts || []).length ? `<div class="qf-carte"><h3>Parcours sans test</h3>${p.non_couverts.map(x => `<div class="qf-ligne"><span>${esc(x.libelle)}</span><small class="qf-vide">${esc(x.completude || "")}</small></div>`).join("")}</div>` : ""}`;
+  }
+  document.addEventListener("click", async e => {  // Rapports › Couverture : synchronisation Xray à la demande
+    const b = e.target.closest("#qf-sync-xray");
+    if (!b) return;
+    const z = $("#qf-sync-xray-res");
+    b.disabled = true; b.textContent = "Synchronisation en cours…"; z.textContent = "Lecture des tests, exigences et liens dans Jira / Xray : cela peut prendre une ou deux minutes.";
+    try {
+      const r = await api("/api/patrimoine/synchroniser", {method: "POST", body: {}});
+      z.textContent = `Synchronisé : ${(r && r.tests_application) ?? "?"} test(s).`;
+      afficher();
+    } catch (err) { b.disabled = false; b.textContent = "Synchroniser depuis Xray"; z.textContent = "Synchronisation impossible : " + err.message; }
+  });
+
   async function ecranRapports(arg) {
     const perf = String(arg || "").startsWith("performance");
     if (perf) PF.section = arg.endsWith("/executions") ? "execs" : arg.endsWith("/plans") ? "plans" : arg.endsWith("/debit") ? "debit" : PF.section;
@@ -6451,7 +6862,7 @@
     else if (onglet === "couverture") {
       const d = await api("/api/graphes/couverture/indicateurs").catch(e => ({erreur: e.message}));  // les chiffres seuls : pas le graphe ni le MBT
       const i = (d || {}).indicateurs;
-      corps = d.erreur ? `<p class="qf-erreur">${esc(d.erreur)}</p>` : !(i && i.disponible) ? vide(`Couverture indisponible${i && i.raison ? " : " + i.raison : ""}.`)
+      corps = d.erreur ? `<p class="qf-erreur">${esc(d.erreur)}</p>` : !(i && i.disponible) ? couvertureSansXray(i || {})
         : `<div class="qf-chiffres qf-chiffres-ligne"><div><b>${i.global.tests}</b><span>tests Xray</span></div><div><b>${i.global.automatises}</b><span>automatisés</span></div>
             <div><b>${i.global.manuels}</b><span>manuels</span></div><div><b>${i.exigences_non_couvertes.length}</b><span>exigences non couvertes</span></div></div>
           <div class="qf-carte qf-table-defile"><table class="qf-table"><thead><tr><th>Module</th><th>Tests</th><th>Automatisés</th><th>Manuels</th></tr></thead><tbody>
@@ -6512,7 +6923,7 @@
         <div><div class="qf-tache-tete"><b>Ce que fait l'agent, outil par outil</b><label class="qf-case qf-vide"><input type="checkbox" id="qf-ad-lect"> masquer les lectures</label></div>
           <ol class="qf-ad-fil" id="qf-ad-fil"><li class="qf-vide">Aucun appel pour l'instant.</li></ol></div></div></section>`;
 
-  const AD = {vus: -1, image: 0, attente: ""};
+  const AD = {vus: -1, image: 0, attente: "", charge: false};
   async function majStudioDirect() {
     const z = $("#qf-studio-direct");
     if (!z || document.hidden) return;
@@ -6560,12 +6971,14 @@
     }).join("") || '<li class="qf-vide">Aucun appel pour l\'instant.</li>';
     // l'écran : relu quand l'agent agit ou envoie une nouvelle image
     const n = (a.evenements || []).length, t = (a.image_agent || {}).t || 0;
-    if (a.flux && a.flux.platform && (n !== AD.vus || t !== AD.image || a.actif)) {
-      AD.vus = n; AD.image = t;
+    // miroir : à chaque tour tant que l'agent travaille (ou dès qu'il agit), une image à la fois, en JPEG léger
+    if (a.flux && a.flux.platform && !AD.charge && (n !== AD.vus || t !== AD.image || a.actif)) {
+      AD.vus = n; AD.image = t; AD.charge = true;
       const img = new Image();
       img.alt = "Écran piloté par l'agent";
-      img.onload = () => { const m = $("#qf-ad-ecran"); if (m) m.replaceChildren(img); cadrer(a.surlignage); };
-      img.src = "/api/frame.png?t=" + Date.now();
+      img.onload = () => { AD.charge = false; const m = $("#qf-ad-ecran"); if (m) m.replaceChildren(img); cadrer(a.surlignage); };
+      img.onerror = () => { AD.charge = false; };
+      img.src = "/api/frame.png?leger=1&t=" + Date.now();
     } else if (!(a.flux && a.flux.platform)) dernierEcranAgent();
     else cadrer(a.surlignage);
   }
@@ -6732,12 +7145,8 @@
             ${enCours ? `<button class="qf-bouton qf-petit qf-secondaire qf-danger" id="qf-agent-arreter">Arrêter la demande</button>` : ""}
             ${d.etat === "echec" || (d.etat === "termine" && (r.bdd_proposes || []).length) ? `<button class="qf-bouton qf-petit" id="qf-agent-reprendre" title="Relance l'automatisation : l'agent reprend où elle s'est arrêtée, avec tes réponses déjà données">Reprendre</button>` : ""}</div></div>
         ${blocTestsDemande(r.tests || [], enCours)}
-        ${(r.impactes || []).length ? `<div class="qf-carte qf-alerte"><h3 style="margin-top:0">⚠ ${r.impactes.length} autre(s) test(s) à rejouer</h3>
-          <p class="qf-vide" style="margin-top:0">Ils partagent une suite, une page ou des locators modifiés pour cette demande : leur dernier run date d'avant.
-            Rejoue-les pour vérifier que rien n'est cassé.</p>
-          <ul class="qf-cn-liste">${r.impactes.map(x => `<li>${esc(x.nom)} <small class="qf-vide">${esc(x.suite)}</small></li>`).join("")}</ul>
-          <div class="qf-boutons" id="qf-impactes-zone"><button type="button" class="qf-bouton qf-petit" data-rejouer-impactes="1">Rejouer sans écran</button>
-            <button type="button" class="qf-bouton qf-petit qf-secondaire" data-rejouer-impactes="0">Avec écran</button></div></div>` : ""}
+        <div class="qf-carte" id="qf-agent-run" ${enCours ? "" : "hidden"}></div>
+        ${(r.impactes || []).length ? blocNonRegression(r, enCours) : ""}
         <section class="qf-carte" aria-labelledby="qf-q-titre"><h3 id="qf-q-titre">${ouvertes.length ? `L'agent attend ta réponse (${ouvertes.length})` : "Questions de l'agent"}</h3>
           ${ouvertes.map(formQuestion).join("") || vide(enCours ? "Aucune question pour l'instant : s'il lui manque une donnée, une règle ou un choix, la question apparaît ici et le travail attend ta réponse sans s'arrêter." : "Aucune question ouverte.")}
           ${autres.length ? `<details style="margin-top:8px"><summary>Questions précédentes (${autres.length})</summary>${autres.map(q => `<div class="qf-ligne"><span><b>${esc(q.question)}</b><br>
@@ -6745,6 +7154,7 @@
             ${q.statut === "répondue" ? `<span class="qf-boutons"><button type="button" class="qf-bouton qf-petit qf-secondaire" data-retenir-rapide="${esc(q.id)}" data-portee="application" title="L'agent appliquera cette réponse dans les prochaines demandes de cette application">Retenir (application)</button>
               <button type="button" class="qf-lien-bouton" data-retenir-rapide="${esc(q.id)}" data-portee="tous" title="Pour toutes les applications et tous les projets">tous les projets</button></span>` : ""}</div>`).join("")}</details>` : ""}</section>
         ${d.compte_rendu || d.erreur ? `<div class="qf-carte"><h3>Compte rendu</h3>${d.erreur ? `<p class="qf-erreur" style="white-space:pre-wrap">${esc(d.erreur)}</p>` : compteRendu(d.compte_rendu)}
+          ${hypothesesCompteRendu(r.hypotheses)}
           ${["echec", "termine"].includes(d.etat) ? `<p class="qf-vide">Une demande close ne reprend pas : relance-la depuis son écran d'origine${lienQaflow(d.ecran) ? ` (<a class="qf-lien" href="${esc(lienQaflow(d.ecran))}">ouvrir</a>)` : ""} ; l'agent posera désormais ses questions ici au lieu de s'arrêter.</p>` : ""}</div>` : ""}
       </div>
       <div class="qf-carte"><div class="qf-tache-tete"><h3 style="margin:0">Ce que fait l'agent</h3><span class="qf-statut ${r.actif ? "qf-ok" : ""}">${r.actif ? "actif" : "silencieux"}</span></div>
@@ -6755,6 +7165,26 @@
   /* Tests de la demande : titre, état à jour (niveau), derniers runs, et « Rejouer » dès qu'un script existe. */
   const NIVEAU_TEST = {"conçu": ["À automatiser", ""], "généré": ["Automatisé · à vérifier", "qf-attente"], "exécuté": ["Automatisé · vérifié", "qf-ok"],
                        "fiabilisé": ["Fiabilisé", "qf-ok"], "à reprouver": ["À reprouver", "qf-ko"]};
+  /* Non-régression : les autres tests qui partagent un fichier modifié par la demande. Pendant la demande, si l'agent
+     les rejoue (réglage par défaut), on le dit sans bouton ; sinon (ou une fois la demande finie) : un seul bouton
+     « Rejouer ». Le choix « sans / avec écran » ne concerne qu'un navigateur web : absent pour une application mobile. */
+  function blocNonRegression(r, enCours) {
+    const n = r.impactes.length, rj = r.rejeu || {mode: "agent", modes: {}}, parAgent = rj.mode === "agent";
+    const liste = `<details><summary>${n} test(s) concerné(s)</summary><ul class="qf-cn-liste">${r.impactes.map(x => `<li>${esc(x.nom)} <small class="qf-vide">${esc(x.suite)}</small></li>`).join("")}</ul></details>`;
+    const reglage = `<label class="qf-vide" style="display:inline-flex;gap:6px;align-items:center">Pour les prochaines demandes, qui rejoue les tests touchés ?
+        <select class="qf-champ" id="qf-rejeu-mode">${Object.entries(rj.modes || {}).map(([k, l]) => `<option value="${esc(k)}" ${k === rj.mode ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+    const boutons = r.mobile
+      ? `<button type="button" class="qf-bouton qf-petit" data-rejouer-impactes="1">Rejouer les ${n} test(s)</button>`
+      : `<button type="button" class="qf-bouton qf-petit" data-rejouer-impactes="1">Rejouer les ${n} test(s)</button>
+         <button type="button" class="qf-lien-bouton" data-rejouer-impactes="0" title="Le navigateur s'ouvre : tu vois les tests se dérouler">avec le navigateur visible</button>`;
+    if (enCours && parAgent) return `<div class="qf-carte"><h3 style="margin-top:0">Non-régression</h3>
+        <p style="margin-top:0">La demande a modifié un fichier partagé avec ${n} autre(s) test(s) : <b>l'agent les rejoue avant de terminer</b>
+          (tu n'as rien à faire ; son compte rendu donnera le résultat).</p>${liste}<div style="margin-top:6px">${reglage}</div></div>`;
+    return `<div class="qf-carte qf-alerte"><h3 style="margin-top:0">⚠ Non-régression : ${n} test(s) à rejouer</h3>
+        <p class="qf-vide" style="margin-top:0">Ils partagent une suite, une page ou des locators modifiés par cette demande, et leur dernier run date d'avant${enCours ? " (l'agent ne les rejoue pas : réglage « moi »)" : ""}.</p>
+        ${liste}<div class="qf-boutons" id="qf-impactes-zone" style="margin-top:6px">${boutons}</div><div style="margin-top:6px">${reglage}</div></div>`;
+  }
+
   function blocTestsDemande(tests, enCours) {
     if (!tests.length) return "";
     const pastilles = h => (h || []).map(s => `<span class="qf-pastille ${s === "PASS" ? "qf-p-ok" : s === "FAIL" ? "qf-p-ko" : "qf-p-autre"}" title="${esc(s)}"></span>`).join("");
@@ -6821,6 +7251,11 @@
   function brancherAgent(did) {
     const z = $("#qf-agent-zone");
     if (!z) return;
+    const rm = z.querySelector("#qf-rejeu-mode");  // qui rejoue les tests impactés : réglage du projet, vaut pour les demandes suivantes
+    if (rm) rm.onchange = async () => {
+      try { await api("/api/qaflow/rejeu-impactes", {method: "POST", body: {mode: rm.value}}); majAgent(did); }
+      catch (e) { alert(e.message); }
+    };
     z.querySelectorAll("[data-rejouer-impactes]").forEach(b => b.onclick = async () => {  // non-régression des tests impactés
       const zone = $("#qf-impactes-zone"), ids = (S.agentImpactes || []).map(x => x.id);
       zone.querySelectorAll("button").forEach(x => { x.disabled = true; });
@@ -7259,8 +7694,15 @@
   async function renommerEcran(id, actuel) {
     const nom = prompt(`Nom métier de l'écran « ${actuel} » (ex. fiche_produit, panier) :\n\nSi ce nom existe déjà, les deux écrans seront fusionnés.`, /^e_[0-9a-f]{8}$/.test(actuel) ? "" : actuel);
     if (!nom || !nom.trim() || nom.trim() === actuel) return false;
-    try { await api("/api/carte/renommer", {method: "POST", body: {id, nom: nom.trim()}}); return true; }
-    catch (e) { alert("Renommage refusé : " + e.message); return false; }
+    // la page du code suit le nom : fichiers, variable des locators, imports (dry-run avant / après, retour arrière si échec)
+    const code = confirm(`Renommer aussi la page de cet écran dans le code des tests ?\n\nOK : fichiers de la page et des locators, variable \${LOC_…} et imports renommés, vérifiés par un dry-run (tout est remis comme avant s'il échoue). Les keywords, les scénarios et Xray ne changent pas.\nAnnuler : seul l'écran est renommé (le code garde l'ancien nom et sera réutilisé tel quel).`);
+    try {
+      const r = await api("/api/carte/renommer", {method: "POST", body: {id, nom: nom.trim(), code}});
+      if (code && r.code) alert(r.code.fait
+        ? `Écran renommé, et sa page dans le code : ${r.code.fichiers.join(", ")} (${r.code.modifies.length} fichier(s) mis à jour${r.code.verifie ? ", dry-run vérifié" : ""}).`
+        : `Écran renommé. Code inchangé : ${r.code.motif}`);
+      return true;
+    } catch (e) { alert("Renommage refusé : " + e.message); return false; }
   }
 
   /* Parcours › Historique › Remettre au propre : l'aperçu de ce qui part, une confirmation, puis la corbeille. */
@@ -7405,6 +7847,7 @@
     try { S.accueil = await api("/api/qaflow/accueil"); } catch (e) { S.accueil = {erreur: e.message}; }
     S.projets = await api("/api/projets").catch(() => S.projets || {projets: [], actif: ""});
     entete();
+    majCompteurHypotheses();
     if (!location.hash || location.hash === "#accueil") afficher();  // l'accueil montre l'application : il l'attend
     else relierClesXray();
   }
@@ -7413,10 +7856,22 @@
     ? (entete(), location.hash = "#parametres/nouvelle")  // le sélecteur revient sur l'application courante
     : api("/api/apps/choisir", {method: "POST", body: {slug: e.target.value}})
     .then(async () => { await charger(); if (location.hash && location.hash !== "#accueil") afficher(); }).catch(err => alert(err.message));
-  $("#qf-projet").onchange = e => e.target.value
-    ? (S.projetChoisiIci = e.target.value, api("/api/projets/activer", {method: "POST", body: {id: e.target.value}}))
-      .then(async () => { S.accueil = null; await charger(); afficher(); }).catch(err => { alert(err.message); entete(); })
-    : entete();
+  $("#qf-projet").onchange = e => {
+    const v = e.target.value;
+    if (v === "__nouveau") { entete(); location.hash = "#parametres/projet"; return; }  // le sélecteur revient sur le projet actif
+    if (!v) { entete(); return; }
+    // bascule : les applications du nouveau projet s'affichent dès sa réponse ; l'écran ouvert revient à sa racine (ses
+    // identifiants appartenaient à l'ancien projet : un parcours, un test, une demande n'y existent pas)
+    S.projetChoisiIci = v;
+    $("#qf-app").innerHTML = '<option value="">Chargement…</option>';
+    api("/api/projets/activer", {method: "POST", body: {id: v}})
+      .then(async () => {
+        S.accueil = null; S.ecransDepart = null;  // écrans de départ : ceux du nouveau projet
+        const racine = (location.hash || "#accueil").split("/")[0];
+        await charger();
+        if (location.hash !== racine) location.hash = racine; else afficher();
+      }).catch(err => { alert(err.message); entete(); });
+  };
   $("#qf-activite").onclick = () => ouvrirPanneau(true);
   $("#qf-activite-fermer").onclick = () => ouvrirPanneau(false);
   $("#qf-voile").onclick = () => ouvrirPanneau(false);
@@ -7488,6 +7943,17 @@
       }
       if (o) $("#qf-chat-texte").focus();
     };
+    // plein écran : bascule mémorisée sur ce poste ; Échap revient à la fenêtre
+    const plein = p => {
+      boite.classList.toggle("qf-chat-plein", p);
+      const b = $("#qf-chat-plein");
+      if (b) { b.setAttribute("aria-pressed", String(p)); b.textContent = p ? "⤡" : "⤢"; b.title = p ? "Réduire la fenêtre" : "Plein écran (Échap pour revenir)"; b.setAttribute("aria-label", p ? "Réduire la fenêtre" : "Plein écran"); }
+      try { localStorage.setItem("qf-chat-plein", p ? "1" : ""); } catch { /* stockage indisponible : bascule non mémorisée */ }
+      fil.scrollTop = fil.scrollHeight;
+    };
+    try { if (localStorage.getItem("qf-chat-plein")) plein(true); } catch { /* idem */ }
+    if ($("#qf-chat-plein")) $("#qf-chat-plein").onclick = () => plein(!boite.classList.contains("qf-chat-plein"));
+    boite.addEventListener("keydown", e => { if (e.key === "Escape" && boite.classList.contains("qf-chat-plein")) { e.stopPropagation(); plein(false); } });
     bouton.onclick = () => ouvrir(true);
     $("#qf-chat-fermer").onclick = () => ouvrir(false);
     $("#qf-chat-texte").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
@@ -7564,6 +8030,29 @@
     try { await api("/api/discovery/cadrage", {method: "POST", body: {id: pid, exigences: cles}}); afficher(); }
     catch (err) { alert(err.message); }
   };
+  // écran d'ouverture de l'application (le chemin vers le point de départ part de lui) : déclaré d'un choix
+  document.addEventListener("change", async e => {
+    const sel = e.target.closest("#qf-ouverture");
+    if (!sel || !sel.value) return;
+    try { await api("/api/carte/depart", {method: "POST", body: {id: sel.value}}); afficher(); }
+    catch (err) { alert(err.message); }
+  });
+  // autres points d'entrée du parcours : ajout (liste) et retrait (✕)
+  const majEntrees = async (pid, ids) => {
+    try { await api("/api/discovery/cadrage", {method: "POST", body: {id: pid, points_entree: ids}}); afficher(); }
+    catch (err) { alert(err.message); afficher(); }
+  };
+  document.addEventListener("change", e => {
+    const sel = e.target.closest("#qf-pu-entree");
+    if (!sel || !sel.value) return;
+    const actuels = [...document.querySelectorAll("[data-entree-retirer]")].map(b => b.dataset.entreeRetirer);
+    majEntrees(sel.dataset.pid, [...actuels, sel.value]);
+  });
+  document.addEventListener("click", e => {
+    const b = e.target.closest("[data-entree-retirer]");
+    if (!b) return;
+    majEntrees(b.dataset.pid, [...document.querySelectorAll("[data-entree-retirer]")].map(x => x.dataset.entreeRetirer).filter(x => x !== b.dataset.entreeRetirer));
+  });
   document.addEventListener("change", async e => {
     const sel = e.target.closest("#qf-pu-depart");
     if (!sel) return;

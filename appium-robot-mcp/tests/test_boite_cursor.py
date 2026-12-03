@@ -473,6 +473,30 @@ def test_le_verdict_de_l_agent_n_est_pas_ecrase_par_la_fin_du_processus(boite, m
     assert x["statut"] == "échouée" and x["erreur"] == "jeu de données manquant" and x["sortie_cli"] == "J'ai terminé."
 
 
+def test_modele_de_cursor_lu_du_compte_et_passe_en_argument(boite, monkeypatch):
+    """La liste des modèles vient de « agent models » (faux lanceur) ; le modèle choisi part en « --model » ; un modèle
+    absent de la liste du compte est refusé ; sans réglage, aucun --model (celui du compte)."""
+    import subprocess
+
+    monkeypatch.setattr(boite, "_MODELES_CURSOR", {"liste": {}, "lu": 0.0, "erreur": ""})
+    monkeypatch.setattr(boite.shutil, "which", lambda c: f"/bin/{c}")
+    sortie = ("Available models\n\nauto - Auto (default)\nclaude-opus-5-thinking-high - Claude Opus 5 1M Thinking\n"
+              "gpt-5.2 - GPT-5.2\ngrok-4.7-low-fast - Grok 4.7  Low Fast​​\n")
+    lanceur = lambda *a, **k: subprocess.CompletedProcess(a[0], 0, sortie, "")  # noqa: E731
+    boite.regler_agent("cursor")
+    assert "--model" not in boite.cli()["arguments"]
+    l = boite.modeles_cursor(rafraichir=True, lanceur=lanceur)
+    assert list(l) == ["", "claude-opus-5-thinking-high", "gpt-5.2", "grok-4.7-low-fast"]
+    assert l["grok-4.7-low-fast"] == "Grok 4.7 Low Fast"
+    assert boite.regler_modele_cursor("claude-opus-5-thinking-high")["modele_cursor"] == "claude-opus-5-thinking-high"
+    assert boite.cli()["arguments"].endswith("--model claude-opus-5-thinking-high")
+    with pytest.raises(ValueError):
+        boite.regler_modele_cursor("modele-inconnu")
+    with pytest.raises(ValueError):
+        boite.regler_modele_cursor("x; rm -rf")
+    assert boite.regler_modele_cursor("")["modele_cursor"] == "" and "--model" not in boite.cli()["arguments"]
+
+
 def test_modele_de_claude_code_et_boite_partagee_entre_processus(boite, monkeypatch):
     """Le modèle choisi pour le projet part en « --model » ; un modèle inconnu est refusé ; la boîte se verrouille par un
     fichier (interface et serveur MCP sont deux processus), repris s'il est abandonné."""

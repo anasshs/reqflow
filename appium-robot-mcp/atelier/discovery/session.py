@@ -184,8 +184,25 @@ def start_session(platform: str, udid: str = "", app: str = "", app_package: str
     etat["driver"] = appium_int.creer_driver(url, p, udid, app, app_package, app_activity, bundle_id,
                                              no_reset, extra_caps)
     etat["platform"], etat["udid"] = p, udid
+    if p == "android" and app_package and app_activity:
+        _retenir_activite(app_package, app_activity)
     evenements.publier({"type": "session", "etat": "ouverte", "platform": p, "udid": udid})
     return {"statut": "session ouverte", "platform": p, "session_id": etat["driver"].session_id}
+
+
+def _retenir_activite(app_package: str, app_activity: str) -> None:
+    """Activité de lancement qui a ouvert l'application : retenue dans la fiche de l'application (si elle n'en a pas),
+    pour que la prochaine consigne de Discovery ouvre la session directement sur l'application (une seule ouverture)."""
+    try:
+        from atelier.discovery import carte
+
+        cfg = carte.config_app()
+        android = dict(cfg.get("android") or {})
+        if android.get("app_package") == app_package and not android.get("app_activity"):
+            android["app_activity"] = app_activity
+            carte.maj_app(android=android)
+    except Exception:  # noqa: BLE001 — aucune application choisie ou fiche illisible : la session reste ouverte
+        pass
 
 
 def _oublier_geste_en_attente() -> None:
@@ -263,10 +280,34 @@ def window_size() -> dict:
     return webb().window() if is_web() else driver().get_window_size()
 
 
+_TAILLE: dict = {}
+
+
+def _taille_fenetre() -> dict:
+    """Taille de l'écran du device, lue une fois par session Appium (elle ne change pas pendant la session)."""
+    d = driver()
+    sid = getattr(d, "session_id", None)
+    if _TAILLE.get("sid") != sid or "taille" not in _TAILLE:
+        _TAILLE.clear()
+        _TAILLE.update(sid=sid, taille=d.get_window_size())
+    return _TAILLE["taille"]
+
+
 def rect_ratio(locator: str) -> dict | None:
     if is_web():
         return webb().rect(locator)
-    r, w = find(locator, 3).rect, driver().get_window_size()
+    rect = None
+    try:  # élément déjà relevé pour ce geste (lecture partagée) : pas de recherche supplémentaire sur le device
+        from atelier.discovery.observation import lu_en_cours
+
+        for e in (lu_en_cours() or {}).get("avant_els") or []:
+            if locator in (e.get("locators") or []) and e.get("rect"):
+                x, y, l, h = e["rect"][:4]
+                rect = {"x": x, "y": y, "width": l, "height": h}
+                break
+    except Exception:  # noqa: BLE001
+        rect = None
+    r, w = rect or find(locator, 3).rect, _taille_fenetre()
     return {"x": r["x"] / w["width"], "y": r["y"] / w["height"],
             "w": r["width"] / w["width"], "h": r["height"] / w["height"]}
 
@@ -346,7 +387,7 @@ def montrer_cible(locator: str, label: str):
         box = rect_ratio(locator)
         if box:
             evenements.publier({"type": "surlignage", "label": label, **box})
-            time.sleep(0.7)
+            time.sleep(0.3)  # le temps que l'interface affiche le cadre avant le geste
     except Exception:
         pass
 

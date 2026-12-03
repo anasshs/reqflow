@@ -24,6 +24,9 @@ bloquant empêche l'approbation. Avant d'écrire : studio_socle (keywords, locat
   technique (« Click Button 3 »). Un keyword = une intention ; pas de wrapper 1:1 d'un keyword de bibliothèque.
 - [Documentation] d'une ligne, [Arguments] nommés, 15 lignes au plus : sinon découper en keywords du socle.
 - Réutiliser avant de créer : studio_rapprocher_etapes ; un synonyme d'un keyword existant n'est pas un nouveau keyword.
+- Étape d'action nommée avec son objet (« je valide le bénéficiaire », « je confirme l'ajout », pas « je valide ») :
+  Robot refuse deux keywords de même nom importés dans une suite. Conflit avec un keyword d'un autre écran : renommer
+  l'étape du nouveau scénario ; jamais rendre générique un keyword partagé pour l'absorber.
 - Pas de logique de test dans les keywords de page (IF / FOR seulement pour une vraie variante d'écran).
 - Jamais Run Keyword And Ignore Error / Run Keyword And Return Status pour masquer un échec : un échec doit échouer.
 
@@ -40,6 +43,15 @@ bloquant empêche l'approbation. Avant d'écrire : studio_socle (keywords, locat
   · AppiumLibrary : Wait Until Element Is Visible, Wait Until Page Contains Element, Wait Until Page Does Not Contain
     (spinner) ; timeouts par paramètre, pas de pause.
 - Une action = son attente puis son assertion (l'écran suivant est affiché, le message attendu est visible).
+- Écran transitoire (chargement, sablier, animation, toast) : jamais une étape « l'écran « … » s'affiche » (il peut avoir
+  disparu avant la vérification : élément périmé, test instable) ; attendre sa disparition (Wait Until Page Does Not
+  Contain Element, Wait For Elements State … detached), puis vérifier l'écran suivant.
+- Popup qui peut s'afficher ou non sans être provoqué par l'action du test (présentation d'une fonctionnalité, promotion,
+  note de l'application, mise à jour, permission, message d'accueil selon le compte) : c'est une INTERRUPTION, pas une
+  étape. Jamais dans le scénario BDD ni dans un « Alors » ; le socle la ferme seulement si elle est présente (keyword
+  commun appelé avant chaque attente d'écran, sonde courte), par son bouton de fermeture connu, sans jamais en faire
+  dépendre le résultat. Un popup provoqué par l'action (« Confirmes-tu … ? », confirmation de déconnexion, message
+  d'erreur attendu) est une vraie étape, vérifiée. Popup d'erreur serveur : environnement (règle failure-analysis).
 - L'assertion doit pouvoir ÉCHOUER si l'action n'a rien fait. « visible » (Browser) veut dire « non masqué », pas « à
   l'écran » : un titre déjà présent sur la page avant le clic ne prouve pas la navigation. Lien vers une section de la même
   page (ancre « /page#agenda ») : vérifier l'adresse (Get Url    contains    \#agenda ; « # » en début de cellule est un

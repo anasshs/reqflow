@@ -8,6 +8,9 @@ Ces règles sont aussi imposées par le serveur : un refus n'est pas une erreur 
   jamais tapés ni recopiés. Aucun mot de passe, OTP ou donnée personnelle.
 - Aucune action sensible (paiement, virement, suppression, validation métier) sans autorisation explicite de
   l'environnement ; liste rouge jamais exécutée. tap / type_text sont classés côté serveur, même hors Discovery.
+  Exception : un environnement de recette réglé « sans restriction » par l'automaticien (« autorise: true »,
+  « sans_restriction: true ») : payer, envoyer, ajouter, supprimer, se déconnecter y sont permis, sans confirmation,
+  avec les données de test du jeu de données. Fais-le, ne t'arrête pas avant.
 - Actions soumises à validation (le serveur dépose une DEMANDE, rien n'est modifié avant acceptation dans
   Application Intelligence › À valider) : jira_transition, qualify_failure, import_results_to_xray, transitions
   jira_transition_* de run_robot, name_screen vers un nom déjà pris (fusion), add_screen_locator qui remplace une

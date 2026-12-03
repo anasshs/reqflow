@@ -3,12 +3,50 @@ transition dans la carte de l'application (MAP_PASSIVE=0 pour désactiver)."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 from atelier.discovery import carte, session
 from atelier.domain import evenements
 
 MAP_PASSIF = os.environ.get("MAP_PASSIVE", "1") != "0"
+
+# Lectures d'écran partagées pendant un geste : la classification de l'action (apprentissage.action_mcp), le surlignage de la
+# cible et la carte (avec_carte) lisaient chacun l'écran avant ET après le geste (5 à 6 lectures d'environ 1 s par tap sur
+# mobile). Pendant un geste, la lecture d'avant et celle d'après (écran stabilisé) sont faites une fois et partagées.
+_local = threading.local()
+# Dernier écran stabilisé après un geste : discovery_ecran_courant appelé juste après le réutilise au lieu de relire.
+_dernier: dict = {}
+FRAICHEUR_S = 3.0
+
+
+class lecture_partagee:
+    """Contexte d'un geste : « avant_els » / « avant_obs » posés par l'appelant, « apres_els » / « apres_obs » rendus."""
+
+    def __enter__(self) -> dict:
+        self._prec = getattr(_local, "lu", None)
+        _local.lu = {}
+        return _local.lu
+
+    def __exit__(self, *exc) -> None:
+        _local.lu = self._prec
+
+
+def lu_en_cours() -> dict | None:
+    return getattr(_local, "lu", None)
+
+
+def dernier_ecran_frais() -> tuple[list[dict], dict | None] | None:
+    """(éléments, observation) du dernier écran stabilisé après un geste, s'il date de moins de FRAICHEUR_S secondes
+    et qu'aucun autre geste n'a eu lieu depuis ; sinon None (il faut relire l'écran)."""
+    d = dict(_dernier)
+    if not d or time.time() - d.get("t", 0) > FRAICHEUR_S:
+        return None
+    return d["els"], d.get("obs")
+
+
+def oublier_dernier_ecran() -> None:
+    _dernier.clear()
 
 
 def carte_active() -> bool:
@@ -29,16 +67,18 @@ def contexte() -> str:
     return ""
 
 
-def attendre_stable(timeout: float = 4.0) -> list[dict]:
-    """Attend que l'écran ne bouge plus (fin d'animation / de chargement) avant de l'identifier."""
-    els = session.current_elements(150)
+def attendre_stable(timeout: float = 4.0, els: list[dict] | None = None) -> list[dict]:
+    """Attend que l'écran ne bouge plus (fin d'animation / de chargement) avant de l'identifier : deux relevés
+    identiques de suite. els : premier relevé déjà fait par l'appelant (évite une lecture)."""
+    if els is None:
+        els = session.current_elements(150)
     prev, t0 = None, time.time()
     while time.time() - t0 < timeout:
         sig = carte.signature(els)
         if sig == prev:
             return els
         prev = sig
-        time.sleep(0.6)
+        time.sleep(0.4)
         els = session.current_elements(150)
     return els
 
@@ -112,13 +152,13 @@ def _rattacher_action_en_attente(obs: dict | None) -> list[str] | None:
 def _attendre_changement(avant: dict, delai: float = 2.0) -> list[dict]:
     """Après un geste qui mène souvent ailleurs (tap) : laisse à l'écran le temps de changer avant de le déclarer stable.
     Une page encore identique au relevé d'avant n'est pas « stable », elle n'a pas encore commencé à changer."""
-    els = attendre_stable()
+    els = session.current_elements(150)
     sig0 = avant.get("signature") or ""
     t0 = time.time()
-    while sig0 and carte.signature(els) == sig0 and time.time() - t0 < delai:
-        time.sleep(0.5)
-        els = attendre_stable()
-    return els
+    while sig0 and carte.signature(els) == sig0 and time.time() - t0 < delai:  # un relevé par tour tant que rien ne bouge
+        time.sleep(0.4)
+        els = session.current_elements(150)
+    return attendre_stable(els=els)
 
 
 def avec_carte(action: dict, fn):
@@ -126,10 +166,15 @@ def avec_carte(action: dict, fn):
     if not carte_active():
         return fn()
     sig_avant = ""
+    lu = lu_en_cours()
+    _dernier.clear()
     try:
-        els_avant = session.current_elements(150)
+        if lu is not None and "avant_els" in lu:  # déjà lu (et observé) par l'appelant pour ce geste
+            els_avant, avant = lu["avant_els"], lu.get("avant_obs")
+        else:
+            els_avant = session.current_elements(150)
+            avant = observer(els_avant)  # rattache aussi le geste précédent si l'écran a changé depuis
         sig_avant = carte.signature(els_avant)
-        avant = observer(els_avant)  # rattache aussi le geste précédent si l'écran a changé depuis
     except Exception:
         avant = None
     _attente.clear()
@@ -139,6 +184,9 @@ def avec_carte(action: dict, fn):
         plat = session.etat["platform"]
         els = _attendre_changement({"signature": sig_avant} if avant else {}) if action.get("type") == "tap" else attendre_stable()
         apres = observer(els)
+        if lu is not None:
+            lu.update(apres_els=els, apres_obs=apres)
+        _dernier.update(els=els, obs=apres, t=time.time())
         if avant and apres and avant["id"] != apres["id"]:
             action["cle"] = carte.cle_pour_locator(avant["id"], action.get("locator", ""), plat)
             carte.enregistrer_transition(avant["id"], apres["id"], plat, action,

@@ -66,7 +66,13 @@ Conventions du projet :
   studio_generer_depuis_bdd(ecrire=True) rend « tests_impactes » (ceux à rejouer) après l'écriture ; ne change pas le
   comportement d'un keyword qu'ils appellent (ajoute plutôt un keyword).
   Après : rejoue-les en run réel (run_tests) avec ton test ; un échec qui vient de ta modification se corrige avant de
-  terminer. Le compte rendu dit quels tests impactés ont été rejoués et leur résultat.
+  terminer. Le compte rendu dit quels tests impactés ont été rejoués et leur résultat. Exception : la demande dit
+  « TESTS IMPACTÉS : NE LES REJOUE PAS » (réglage du projet) : liste-les seulement, l'automaticien les rejoue.
+- Accès au point de départ (connexion, popups d'accueil, menu… : ce qui précède l'écran de départ du parcours) : c'est
+  le Setup du test, jamais des étapes du scénario. « Étant donné que je suis sur l'écran <départ> » s'implémente par un
+  keyword commun qui enchaîne le préambule de l'application (Test Setup, keywords communs existants) puis la navigation
+  connue jusqu'à l'écran de départ (discovery_parcours_cadre : acces_depart) ; la fin commune va dans le Test Teardown.
+  Un scénario d'un parcours métier ne teste jamais la connexion : elle a son propre parcours.
 - Structure du dépôt : studio_socle renvoie « structure » (racine et dossiers où l'équipe range déjà ses tests, ses
   keywords / page objects et ses locators). Écrire chaque fichier dans le dossier de son genre ; ne jamais créer de
   nouveau dossier racine ni mélanger des genres que le dépôt sépare. output_dir des locators : le dossier existant.

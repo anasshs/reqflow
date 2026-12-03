@@ -48,8 +48,10 @@ def _graphe(g=None):
     if g is not None:
         return g
     from atelier.discovery import connaissance
+    from atelier.domain import memo
 
-    return connaissance.construire()
+    # dans une portée (un affichage de l'onglet MBT) : un seul graphe pour tous les cas, que le MBT ne modifie pas
+    return memo.memoiser(("mbt_graphe",), connaissance.construire)
 
 
 # =========================================================================== périmètres
@@ -353,16 +355,29 @@ def _fins_par_traces(nid: str, m: dict) -> list[str]:
     return sorted(fins, key=fins.get, reverse=True)[:3]
 
 
-def _depart_du_parcours(nid: str) -> str:
-    """Nœud écran du point de départ choisi au cadrage du parcours utilisateur (vide s'il n'y en a pas)."""
+def _departs_du_parcours(nid: str) -> list[str]:
+    """Nœuds écran des points de départ du parcours utilisateur : l'écran choisi au cadrage et les autres points d'entrée,
+    sinon ceux que désigne le point de départ écrit en texte (« Virement », « Menu, Virement »). Vide s'il n'y en a pas."""
     try:
         from atelier.discovery import parcours_utilisateur as pu
 
         p = next((x for x in pu.lister() if x.get("noeud") == nid), None)
-        eid = (pu._lire(p["id"]).get("point_depart_ecran") or "") if p else ""
-        return pu._noeud_ecran(eid) if eid else ""
+        if not p:
+            return []
+        out = []
+        for d in pu.ecrans_depart(pu._lire(p["id"])):
+            try:
+                out.append(pu._noeud_ecran(d["ecran"]))
+            except KeyError:
+                continue
+        return out
     except Exception:  # noqa: BLE001 — parcours déclaré ailleurs, écran disparu : pas de départ connu
-        return ""
+        return []
+
+
+def _depart_du_parcours(nid: str) -> str:
+    """Nœud écran du (premier) point de départ du parcours utilisateur (vide s'il n'y en a pas)."""
+    return next(iter(_departs_du_parcours(nid)), "")
 
 
 def _arrivee_du_parcours(nid: str) -> str:
@@ -573,6 +588,17 @@ def construire(type_: str, id_: str = "", g=None, auteur: str = "atelier") -> di
     m["manquant"] = manquant
     m["hypotheses"] = _hypotheses(m, g, textes)
     m = _fusionner(cm.charger(m["id"]), m)
+    departs = [_sid(d) for d in _departs_du_parcours(nid)] if type_ == "parcours" else []
+    departs = [d for d in departs if d in m["etats"]]
+    if departs:  # points de départ du parcours : les états initiaux ; ce qui les précède est l'accès (Setup du test)
+        for e_ in m["etats"].values():
+            e_["initial"] = False
+        for d in departs:
+            m["etats"][d]["initial"] = True
+        m["depart_choisi"] = True
+        m["manquant"] = [x for x in m.get("manquant") or [] if not str(x).startswith("État initial inconnu")]
+    else:
+        m.pop("depart_choisi", None)
     arrivee = _arrivee_du_parcours(nid) if type_ == "parcours" else ""
     if arrivee and _sid(arrivee) in m["etats"]:  # « Arrivée ici » : le parcours s'arrête à cet écran, c'est son seul état final
         for e_ in m["etats"].values():
@@ -628,7 +654,7 @@ def regle_de_la_reponse(m: dict, collection: str, eid: str) -> dict | None:
     q = next((x for x in points_a_confirmer(m, [], list(m["transitions"])) if x["collection"] == collection and x["id"] == eid), None)
     if not q:
         return None
-    question = q["question"].rstrip(" ?")
+    question = (q.get("forme_ecrite") or q["question"]).rstrip(" ?")  # la forme affirmative, pas la question affichée
     if collection == "transitions":
         de = nom_lisible(m["etats"][m["transitions"][eid]["de"]])
         tete = f"Sur « {de} », "
@@ -784,11 +810,38 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "Cursor (MC
         faits.append(f"{coll}/{eid}")
     tranches = _confirmer_par_le_profil(m)
     r["prealables"] = _deposer_prealables(m, (propositions or {}).get("prealables") or [], source)
-    if faits or tranches or r["prealables"]["lies"]:
+    r["keywords"] = _deposer_keywords(m, (propositions or {}).get("keywords") or [], source)
+    if faits or tranches or r["prealables"]["lies"] or r["keywords"]["juges"]:
         r["modele"] = cm.sauver(m, f"{len(faits) + len(tranches)} proposition(s) tranchée(s) par les règles du profil"
                                    + (f", {len(r['prealables']['lies'])} préalable(s) lié(s)" if r["prealables"]["lies"] else ""))
     r["valides_par_le_profil"] = faits + [x for x in tranches if x not in faits]
     return r
+
+
+def _deposer_keywords(m: dict, jugements: list, source: str) -> dict:
+    """Jugements de l'agent sur les étapes des cas proposés, AVANT qu'ils soient retenus : [{"etape": "<texte exact de
+    l'étape>", "verdict": "reutiliser" | "creer", "keyword": "<nom exact d'un keyword du dépôt>", "justification"}].
+    Rangés par texte d'étape (m["jugements_keywords"]) : l'aperçu des cas les montre comme suggestions, l'automaticien
+    tranche (Reprendre / Nouveau). Un keyword absent du dépôt ou sans justification est ignoré, jamais inventé."""
+    from atelier.generation import mbt_bdd, reutilisation
+
+    juges, ignores = [], []
+    try:
+        noms = {k["nom"] for k in reutilisation.Rapprocheur().kws.values()}
+    except Exception:  # noqa: BLE001
+        noms = set()
+    for j in jugements:
+        if not isinstance(j, dict) or not str(j.get("etape") or "").strip():
+            continue
+        v = reutilisation._verdict(j.get("verdict"))
+        kw, just = str(j.get("keyword") or "").strip(), str(j.get("justification") or "").strip()
+        if v not in ("reutiliser", "creer") or not just or (v == "reutiliser" and kw not in noms):
+            ignores.append(f"{j.get('etape')} : " + ("keyword inconnu du dépôt" if v == "reutiliser" and kw not in noms else "verdict ou justification manquant"))
+            continue
+        m.setdefault("jugements_keywords", {})[mbt_bdd.cle_etape(j["etape"])] = {
+            "verdict": v, "keyword": kw if v == "reutiliser" else "", "justification": just[:300], "source": source, "date": cm._maintenant()}
+        juges.append(str(j["etape"])[:80])
+    return {"juges": juges, "ignores": ignores}
 
 
 def _deposer_prealables(m: dict, prealables: list, source: str) -> dict:
@@ -846,7 +899,8 @@ def _confirmer_par_le_profil(m: dict) -> list[str]:
         el = m[q["collection"]].get(q["id"])
         if not el or el.get("validation") == "rejeté":
             continue
-        f = _forme_question(q["question"])
+        # la règle peut être écrite comme la question affichée, ou comme son ancienne forme (« X : je touche … : on arrive … »)
+        f = next((x for x in (_forme_question(q["question"]), _forme_question(q.get("forme_ecrite", ""))) if x in non or x in oui), "")
         if f in non:
             el.update(validation="rejeté", rejete_par="profil de l'application", motif_rejet=f"Règle déclarée : {non[f]}", maj=cm._maintenant())
         elif f in oui:
@@ -965,10 +1019,51 @@ def _fusionner(ancien: dict | None, neuf: dict) -> dict:
 
 
 # =========================================================================== moteur : structure et chemins
+def _est_retour(m: dict, t: dict) -> bool:
+    a = m["actions"].get(t.get("action") or "", {}) or {}
+    return bool(_RETOUR.match(str(a.get("libelle") or "").strip()) or re.search(r"(?i)press[ _]?back|retour arri", t.get("evenement") or "")
+                or re.search(r"(?i)press[ _]?back", str(a.get("libelle") or "")))
+
+
+_SORTIE = re.compile(r"(?i)logout|d[ée]connex|se d[ée]connecter|_navigation\b|\bnavigation_")
+
+
+def _est_sortie(m: dict, t: dict) -> bool:
+    """Geste qui QUITTE le parcours : retour arrière, déconnexion, onglet de la barre de navigation (Accueil, Menu…)."""
+    a = m["actions"].get(t.get("action") or "", {}) or {}
+    texte = " ".join(str(x or "") for x in (a.get("libelle"), a.get("cle"), t.get("evenement")))
+    return _est_retour(m, t) or bool(_SORTIE.search(texte))
+
+
+def etats_acces(m: dict) -> set[str]:
+    """États HORS du parcours quand un point de départ est choisi : l'accès au départ (connexion, popups d'accueil, tableau
+    de bord…) et ce qu'on n'atteint qu'en quittant le parcours. Ils sont le Setup du test : ni cas, ni question, ni
+    couverture. = états que le départ n'atteint pas en avançant (sans retour arrière, déconnexion ni onglet de la barre de
+    navigation, qui quittent le parcours). Vide si le modèle n'a pas de point de départ choisi (« depart_choisi »)."""
+    if not m.get("depart_choisi"):
+        return set()
+    departs = {k for k, e in m["etats"].items() if e.get("initial")}
+    if not departs:
+        return set()
+    succ: dict = {}
+    for t in m["transitions"].values():
+        if t.get("validation") != "rejeté" and not _est_sortie(m, t):
+            succ.setdefault(t["de"], set()).add(t["vers"])
+    vus, pile = set(departs), list(departs)
+    while pile:
+        for x in succ.get(pile.pop(), ()):
+            if x not in vus:
+                vus.add(x)
+                pile.append(x)
+    return set(m["etats"]) - vus
+
+
 def _actifs(m: dict, mode: str) -> tuple[dict, dict]:
-    """mode « verifie » : éléments ÉTABLIS seulement (Confirmé, Observé) ; « exploratoire » : tout sauf le rejeté."""
+    """mode « verifie » : éléments ÉTABLIS seulement (Confirmé, Observé) ; « exploratoire » : tout sauf le rejeté.
+    Les états d'accès (avant le point de départ du parcours) n'en font jamais partie : c'est le Setup du test."""
     ok = cm.etabli if mode == "verifie" else (lambda e: e.get("validation") != "rejeté")
-    etats = {k: e for k, e in m["etats"].items() if ok(e)}
+    acces = etats_acces(m)
+    etats = {k: e for k, e in m["etats"].items() if ok(e) and k not in acces}
     trans = {}
     for k, t in m["transitions"].items():
         if not (ok(t) and t.get("de") in etats and t.get("vers") in etats):
@@ -1488,10 +1583,13 @@ def _je(verbe_phrase: str) -> str:
     for bout in re.split(r"\s+puis\s+", verbe_phrase.strip()):
         mots = bout.split(" ", 1)
         v = mots[0].lower()
+        if "&" in bout or re.search(r"(?i)\s(et|&)\s+\w+er\b", bout):  # libellé de bouton à deux verbes (« Payer & Envoyer ») : pas une phrase
+            morceaux.append(bout)
+            continue
         if v in _VERBES_IR:
             c = _VERBES_IR[v]
         elif v.endswith("er") and len(v) > 3 and v not in _PAS_UN_VERBE:
-            c = v[:-2] + "e"
+            c = re.sub(r"é([^aeéèêiouy]+)$", r"è\1", v[:-2]) + "e"  # gérer -> je gère, régler -> je règle
         else:
             morceaux.append(bout)
             continue
@@ -1718,6 +1816,13 @@ def titre_metier(m: dict, sts: list[str], p: list[str], conds: list[dict], appor
         nf = nom_lisible(fin0)
         return (f"{base} : {nf[:1].lower() + nf[1:]}" if base else nf)[:160]
     nouvelles = [x for x in p if apport and x in apport]
+    base = re.sub(r"^(Parcours|Module|Fonctionnalité)\s+", "", str(m.get("nom") or "")).strip()
+    if base and p:  # titre métier : l'objectif du parcours, puis ce que ce cas a de propre (jamais « écran : action, vers … »)
+        titre = _titre_objectif(m, base, sts, p, nouvelles)
+        cond = next((c for c in reversed(conds) if c["id"] == trans[p[-1]].get("garde")), None)
+        if cond:
+            titre += f" — si « {cond['libelle'][:60]} » {'n’est pas vrai' if cond['issue'] == 'fausse' else ''}".rstrip()
+        return _court(titre, 140)
     if nouvelles and len(p) > 1:  # le cas existe pour CETTE transition jamais testée : c'est elle qui le nomme
         tn = trans[nouvelles[-1]]  # la plus proche de la fin : la plus distinctive
         g = libelle_action(m, m["actions"].get(tn.get("action"), {}) or {}, tn.get("evenement", ""))
@@ -1745,6 +1850,62 @@ def titre_metier(m: dict, sts: list[str], p: list[str], conds: list[dict], appor
     if cond:
         titre += f" — si « {cond['libelle'][:60]} » {'n’est pas vrai' if cond['issue'] == 'fausse' else ''}".rstrip()
     return titre[:160]
+
+
+def _titre_affiche(etat: dict) -> str:
+    """Ce que l'utilisateur lit en haut de l'écran (titre de la carte : « Code de confirmation »), sinon le nom lisible
+    de l'état : un titre de cas parle de ce qu'on voit, pas du nom interne de l'écran (« confirmation_achat »)."""
+    try:
+        t = str((_ecran_carte((etat.get("ecran") or "").split(":", 1)[-1]) or {}).get("titre") or "").strip()
+    except (KeyError, ValueError, RuntimeError):
+        t = ""
+    return t if t and not _GENERIQUE.match(t) and len(t) > 2 else nom_lisible(etat).strip()
+
+
+_BOUTONS = {"close": "Fermer", "negative": "Annuler", "positive": "Confirmer", "validate": "Valider", "cancel": "Annuler",
+            "ok": "OK", "back": "Retour", "next": "Suivant", "continue": "Continuer", "submit": "Envoyer", "delete": "Supprimer"}
+
+
+def _court(t: str, n: int = 40) -> str:
+    return t if len(t) <= n else t[:n - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _geste_titre(m: dict, t: dict) -> str:
+    """Le geste d'une transition pour un titre : « retour arrière », sinon le libellé du bouton entre guillemets."""
+    a = m["actions"].get(t.get("action"), {}) or {}
+    lib = str(a.get("libelle") or "").strip()
+    if re.fullmatch(r"[«\"][^«»\"]*[»\"]", lib):  # libellé entièrement entre guillemets : sans eux (jamais un seul retiré)
+        lib = lib[1:-1].strip()
+    if _RETOUR.match(lib) or _RETOUR.match(action_lisible(a, t.get("evenement", ""), m).strip()):
+        return "retour arrière"
+    if not lib or re.fullmatch(r"[a-z0-9]+(_[a-z0-9]+)+", lib):  # pas d'action nommée, ou une clé technique
+        # (« bouton_btnnegative ») : le geste lisible à l'infinitif (« j'annule » -> « annuler », « je touche « X » » -> « X »)
+        g = action_lisible(a, t.get("evenement", ""), m).strip()
+        mo = re.fullmatch(r"je touche « (.+) »", g)
+        if mo:  # bouton nommé en anglais par son identifiant (btnClose) : son libellé français habituel
+            return f"« {_BOUTONS.get(mo.group(1).strip().lower(), mo.group(1))} »"
+        mo = re.fullmatch(r"(?:je |j')(\w+?)(e|es)\b(.*)", g)
+        if mo and not g.startswith(("je touche", "je clique")):
+            return re.sub(r"è([^aeéèêiouy]+)$", r"é\1", mo.group(1)) + "er" + mo.group(3)
+        lib = g or "l'action"
+    lib = _cle_lisible(lib) if re.fullmatch(r"[a-z0-9]+(_[a-z0-9]+)+", lib) else lib
+    if lib[:1].islower() and " " in lib:  # déjà une phrase (« je touche l'écran », « fin du chargement ») : sans guillemets
+        return re.sub(r"^je ", "", re.sub(r"^je (touche|tape|clique)( sur)? ", "toucher ", lib))
+    return f"« {lib} »"
+
+
+def _titre_objectif(m: dict, base: str, sts: list[str], p: list[str], nouvelles: list[str]) -> str:
+    """« Ajout de bénéficiaire jusqu'à « Code de confirmation » », « Ajout de bénéficiaire : « Annuler » sur « Confirmes-tu
+    l'ajout ? » », « Ajout de bénéficiaire : retour arrière depuis « Bénéficiaires » »."""
+    E, T = m["etats"], m["transitions"]
+    fin, tn = E[sts[-1]], T[(nouvelles or p)[-1]]
+    if tn is T[p[-1]] and (fin.get("final") or not nouvelles) and sts[-1] not in sts[:-1]:
+        return f"{base} jusqu'à « {_court(_titre_affiche(fin))} »"
+    g, de = _geste_titre(m, tn), _court(nom_lisible(E[tn["de"]]).strip())
+    titre = f"{base} : {g} depuis « {de} »" if g == "retour arrière" else f"{base} : {g} sur « {de} »"
+    if sts[-1] in sts[:-1] and tn is T[p[-1]]:
+        titre += f", retour à « {_court(nom_lisible(fin).strip(), 30)} »"
+    return titre
 
 
 def documentation_cas(m: dict, sts: list[str], p: list[str], conds: list[dict]) -> list[str]:
@@ -1854,18 +2015,52 @@ def points_a_confirmer(m: dict, sts: list[str], p: list[str]) -> list[dict]:
         if t.get("garde") and t["garde"] not in vus and C.get(t["garde"], {}).get("confiance") != "confirmée" \
                 and C.get(t["garde"], {}).get("validation") != "rejeté":
             vus.add(t["garde"])
-            out.append({"collection": "conditions", "id": t["garde"], "question": f"{C[t['garde']].get('libelle', '')} ?", "detail": "règle métier"})
+            c = C[t["garde"]]
+            out.append({"collection": "conditions", "id": t["garde"], "question": c.get("question") or f"Règle : {c.get('libelle', '')} ?",
+                        "detail": _pourquoi(c), "forme_ecrite": f"{c.get('libelle', '')} ?"})
         if not cm.etabli(t) and tid not in vus and t.get("validation") != "rejeté":  # un rejet est une réponse
             vus.add(tid)
-            geste = action_lisible(A.get(t.get("action"), {}) or {}, t.get("evenement", ""), m)
-            geste = geste[:1].upper() + geste[1:]
-            question = (f"Sur « {nom_lisible(E[t['de']])} », {geste[:1].lower() + geste[1:]} : "
-                        f"{effet_attendu(A.get(t.get('action'), {}) or {}, t.get('evenement', ''), m, E[t['vers']])} ?"
-                        if t["de"] == t["vers"] else
-                        f"Sur « {nom_lisible(E[t['de']])} », {geste[:1].lower() + geste[1:]} : on arrive sur « {nom_lisible(E[t['vers']])} » ?")
-            out.append({"collection": "transitions", "id": tid, "question": question,
-                        "detail": "Oui : la règle est confirmée, l'étape devient sûre. Non : le MBT ne la propose plus."})
+            out.append({"collection": "transitions", "id": tid, "question": t.get("question") or question_metier(m, t), "detail": _pourquoi(t),
+                        "forme_ecrite": _forme_ecrite(m, t)})
     return out
+
+
+def _forme_ecrite(m: dict, t: dict) -> str:
+    """Forme « écran : geste : résultat » d'une transition : celle qu'une règle du profil peut reprendre pour y répondre."""
+    E, A = m["etats"], m["actions"]
+    geste = action_lisible(A.get(t.get("action"), {}) or {}, t.get("evenement", ""), m)
+    geste = geste[:1].lower() + geste[1:]
+    if t["de"] == t["vers"]:
+        return f"Sur « {nom_lisible(E[t['de']])} », {geste} : {effet_attendu(A.get(t.get('action'), {}) or {}, t.get('evenement', ''), m, E[t['vers']])} ?"
+    return f"Sur « {nom_lisible(E[t['de']])} », {geste} : on arrive sur « {nom_lisible(E[t['vers']])} » ?"
+
+
+_RETOUR = re.compile(r"(?i)^(je )?(touche |appuie sur )?«?\s*(press[ _]?back|back|retour( arri[eè]re)?)\s*»?$")
+
+
+def question_metier(m: dict, t: dict) -> str:
+    """Question posée à la QA sur une transition supposée, en mots de l'utilisateur : « Depuis « Bénéficiaires », le retour
+    arrière ramène-t-il à « Virement » ? » ; jamais « je touche « Press back » : on arrive sur … »."""
+    E, A = m["etats"], m["actions"]
+    a = A.get(t.get("action"), {}) or {}
+    de, vers = nom_lisible(E[t["de"]]).strip(), nom_lisible(E[t["vers"]]).strip()
+    geste = action_lisible(a, t.get("evenement", ""), m).strip()
+    if _RETOUR.match(geste) or _RETOUR.match(str(a.get("libelle") or "").strip()):
+        return f"Depuis « {de} », le retour arrière ramène-t-il à « {vers} » ?"
+    g = _geste_titre(m, t)
+    if t["de"] == t["vers"]:  # reste sur l'écran : le geste à la première personne (« je modifie la quantité… ») et son effet
+        return f"Sur « {de} », {geste[:1].lower() + geste[1:]} : {effet_attendu(a, t.get('evenement', ''), m, E[t['vers']])} ?"
+    if g.startswith("«"):
+        return f"Depuis « {de} », toucher {g} mène-t-il à « {vers} » ?"
+    if g.startswith("toucher"):
+        return f"Depuis « {de} », {g} mène-t-il à « {vers} » ?"
+    return f"Depuis « {de} », après {g}, arrive-t-on sur « {vers} » ?"
+
+
+def _pourquoi(x: dict) -> str:
+    """Ce qui a fait supposer l'élément (justification de l'agent ou de l'atelier), en une phrase courte."""
+    j = " ".join(str(x.get("justification") or "").split())
+    return j if len(j) <= 180 else j[:177].rsplit(" ", 1)[0] + "…"
 
 
 def _decrire(m, etats, trans, st, p: list[str], justification: str, strategie: str, conception: dict, apport: set | None = None, g=None) -> dict:
@@ -2120,8 +2315,16 @@ def carte(mid: str) -> dict:
     etat_de = {k: ecran_obs[e["ecran"]] for k, e in etats.items()
                if e.get("ecran") in ecran_obs and ecran_obs[e["ecran"]] != k}
     vu = _vu_par_les_runs(m, etats)
+    acces = etats_acces(m)  # Setup du test : montrés grisés, sans manque (ils ne sont pas le parcours)
     out_e = []
     for k, e in etats.items():
+        if k in acces:
+            out_e.append({"id": k, "nom": nom(k), "type": e.get("type", ""), "initial": False, "final": False, "acces": True,
+                          "niveau_modele": e.get("niveau", ""), "couverture": "", "manques": [], "ecran": e.get("ecran", ""),
+                          "description": "Accès au point de départ : fait par le Setup du test (préambule commun), hors du parcours.",
+                          "etat_de": "", "attendus": [], "donnees": [], "ruptures": [], "non_touches": [], "nb_non_touches": 0,
+                          "sorties": [], "sur_place": []})
+            continue
         manques = []
         parent = etat_de.get(k)
         atteint_par_parent = bool(parent and (entrants.get(parent) or etats[parent].get("initial")))
@@ -2158,24 +2361,27 @@ def carte(mid: str) -> dict:
         if t.get("postconditions_a_confirmer"):
             manques.append("Résultat attendu à confirmer.")
         a = m["actions"].get(t.get("action") or "", {})
+        hors = t["de"] in acces or t["vers"] in acces  # chemin d'accès (Setup) ou sortie du parcours vers l'accès
         out_t.append({"id": k, "de": t["de"], "vers": t["vers"], "libelle": libelle_action(m, a, t.get("evenement") or "") if (a or t.get("evenement")) else "",
                       "condition": ((m["conditions"].get(g_) or {}).get("libelle") or g_) if g_ else "", "issue": t.get("issue") or "",
-                      "niveau_modele": t.get("niveau", ""), "couverture": c, "manques": manques,
-                      "scenarios": sorted(s_ for s_, ts in bdd["par_scenario"].items() if k in ts)})
-    return {"id": mid, "nom": m.get("nom", mid), "etats": out_e, "transitions": out_t,
+                      "niveau_modele": t.get("niveau", ""), "couverture": "" if hors else c, "manques": [] if hors else manques,
+                      "acces": hors, "scenarios": sorted(s_ for s_, ts in bdd["par_scenario"].items() if k in ts)})
+    dedans_e = [e for e in out_e if not e.get("acces")]
+    dedans_t = [t for t in out_t if not t.get("acces")]
+    return {"id": mid, "nom": m.get("nom", mid), "etats": out_e, "transitions": out_t, "acces": sorted(acces),
             "manques_modele": list(dict.fromkeys(
                 (["Aucun run n'a traversé ce parcours : ses écrans viennent du code des tests, sans enchaînement. Lancer ses tests "
                   "avec la mise à jour du graphe, ou le dérouler en Discovery."] if out_e and not out_t else [])
                 + (["Aucun état final : le modèle ne dit pas où le parcours se termine."] if sans_final and out_t else [])
                 + [str(x) for x in (m.get("manquant") or [])][:8])),
             "communs_non_touches": vu.get("__communs__", []),
-            "compteurs": {"etats": len(out_e), "transitions": len(out_t), "sorties": sum(len(e.get("sorties") or []) for e in out_e),
-                          "transitions_sans_test": sum(1 for t in out_t if not t["couverture"]),
-                          "hypotheses": sum(1 for x in out_e + out_t if x["niveau_modele"] in ("Déduit", "À confirmer")),
-                          "impasses": sum(1 for e in out_e if any(x.startswith("Impasse") for x in e["manques"])),
-                          "jamais_atteints": sum(1 for e in out_e if any(x.startswith("Jamais") for x in e["manques"])),
-                          "branches_manquantes": sum(1 for t in out_t if any("une seule issue" in x for x in t["manques"])),
-                          "ruptures": sum(len(e["ruptures"]) for e in out_e)},
+            "compteurs": {"etats": len(dedans_e), "transitions": len(dedans_t), "sorties": sum(len(e.get("sorties") or []) for e in dedans_e),
+                          "transitions_sans_test": sum(1 for t in dedans_t if not t["couverture"]),
+                          "hypotheses": sum(1 for x in dedans_e + dedans_t if x["niveau_modele"] in ("Déduit", "À confirmer")),
+                          "impasses": sum(1 for e in dedans_e if any(x.startswith("Impasse") for x in e["manques"])),
+                          "jamais_atteints": sum(1 for e in dedans_e if any(x.startswith("Jamais") for x in e["manques"])),
+                          "branches_manquantes": sum(1 for t in dedans_t if any("une seule issue" in x for x in t["manques"])),
+                          "ruptures": sum(len(e["ruptures"]) for e in dedans_e), "acces": len(acces)},
             "chemins_observes": vu.get("__chemins__", []),
             "niveaux": list(NIVEAUX)}
 
@@ -2310,11 +2516,17 @@ def couverture(mid: str) -> dict:
     hypothèses (Déduit, À confirmer) n'entrent jamais dans les indicateurs officiels. Cinq niveaux, jamais confondus :
     conception (cas conçus ou scénarios), scénarios BDD, automatisation (test Robot relié), exécution (test exécuté),
     validée (dernière exécution réussie). « Vérifié » = validé : un scénario conçu n'est pas un comportement vérifié."""
-    from atelier.discovery import connaissance
+    from atelier.domain import memo
 
+    with memo.portee():  # un seul graphe pour la couverture et les évolutions
+        return _couverture(mid)
+
+
+def _couverture(mid: str) -> dict:
     m = cm.exiger(mid)
-    g = connaissance.construire()
-    etats = {k: e for k, e in m["etats"].items() if cm.etabli(e)}
+    g = _graphe()
+    acces = etats_acces(m)  # le Setup du test (connexion, menu…) ne compte pas dans la couverture du parcours
+    etats = {k: e for k, e in m["etats"].items() if cm.etabli(e) and k not in acces}
     trans = {k: t for k, t in m["transitions"].items() if cm.etabli(t) and t.get("de") in etats and t.get("vers") in etats}
     issues = {(t["garde"], t.get("issue") or "vraie") for t in trans.values() if t.get("garde") and cm.etabli(m["conditions"].get(t["garde"], {}))}
     niv, bdd = _niveaux(m, g)

@@ -171,14 +171,19 @@ def ecran_courant(ia_suggestions: bool = False) -> dict:
     """Pour l'agent : écran courant (carte), ses éléments avec leur classe et l'autorisation dans la session, les
     actions sûres jamais essayées et les pistes de la carte, les propositions de nom déjà faites."""
     from atelier.discovery import assistance, classement, comportements, session, sessions_discovery
-    from atelier.discovery.observation import carte_active, observer
+    from atelier.discovery.observation import carte_active, dernier_ecran_frais, observer
 
     if not session.plateforme() or not carte_active():
         raise RuntimeError("Aucun device ni navigateur, ou aucune application : start_session puis map_select_app.")
     s = sessions_discovery.active()
     env = (s or {}).get("config", {}).get("environnement", "")
-    els = session.current_elements(150)
-    obs = observer(els)
+    mobile = not session.is_web()
+    frais = dernier_ecran_frais() if mobile else None  # écran stabilisé que le geste précédent vient de relire
+    if frais and frais[0]:
+        els, obs = frais
+    else:
+        els = session.current_elements(150)
+        obs = observer(els)
     r = classement.regles()
     aut = _autorisees(s)  # lu une fois pour tout l'écran
     elements = []
@@ -198,7 +203,7 @@ def ecran_courant(ia_suggestions: bool = False) -> dict:
                         "perimetre": sug.get("perimetre")} if s else None,
             "ecran": {"id": obs.get("id"), "nom": obs.get("nom") or "", "titre": obs.get("titre") or "", "nouveau": obs.get("nouveau", False),
                       "module": e.get("module", ""), "propositions_nom": e.get("propositions_nom", [])} if obs else None,
-            "elements": elements, "textes": [t for t in comportements.messages(comportements.etat_ecran())][:20],
+            "elements": elements, "textes": [t for t in comportements.messages(els if mobile else comportements.etat_ecran())][:20],
             "a_essayer": [{"cle": x["cle"], "libelle": x["libelle"], "locator": x["locator"]} for x in sug["suggestions"]],
             "pistes": sug["pistes"]}
 
@@ -208,14 +213,24 @@ def action_mcp(nom: str, locator: str, fn, affiche: str = ""):
     - hors session Discovery : liste rouge et actions sensibles refusées ; navigation et saisie (contrôlée) permises ;
     - pendant une session : autorisée selon l'environnement de la session, puis comportements observés."""
     from atelier.discovery import classement, comportements, session, sessions_discovery
-    from atelier.discovery.observation import observer
+    from atelier.discovery.observation import lecture_partagee, observer
 
+    with lecture_partagee() as lu:  # une lecture de l'écran avant le geste et une après, partagées avec la carte
+        return _action_mcp(nom, locator, fn, affiche, lu, classement, comportements, session, sessions_discovery, observer)
+
+
+def _action_mcp(nom, locator, fn, affiche, lu, classement, comportements, session, sessions_discovery, observer):
+    mobile = not session.is_web()  # web : etat_ecran ajoute les textes affichés, la carte ne lit que les éléments
     s = sessions_discovery.active()
     if not s or s["statut"] != "En cours":
         try:
             ecran_ = comportements.etat_ecran()
+            if mobile and ecran_:
+                lu["avant_els"] = ecran_
+                lu["avant_obs"] = observer(ecran_)
         except Exception:  # noqa: BLE001 — écran illisible : classement sur le seul locator
             ecran_ = []
+            lu.clear()
         el = next((e for e in ecran_ if locator in (e.get("locators") or [])), None) or {"key": re.sub(r"\W+", "_", locator)[:60], "libelle": "", "type": "element"}
         if nom == "type_text":
             el = {**el, "type": "champ"}
@@ -225,7 +240,8 @@ def action_mcp(nom: str, locator: str, fn, affiche: str = ""):
             aut = parcours_utilisateur.actions_autorisees_application()
         except Exception:  # noqa: BLE001
             aut = []
-        v = classement.autorise(el, "guidee", "", False, None, agent=True, autorisees=aut)
+        # recette « sans restriction » : l'agent qui automatise ou vérifie un test agit aussi sans restriction
+        v = classement.autorise(el, "guidee", classement.environnement_hors_session(), False, None, agent=True, autorisees=aut)
         if not v["autorise"]:
             raise PermissionError(f"Action refusée (hors session Discovery) : {v.get('motif') or 'non autorisée'} "
                                   "Pour une action sensible, démarrer une session Discovery sur un environnement autorisé.")
@@ -244,15 +260,21 @@ def action_mcp(nom: str, locator: str, fn, affiche: str = ""):
         raise PermissionError(f"Discovery {s['id']} : {motif}")
     if s["config"].get("mode") == "assistee":  # « L'IA navigue, je confirme » : l'action attend l'accord de l'automaticien
         sessions_discovery.demander_confirmation(s, nom, el, locator, affiche)
-    ecran_avant = (observer([e for e in avant if e.get("key")]) or {}).get("id")
+    obs_avant = observer([e for e in avant if e.get("key")])
+    ecran_avant = (obs_avant or {}).get("id")
+    if mobile and avant and s["config"].get("mode") != "assistee":  # après une attente de confirmation : relire
+        lu["avant_els"], lu["avant_obs"] = avant, obs_avant
     if v.get("par_agent"):  # trace de chaque action sensible faite par l'agent
         a = v.get("autorisation") or {}
         sessions_discovery._evenement(s["id"], {"type": "sensible_agent", "detail": f"agent · {el.get('libelle') or el.get('key')} "
                                                 f"(autorisé sur {s['config'].get('environnement')} par {a.get('par', '?')} le {str(a.get('date', ''))[:10]})"[:300]})
     res = fn()
     try:
-        apres = comportements.etat_ecran()
-        obs = observer([e for e in apres if e.get("key")]) or {}
+        if mobile and "apres_els" in lu:  # écran stabilisé relu par la carte après le geste
+            apres, obs = lu["apres_els"], lu.get("apres_obs") or {}
+        else:
+            apres = comportements.etat_ecran()
+            obs = observer([e for e in apres if e.get("key")]) or {}
         comps = comportements.comparer(avant, apres, el.get("libelle") or el.get("key"))
         if obs.get("id") != ecran_avant:
             comps = [c for c in comps if c["type"] == "message"]

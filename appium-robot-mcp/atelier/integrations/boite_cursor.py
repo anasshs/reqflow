@@ -147,6 +147,62 @@ def regler_modele(modele: str) -> dict:
     return etat()
 
 
+# modèle de Cursor en ligne de commande (agent --model …) ; vide : « auto », celui du compte. La liste vient du compte
+# (« agent models ») : elle change avec l'abonnement, elle n'est donc jamais écrite en dur ici.
+MODELE_CURSOR_DEFAUT = {"": "Celui du compte Cursor (auto)"}
+_MODELES_CURSOR: dict = {"liste": {}, "lu": 0.0, "erreur": ""}
+_MOTIF_MODELE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\]=,]{0,80}$")
+
+
+def modele_cursor() -> str:
+    """Modèle demandé à Cursor en ligne de commande pour ce projet (vide : celui du compte)."""
+    v = str(_reglages().get("modele_cursor") or "")
+    return v if _MOTIF_MODELE.match(v) else ""
+
+
+def modeles_cursor(rafraichir: bool = False, lanceur=None) -> dict:
+    """Modèles proposés par le compte Cursor (« agent models »), lus au plus une fois par heure : {id: libellé}, le choix par
+    défaut en tête et le modèle réglé gardé même s'il n'est plus listé. Sans ligne de commande : le choix par défaut seul."""
+    c = _MODELES_CURSOR
+    if rafraichir and (not c["liste"] or time.time() - c["lu"] > 3600):
+        commande = os.environ.get("ATELIER_CURSOR_CLI", "").strip()
+        exe = next((shutil.which(x) for x in ([commande] if commande else ["agent", "cursor-agent"]) if shutil.which(x)), "")
+        if exe:
+            try:
+                p = (lanceur or subprocess.run)([exe, "models"], cwd=str(projet.PROJECT_DIR), capture_output=True, text=True,
+                                                encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+                sortie = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", p.stdout or "")
+                liste = {}
+                for l in sortie.splitlines():
+                    m = re.match(r"^\s*([A-Za-z0-9][\w.\-\[\]=,]*)\s+-\s+(.+?)\s*$", l)
+                    if m and m.group(1) != "auto":
+                        liste[m.group(1)] = re.sub(r"[​\s]+", " ", m.group(2)).strip()
+                c.update(liste=liste, lu=time.time(), erreur="" if liste else (p.stderr or "liste vide")[:200])
+            except (OSError, subprocess.SubprocessError) as e:
+                c.update(lu=time.time(), erreur=str(e)[:200])
+        else:
+            c.update(erreur="ligne de commande de Cursor introuvable")
+    r = {**MODELE_CURSOR_DEFAUT, **c["liste"]}
+    actuel = modele_cursor()
+    if actuel and actuel not in r:
+        r[actuel] = f"{actuel} (réglé, absent de la liste du compte)"
+    return r
+
+
+def regler_modele_cursor(modele: str) -> dict:
+    from atelier.domain import roles
+
+    roles.exiger("construire")
+    modele = str(modele or "").strip()
+    if modele and not _MOTIF_MODELE.match(modele):
+        raise ValueError("Modèle de Cursor : identifiant tel que l'affiche « agent models » (ex. claude-opus-5-thinking-high).")
+    connus = _MODELES_CURSOR["liste"]
+    if modele and connus and modele not in connus:
+        raise ValueError(f"Modèle inconnu de ton compte Cursor : {modele}.")
+    _ecrire_reglages(modele_cursor=modele)
+    return etat()
+
+
 def nom_agent() -> str:
     return AGENTS[agent()]
 
@@ -307,6 +363,9 @@ def cli() -> dict:
     force = _reglages().get("cli_force") is True
     if force and "--force" not in shlex.split(args):
         args += " --force"
+    mc = modele_cursor()
+    if mc and not {"--model", "-m"} & set(shlex.split(args)):
+        args += f" --model {mc}"
     return {"agent": "cursor", "commande": trouvee or candidats[0], "trouvee": bool(trouvee), "arguments": args, "force": force,
             "valide": "{demande}" in args, "delai_s": int(os.environ.get("ATELIER_CURSOR_CLI_DELAI", "") or DELAI_CLI_S),
             "mcp_du_projet": (projet.PROJECT_DIR / ".cursor" / "mcp.json").exists(), "permissions": permissions_cli(),
@@ -630,6 +689,15 @@ def deposer(titre: str, texte: str, attendus: list[str] | None = None, ecran: st
         retenues = ""
     if retenues and "DÉCISIONS DÉJÀ PRISES PAR L'AUTOMATICIEN" not in texte:  # une reprise reprend le texte déjà complété
         texte = texte[:12000 - len(retenues)] + retenues
+    try:  # réglage du projet : l'automaticien rejoue lui-même les tests impactés
+        from atelier.generation import flux
+
+        moi = flux.rejeu_impactes() == "moi"
+    except Exception:  # noqa: BLE001
+        moi = False
+    if moi and "TESTS IMPACTÉS : NE LES REJOUE PAS" not in texte:
+        texte += ("\n\nTESTS IMPACTÉS : NE LES REJOUE PAS (réglage du projet). Si tu modifies un fichier partagé, liste dans ton "
+                  "compte rendu les tests impactés (tests_impactes) ; l'automaticien les rejoue lui-même depuis QAFlow.")
     regle = not mode
     mode = mode or envoi()
     if regle and mode == "boite" and not _derniere_ecoute()["active"]:
@@ -763,7 +831,8 @@ def etat(limite: int = 20) -> dict:
     return {"demandes": list(reversed(l))[:limite], "en_attente": sum(d["statut"] == "en attente" and d["mode"] == "boite" for d in l),
             "ecoute": _derniere_ecoute(), "cli": cli(), "envoi": envoi(), "envois": ENVOIS, "ia": _fournisseur_ia(),
             "agent": agent(), "agent_nom": nom_agent(), "agents": AGENTS, "envois_cursor_seul": list(ENVOIS_CURSOR_SEUL),
-            "modele": modele_agent(), "modeles": MODELES_AGENT}
+            "modele": modele_agent(), "modeles": MODELES_AGENT, "modele_cursor": modele_cursor(),
+            "modeles_cursor": modeles_cursor(), "modeles_cursor_erreur": _MODELES_CURSOR["erreur"]}
 
 
 def _fournisseur_ia() -> dict:

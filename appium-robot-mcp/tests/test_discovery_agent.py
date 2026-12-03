@@ -162,6 +162,30 @@ def test_deconnexion_autorisee_par_le_parcours_ou_l_environnement(app):
         classement.autoriser_deconnexion("")
 
 
+def test_recette_sans_restriction_tout_est_permis_sauf_en_production(app):
+    """« Sans restriction » sur une recette : payer, envoyer, ajouter, se déconnecter… permis à l'automaticien, à l'agent
+    et à l'exploration, sans confirmation ; journalisé ; refusé pour un environnement de production ; réversible."""
+    from atelier.discovery import classement
+
+    payer = {"key": "btn_payer", "libelle": "Confirmer le paiement", "type": "bouton"}
+    logout = {"key": "btnLogout", "libelle": "", "type": "bouton"}
+    ajouter = {"key": "btn_ajout", "libelle": "Ajouter un bénéficiaire", "type": "bouton"}
+    assert not classement.autorise(payer, "guidee", "recette", agent=True)["autorise"]
+    assert classement.autoriser_sans_restriction("Recette")["sans_restriction"]
+    for el in (payer, logout, ajouter):
+        for ctx in ("guidee", "exploration", "suggestion"):
+            v = classement.autorise(el, ctx, "RECETTE", agent=True)
+            assert v["autorise"] and v.get("sans_restriction") and not v.get("confirmation"), (el, ctx)
+    assert classement.deconnexion_autorisee("recette") and classement.exploration_libre("recette")
+    assert not classement.autorise(payer, "guidee", "preprod", agent=True)["autorise"]  # les autres environnements gardent leurs règles
+    assert classement.journal_autorisations()[0]["quoi"] == "sans restriction (toutes les actions permises)"
+    for prod in ("prod", "Production", "PRD"):
+        with pytest.raises(ValueError, match="production"):
+            classement.autoriser_sans_restriction(prod)
+    assert not classement.autoriser_sans_restriction("recette", False)["sans_restriction"]
+    assert not classement.autorise(payer, "guidee", "recette", agent=True)["autorise"]
+
+
 def test_environnement_sans_aucune_classe_ne_retombe_pas_sur_la_politique_par_defaut(app):
     """Une liste vide pour un environnement veut dire « rien n'est permis » (ex. production) ; seul un environnement non
     réglé reçoit la politique par défaut."""
@@ -190,3 +214,37 @@ def test_ecran_courant_dit_a_l_agent_ce_que_son_action_ferait(app):
     faits = []
     apprentissage.action_mcp("tap", "id=menu_paiements", lambda: faits.append("paiements"))
     assert faits == ["paiements"]                                           # même verdict que la lecture
+
+
+def test_un_tap_lit_l_ecran_une_fois_avant_et_une_fois_apres(app, monkeypatch):
+    """Lectures partagées : la classification de l'action et la carte lisent l'écran une seule fois avant le geste et une
+    fois après (écran stabilisé : deux relevés identiques) ; discovery_ecran_courant juste après réutilise ce relevé."""
+    from atelier.discovery import apprentissage, observation, session, sessions_discovery as ds
+
+    carte, ecran = app
+    lectures = []
+
+    def lire(n=150):
+        lectures.append(1)
+        return ecran["els"]
+
+    monkeypatch.setattr(session, "current_elements", lire)
+    monkeypatch.setattr(observation.time, "sleep", lambda s: None)
+    s = ds.creer({"environnement": "recette"})
+    ds.demarrer(s["id"])
+    suivant = [_el("champ_iban", "IBAN", "champ"), _el("bouton_valider", "Valider")]
+
+    def geste():
+        ecran["els"] = suivant
+
+    lectures.clear()
+    apprentissage.action_mcp("tap", "id=lien_aide",
+                             lambda: observation.avec_carte({"type": "tap", "locator": "id=lien_aide"}, geste))
+    assert len(lectures) == 3  # 1 avant, 2 après (stabilité) — au lieu de 5 à 6 avant le partage
+    assert len(carte.transitions()) == 1
+    lectures.clear()
+    v = apprentissage.ecran_courant()
+    assert lectures == [] and {e["cle"] for e in v["elements"]} == {"champ_iban", "bouton_valider"}
+    observation.oublier_dernier_ecran()
+    apprentissage.ecran_courant()
+    assert len(lectures) == 1

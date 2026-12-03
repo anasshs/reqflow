@@ -56,13 +56,73 @@ def regles(app: str | None = None) -> dict:
             "environnements": {k: list(v) for k, v in (c.get("environnements") or {}).items()},
             "liste_rouge_levee": {k: list(v) for k, v in (c.get("liste_rouge_levee") or {}).items() if v},
             "agent_sensible": {k: dict(v) for k, v in (c.get("agent_sensible") or {}).items() if (v or {}).get("actif")},
-            "exploration_libre": {k: dict(v) for k, v in (c.get("exploration_libre") or {}).items() if (v or {}).get("actif")}}
+            "exploration_libre": {k: dict(v) for k, v in (c.get("exploration_libre") or {}).items() if (v or {}).get("actif")},
+            "sans_restriction": {k: dict(v) for k, v in (c.get("sans_restriction") or {}).items() if (v or {}).get("actif")}}
+
+
+# un environnement de production garde ses garde-fous (décision de l'utilisateur du 2026-11-28 : en recette rien n'est
+# bloqué, la protection ne vaut que pour la production) ; « préprod » / « pre-prod » n'en est pas
+PRODUCTION = re.compile(r"(?i)(?<![a-z])(prod|production|prd|live)(?![a-z])")
+
+
+def sans_restriction(environnement: str, r: dict | None = None) -> bool:
+    """Tout est-il permis sur cet environnement (payer, envoyer, ajouter, supprimer, se déconnecter…), pour
+    l'automaticien, l'agent et l'exploration, sans liste rouge ni confirmation ? Réglage journalisé, refusé en production."""
+    r = r or regles()
+    return bool(environnement) and bool(env_cle(r.get("sans_restriction") or {}, environnement))
+
+
+def autoriser_sans_restriction(environnement: str, autoriser: bool = True, app: str | None = None) -> dict:
+    """Active (ou retire) « sans restriction » pour un environnement de recette. Décision humaine journalisée
+    (discovery/autorisations.jsonl). Refusé pour un environnement de production."""
+    from datetime import datetime
+    import os
+
+    from atelier.discovery import carte
+
+    env = str(environnement or "").strip()
+    if not env:
+        raise ValueError("Environnement obligatoire : « sans restriction » se règle pour un environnement (ex. la recette).")
+    if autoriser and PRODUCTION.search(env):
+        raise ValueError(f"« {env} » est un environnement de production : ses garde-fous restent actifs.")
+    r = regles(app)
+    cle = env.lower()
+    avant = bool(env_cle(r["sans_restriction"], env))
+    nouveau = {k: v for k, v in r["sans_restriction"].items() if k.strip().lower() != cle}
+    if autoriser:
+        nouveau[cle] = env_cle(r["sans_restriction"], env) or {
+            "actif": True, "par": os.environ.get("USERNAME") or os.environ.get("USER") or "automaticien",
+            "date": datetime.now().astimezone().isoformat(timespec="seconds")}
+    if avant != bool(autoriser):
+        _journaliser(app, "sans restriction (toutes les actions permises)", env, avant, bool(autoriser))
+    r["sans_restriction"] = nouveau
+    carte.maj_app(app, classement=r)
+    return {"environnement": env, "sans_restriction": bool(autoriser)}
+
+
+def environnement_hors_session(r: dict | None = None) -> str:
+    """Hors session Discovery (agent qui automatise ou vérifie un test), l'environnement n'est pas connu : on prend
+    l'environnement « sans restriction » du projet, à condition qu'aucun jeu de données du projet ne soit de production
+    (sinon le téléphone pourrait être branché sur la production). Vide sinon."""
+    r = r or regles()
+    if not r.get("sans_restriction"):
+        return ""
+    try:
+        from atelier.execution import jdd
+
+        envs = jdd.environnements()
+    except Exception:  # noqa: BLE001 — projet sans jeux de données
+        envs = []
+    if any(PRODUCTION.search(e) for e in envs):
+        return ""
+    return next(iter(sorted(r["sans_restriction"])), "")
 
 
 def exploration_libre(environnement: str, r: dict | None = None) -> bool:
     """L'exploration autonome est-elle sans restriction sur cet environnement (réglage journalisé) ?"""
     r = r or regles()
-    return bool(environnement) and bool(r.get("exploration_libre", {}).get(environnement.strip().lower()))
+    return bool(environnement) and (bool(r.get("exploration_libre", {}).get(environnement.strip().lower()))
+                                    or sans_restriction(environnement, r))
 
 
 def environnement_session() -> str:
@@ -175,7 +235,8 @@ def maj_regles(sensibles: list[str] | None = None, environnements: dict | None =
 
 def deconnexion_autorisee(environnement: str, app: str | None = None) -> bool:
     """La déconnexion (famille « déconnexion » de la liste rouge) est-elle levée pour cet environnement ?"""
-    return bool(environnement) and bool(leves(regles(app), environnement) & set(FAMILLES["deconnexion"]))
+    r = regles(app)
+    return bool(environnement) and (sans_restriction(environnement, r) or bool(leves(r, environnement) & set(FAMILLES["deconnexion"])))
 
 
 def autoriser_deconnexion(environnement: str, autoriser: bool = True, app: str | None = None) -> dict:
@@ -271,6 +332,8 @@ def interdit(element: dict, app: str | None = None, r: dict | None = None, envir
     r = r or regles(app)
     # liste rouge portée par les règles (lues une fois pour tout un graphe : 2 300 éléments relisaient la fiche, ≈ 7 s)
     lr = r["liste_rouge"] if "liste_rouge" in r else (carte.config_app(app).get("liste_rouge") or {})
+    if environnement and sans_restriction(environnement, r):  # tout est permis sur cet environnement de recette
+        return ""
     if element.get("key") in (lr.get("cles") or []):
         return element.get("key")
     if environnement and exploration_libre(environnement, r):  # sans restriction : seules les clés interdites une à une restent
@@ -314,6 +377,8 @@ def autorise(element: dict, contexte: str = "guidee", environnement: str = "", c
     if contexte not in CONTEXTES:
         raise ValueError(f"Contexte : {', '.join(CONTEXTES)}.")
     r = regles(app)
+    if sans_restriction(environnement, r):  # recette « sans restriction » : payer, envoyer, ajouter… sans confirmation
+        return {**classer(element, app, r, environnement), "autorise": True, "motif": "", "sans_restriction": True}
     libre = contexte in ("exploration", "suggestion") and exploration_libre(environnement, r)
     # exploration : liste rouge complète, sauf exploration sans restriction sur cet environnement
     par_parcours = autorisee_par_le_parcours(element, autorisees) if contexte == "guidee" else ""

@@ -360,6 +360,13 @@ def changer_statut(mid: str, statut: str, auteur: str = "automaticien") -> dict:
     return sauver(m, f"statut {statut}")
 
 
+def _question(p: dict) -> str:
+    """Question métier posée à la QA pour trancher l'élément (« Le retour arrière depuis Bénéficiaires ramène-t-il à
+    Virement ? ») : formulée par l'agent, affichée telle quelle à la place de la question fabriquée par l'atelier."""
+    q = " ".join(str(p.get("question") or "").split())[:300]
+    return q if q.endswith("?") else (q + " ?" if q else "")
+
+
 def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> dict:
     """Propositions d'une IA (Cursor, LLM) : états, transitions, conditions, toujours « déduit » et « à valider ». Une
     proposition déjà rejetée n'est pas recréée ; une transition vers un état inconnu est ignorée (signalée)."""
@@ -372,7 +379,7 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> di
             continue
         cid = _id_libre(m, "conditions", "C", lib)
         m["conditions"][cid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", libelle=lib,
-                                       regle_profil=str(p.get("regle_profil") or "")[:500])
+                                       regle_profil=str(p.get("regle_profil") or "")[:500], question=_question(p))
         ajoutes.append(f"conditions/{cid}")
     for p in propositions.get("etats") or []:
         nom = str(p.get("nom") or "").strip()
@@ -413,7 +420,8 @@ def deposer_propositions(mid: str, propositions: dict, source: str = "IA") -> di
         m["transitions"][tid] = element("déduit", source, justification=str(p.get("justification") or ""), auteur="ia", de=de, vers=vers,
                                         action=aid, evenement="", garde=garde, issue=issue,
                                         preconditions="", postconditions=str(p.get("postconditions") or ""), priorite="normale",
-                                        postconditions_a_confirmer=True, regle_profil=str(p.get("regle_profil") or "")[:500])
+                                        postconditions_a_confirmer=True, regle_profil=str(p.get("regle_profil") or "")[:500],
+                                        question=_question(p))
         ajoutes.append(f"transitions/{tid}")
     m.setdefault("revisions_proposees", [])
     for r in propositions.get("revisions") or []:  # révisions de scénarios : proposées, jamais appliquées

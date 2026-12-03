@@ -77,10 +77,53 @@ def nom_page(ref: str) -> str:
         return projet.slug(ref, 50, "commun")  # écran absent de la carte : la référence donnée est son nom
     # nom métier validé, sinon module, sinon le nom proposé pendant la Discovery ; jamais le titre de l'écran (il peut
     # contenir le nom du client connecté). Sans aucun nom : ecran_<id>, le même partout (page ET locators)
-    if not (e.get("nom") or e.get("module")) and _page_existe(f"ecran_{e.get('id') or ref}"):
-        return f"ecran_{e.get('id') or ref}"  # sa page existe déjà sous ce nom : jamais une deuxième page pour le même écran
     prop = next((p.get("nom") for p in e.get("propositions_nom") or [] if p.get("nom")), "")
-    return projet.slug(e.get("nom") or e.get("module") or prop or f"ecran_{e.get('id') or ref}", 50, "commun")
+    voulu = projet.slug(e.get("nom") or e.get("module") or prop or f"ecran_{e.get('id') or ref}", 50, "commun")
+    if _page_existe(voulu):
+        return voulu
+    # jamais une deuxième page pour le même écran : celle qui existe déjà sous un ancien nom (écran renommé), sous
+    # « ecran_<id> », ou qui le déclare dans sa documentation (« carte : e_… ») est réutilisée
+    existante = page_existante(e)
+    return existante or voulu
+
+
+_CARTE_DOC = re.compile(r"carte\s*:\s*(e_[0-9a-f]{6,})")
+
+
+def pages_par_ecran() -> dict[str, str]:
+    """Identifiant d'écran de la carte -> nom de la page (fichier .resource) qui le déclare dans sa documentation ou dans
+    celle de ses locators (« carte : e_8db9cd2f »). Le premier écran cité par un fichier est le sien."""
+    from atelier.domain import projet
+
+    out: dict[str, str] = {}
+    try:
+        base = projet.racine_code() / "resources"
+        fichiers = sorted(base.rglob("*.resource")) if base.is_dir() else []
+    except Exception:  # noqa: BLE001 — dépôt illisible : aucune page connue
+        return out
+    for f in fichiers:
+        try:
+            mo = _CARTE_DOC.search(f.read_text("utf-8", errors="ignore")[:3000])
+        except OSError:
+            continue
+        if mo:
+            out.setdefault(mo.group(1), f.stem)
+    return out
+
+
+def page_existante(e: dict) -> str:
+    """Page déjà présente dans le dépôt pour cet écran : sous un ancien nom ou un alias (écran renommé), sous
+    « ecran_<id> » (écran d'abord sans nom), ou déclarée par sa documentation. Vide s'il n'y en a pas."""
+    from atelier.domain import projet
+
+    ids = [x for x in [e.get("id"), *(e.get("ids_fusionnes") or [])] if x]
+    candidats = [projet.slug(str(x), 50, "") for x in [*(e.get("alias") or []), *(e.get("anciens_noms") or [])] if x]
+    candidats += [f"ecran_{i}" for i in ids]
+    for c in candidats:
+        if c and _page_existe(c):
+            return c
+    declarees = pages_par_ecran()
+    return next((declarees[i] for i in ids if i in declarees), "")
 
 
 def application() -> str:

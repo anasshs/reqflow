@@ -141,6 +141,17 @@ def doublons(ecrans_ignores: set | None = None) -> list[dict]:
             scores.append(len(ia & ib) / len(ia | ib) if ia | ib else 0.0)
         out.append({**g, "fusionner": gardes, "libelles": [_libelle(par_id[x]) for x in gardes if x in par_id],
                     "ressemblance": round(min(scores), 2) if scores else 0.0, "sur": bool(scores) and min(scores) >= SEUIL_SUR})
+    deja = {x for g in out for x in [g["garder"], *g["fusionner"]]}
+    try:  # même titre, miniatures presque identiques, identifiants différents (capture pendant un chargement) : à confirmer
+        visuels = carte.doublons_visuels()
+    except Exception:  # noqa: BLE001
+        visuels = []
+    for g in visuels:
+        gardes = [x for x in g["fusionner"] if x not in deja and g["garder"] not in deja and tuple(sorted((g["garder"], x))) not in refus]
+        if gardes:
+            out.append({**g, "fusionner": gardes, "libelles": [_libelle(par_id[x]) for x in gardes if x in par_id],
+                        "ressemblance": round(1 - max(g["distances"][x] for x in gardes) / 64, 2), "sur": False,
+                        "motif": "même titre et même image (identifiants différents : relevé pendant un chargement)"})
     return out
 
 

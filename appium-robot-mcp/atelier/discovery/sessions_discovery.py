@@ -641,14 +641,14 @@ def navigation() -> dict:
             "instables": [e["id"] for e in g["edges"] if e["essais"] and e["fiabilite"] < 0.8]}
 
 
-def chemin(vers: str, depuis: str = "", plateforme: str = "") -> dict:
+def chemin(vers: str, depuis: str = "", plateforme: str = "", sans_retours: bool = False) -> dict:
     """Chemin le plus fiable vers un écran (carte.chemin : transitions réussies privilégiées)."""
     from atelier.discovery import carte
 
     g = carte.graphe()
     depuis = depuis or g["depart"]
     plateforme = plateforme or ((carte.config_app().get("plateformes") or ["web"])[0])
-    c = carte.chemin(depuis, vers, plateforme)
+    c = carte.chemin(depuis, vers, plateforme, sans_retours=sans_retours)
     return {"depuis": depuis, "vers": vers, "plateforme": plateforme, "etapes": c or [], "trouve": c is not None}
 
 

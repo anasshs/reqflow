@@ -272,7 +272,12 @@ def proposer_variable(cle: str, valeur, nom: str = "", type_: str = "texte", des
 def cle_de_libelle(libelle: str, prefixe: str = "") -> str:
     """Clé technique tirée d'un libellé de champ : « Adresse e-mail » → ADRESSE_E_MAIL (préfixe éventuel : ATTENDU_…)."""
     base = re.sub(r"[^A-Z0-9]+", "_", _sans_accent(str(libelle or "")).upper()).strip("_") or "CHAMP"
-    return (f"{prefixe}_{base}" if prefixe else base)[:60].strip("_")
+    p = str(prefixe or "").upper().strip("_")
+    while p and base.startswith(f"{p}_{p}_"):  # libellé déjà préfixé (« ATTENDU_X ») : jamais ATTENDU_ATTENDU_X
+        base = base[len(p) + 1:]
+    if p and (base == p or base.startswith(f"{p}_")):
+        return base[:60].strip("_")
+    return (f"{p}_{base}" if p else base)[:60].strip("_")
 
 
 def enregistrer_saisie(cle: str, valeur, nom: str = "", type_: str = "texte", secret: bool = False, parcours: str = "",

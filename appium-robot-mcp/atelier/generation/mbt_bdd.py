@@ -66,7 +66,16 @@ def _texte_action(a: dict) -> str:
 def _constats_des_sessions(m: dict) -> tuple[dict, dict, str]:
     """Ce que l'automaticien a fait sur chaque écran pendant les sessions du parcours : {écran: saisies}, {écran:
     vérifications}, et le résultat attendu du cadrage. Un chemin calculé qui traverse ces écrans doit les reprendre :
-    sans la saisie de l'e-mail, « Checkout » ne passe pas ; sans vérification, le test ne prouve rien."""
+    sans la saisie de l'e-mail, « Checkout » ne passe pas ; sans vérification, le test ne prouve rien.
+    Dans une portée (memo) : lu une fois pour tous les cas du modèle, rendu en copie (modele_bdd ne doit pas le partager)."""
+    import copy
+
+    from atelier.domain import memo
+
+    return copy.deepcopy(memo.memoiser(("mbt_constats", m.get("id"), str(m.get("perimetre"))), lambda: _lire_constats(m)))
+
+
+def _lire_constats(m: dict) -> tuple[dict, dict, str]:
     saisies: dict = {}
     verifs: dict = {}
     attendu = ""
@@ -259,6 +268,175 @@ def _plusieurs_fins(m: dict) -> bool:
     return sum(1 for e in m.get("etats", {}).values() if e.get("final") and e.get("provenance") == "observé") > 1
 
 
+_GHERKIN = re.compile(r"(?i)^(given|when|then|and|but|étant donné|etant donne|quand|alors|et|mais)\s+")
+
+
+def cle_etape(texte: str) -> str:
+    """Clé d'une étape pour les choix et jugements de keywords gardés dans le modèle (casse, espaces, guillemets)."""
+    return " ".join(re.sub(r"[«»\"“”]", " ", str(texte or "")).split()).casefold()
+
+
+def _rapprocheur():
+    from atelier.domain import memo
+    from atelier.generation import reutilisation
+
+    return memo.memoiser(("mbt_rapprocheur",), reutilisation.Rapprocheur)
+
+
+def _page_de(fichier: str) -> str:
+    """Écran d'une page Page Object (« resources/pages/simpleqa/esim_selection_date.resource:12 » -> « esim_selection_date ») ;
+    vide pour le socle commun (common, socle, keywords partagés)."""
+    f = str(fichier or "").replace("\\", "/").split(":", 1)[0]
+    if "/pages/" not in f:
+        return ""
+    stem = f.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return "" if re.search(r"(?i)common|commun|socle|partag", stem) else stem
+
+
+def aligner_keywords(etapes: list[dict], m: dict) -> None:
+    """Chaque étape proposée par le MBT, rapprochée des keywords du dépôt AVANT d'être retenue :
+    - même étape écrite autrement : le texte devient le libellé exact du keyword existant (aucune revue ensuite) ;
+    - même nom qu'un keyword d'un AUTRE écran (« je valide » de l'eSIM sur le formulaire bénéficiaire) : l'étape est
+      renommée avec son écran (Robot refuse deux keywords de même nom dans une suite) ;
+    - proche d'un keyword (mots, ou jugement de l'agent sur le sens) : « proches » à trancher (Reprendre / Nouveau) ;
+    - choix déjà fait par l'automaticien sur ce texte (m["choix_keywords"]) : appliqué.
+    Les étapes gardent « texte_origine » (clé des choix). Jamais bloquant : un dépôt illisible laisse les étapes telles quelles."""
+    try:
+        r = _rapprocheur()
+    except Exception:  # noqa: BLE001
+        return
+    choix, juges = m.get("choix_keywords") or {}, m.get("jugements_keywords") or {}
+    for e in etapes:
+        texte = e.get("texte") or ""
+        if not texte or "<" in texte:
+            continue
+        k = cle_etape(texte)
+        e["texte_origine"] = texte
+        c = choix.get(k)
+        if c:
+            if c.get("keyword"):
+                e.update(texte=_GHERKIN.sub("", c["keyword"]).strip(), keyword=c["keyword"], alignement="choisi")
+            else:
+                e.update(keyword_nouveau=True, alignement="nouveau")
+            continue
+        try:
+            x = r.etape(texte, e.get("type", ""))
+        except Exception:  # noqa: BLE001
+            continue
+        if x["statut"] == "existant":
+            page, ecran = _page_de(x.get("fichier")), (e.get("ecran") or "").split(":", 1)[-1]
+            pages = _pages_ecran(ecran)
+            autre = page and page not in pages and (_ecran_de_page(x.get("fichier")) or "") not in pages | {""}
+            if (e.get("type") != "then" and autre and x.get("correspondance") != "arguments intégrés"):
+                # même nom, autre écran (la page dit « carte : e_… » d'un autre écran) : jamais le keyword d'un autre écran
+                propre = _keyword_de_la_page(r, texte, pages)  # « je valide le bénéficiaire » déjà dans la page de l'écran
+                if propre:
+                    e.update(alignement="proche", proches=[{"keyword": propre, "page": True}],
+                             keyword_conflit={"keyword": x["keyword"], "fichier": x["fichier"]})
+                else:
+                    e.update(texte=f"{texte} sur l'écran « {_nom_ecran(ecran)} »", alignement="renomme",
+                             keyword_conflit={"keyword": x["keyword"], "fichier": x["fichier"]})
+                continue
+            nom = _GHERKIN.sub("", x["keyword"]).strip()
+            e.update(keyword=x["keyword"], alignement="aligne" if cle_etape(nom) != k else "existant")
+            if x.get("correspondance") == "même étape (forme)":
+                e["texte"] = nom
+            continue
+        proches = [{"keyword": p["keyword"], "score": p.get("score"), "fichier": p.get("fichier", "")} for p in x.get("proches") or []][:2]
+        j = juges.get(k) or {}
+        if j.get("verdict") == "reutiliser" and j.get("keyword"):
+            proches = [{"keyword": j["keyword"], "agent": True, "justification": j.get("justification", "")}] + \
+                      [p for p in proches if p["keyword"] != j["keyword"]][:1]
+        if proches:
+            e.update(alignement="proche", proches=proches)
+        elif j.get("verdict") == "creer":
+            e.update(alignement="nouveau_agent")
+
+
+def _pages_ecran(ecran: str) -> set[str]:
+    """Noms possibles du fichier Page Object d'un écran : son identifiant, son nom métier, « ecran_<id> », ses anciens ids."""
+    if not ecran:
+        return set()
+    out = {ecran, f"ecran_{ecran}"}
+    try:
+        e = mbt._ecran_carte(ecran) or {}
+        for n in [e.get("id"), e.get("nom"), *(e.get("ids_fusionnes") or [])]:
+            if n:
+                out |= {str(n), f"ecran_{n}"}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+_ECRAN_PAGE: dict = {}
+_CARTE_DOC = re.compile(r"carte\s*:\s*(e_[0-9a-f]{6,})")
+
+
+def _ecran_de_page(fichier: str) -> str:
+    """Écran de la carte d'une page Page Object, d'après sa documentation ou celle de ses locators (« carte : e_8db9cd2f ») ;
+    vide si la page ne le dit pas (alors on ne conclut à aucun conflit)."""
+    from atelier.domain import projet
+
+    rel = str(fichier or "").replace("\\", "/").split(":", 1)[0]
+    if "/pages/" not in rel:
+        return ""
+    f = projet.PROJECT_DIR / rel
+    try:
+        cle = (str(f), f.stat().st_mtime)
+    except OSError:
+        return ""
+    if cle not in _ECRAN_PAGE:
+        loc = f.parent.parent.parent / "locators" / f.name if f.parent.parent.name == "pages" else f.parent.parent / "locators" / f.name
+        trouve = ""
+        for g in (f, loc):
+            try:
+                mo = _CARTE_DOC.search(g.read_text("utf-8")[:3000])
+            except OSError:
+                continue
+            if mo:
+                trouve = mo.group(1)
+                break
+        _ECRAN_PAGE[cle] = trouve
+    return _ECRAN_PAGE[cle]
+
+
+def _keyword_de_la_page(r, texte: str, pages: set[str]) -> str:
+    """Keyword de la page de CET écran qui commence comme l'étape (« je valide » -> « je valide le bénéficiaire »)."""
+    from atelier.generation import reutilisation
+
+    debut = reutilisation.normaliser(texte)
+    for k in r.kws.values():
+        fic = f"{k.get('fichier', '')}"
+        if ((_page_de(fic) in pages or _ecran_de_page(fic) in pages)
+                and reutilisation.normaliser(_GHERKIN.sub("", k["nom"])).startswith(debut)):
+            return k["nom"]
+    return ""
+
+
+def _nom_ecran(ecran: str) -> str:
+    try:
+        e = mbt._ecran_carte(ecran) or {}
+        return e.get("titre") or mbt.nom_lisible(e) or ecran
+    except Exception:  # noqa: BLE001
+        return ecran
+
+
+def choisir_keyword(mid: str, etape: str, keyword: str = "") -> dict:
+    """Choix de l'automaticien sur une étape proposée par le MBT : reprendre ce keyword existant, ou (keyword vide) en
+    créer un nouveau. Gardé dans le modèle par texte d'étape : vaut pour tous les cas qui ont cette étape."""
+    if not str(etape or "").strip():
+        raise ValueError("Étape vide.")
+    if keyword:
+        r = _rapprocheur()
+        if keyword not in {k["nom"] for k in r.kws.values()}:
+            raise ValueError(f"Keyword inconnu du dépôt : {keyword}.")
+    m = cm.exiger(mid)
+    m.setdefault("choix_keywords", {})[cle_etape(etape)] = {"keyword": keyword, "etape": etape,
+                                                           "date": datetime.now().astimezone().isoformat(timespec="seconds")}
+    cm.sauver(m, f"choix de keyword : {etape[:60]}")
+    return {"etape": etape, "keyword": keyword}
+
+
 def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None = None) -> dict:
     """Scénario BDD (modèle du référentiel) d'un chemin : Étant donné l'état initial, puis pour chaque transition la
     condition (Et), l'action (Quand) et le résultat (Alors). Locators repris de la Discovery quand ils sont connus."""
@@ -424,6 +602,7 @@ def modele_bdd(chemin: dict, m: dict, origine: str = "MBT", us: list[str] | None
             and (not _plusieurs_fins(m) or chemin["etats"][-1] == arrivee):
         # le parcours de bout en bout porte le résultat attendu du cadrage : c'est ce que le test doit prouver
         etapes.append(bdd._etape("Alors", f"le résultat attendu est obtenu : {attendu}", ecran=ecran(chemin["etats"][-1]), resultat_attendu=attendu))
+    aligner_keywords(etapes, m)  # conforme au dépôt dès la proposition : le BDD retenu ne change plus à l'automatisation
     titre = chemin["titre"][:200]
     us = us if us is not None else list(m.get("us") or [])
     trace = {"model_id": m["id"], "model_version": m["version"], "state_ids": chemin["etats"], "transition_ids": chemin["transitions"],
@@ -525,7 +704,15 @@ def scenarios_perimes(m: dict) -> list[dict]:
 def analyser_avec_bdd(mid: str, strategie: str = "transitions", limites: dict | None = None, mode: str = "exploratoire",
                       inclure_couverts: bool = False) -> dict:
     """L'analyse MBT, dont chaque cas montre les étapes du BDD qui sera réellement créé (saisies, vérifications, résultat
-    attendu compris) : l'aperçu des « Cas proposés » et le BDD gardé disent la même chose. Lecture seule."""
+    attendu compris) : l'aperçu des « Cas proposés » et le BDD gardé disent la même chose. Lecture seule.
+    Une portée de calcul : le graphe de connaissance et les constats des sessions ne sont lus qu'une fois pour tous les cas."""
+    from atelier.domain import memo
+
+    with memo.portee():
+        return _analyser_avec_bdd(mid, strategie, limites, mode, inclure_couverts)
+
+
+def _analyser_avec_bdd(mid, strategie, limites, mode, inclure_couverts) -> dict:
     a = mbt.analyser(mid, strategie, limites, mode, inclure_couverts)
     try:
         m = cm.exiger(mid)
@@ -546,8 +733,10 @@ def analyser_avec_bdd(mid: str, strategie: str = "transitions", limites: dict | 
             c["automatise"] = c["genere"] in tags
         try:
             s = modele_bdd(c, m)
-            c["etapes"] = [{"mot": e["mot"], "texte": e["texte"], "sur": not e.get("a_confirmer")}
+            c["etapes"] = [{"mot": e["mot"], "texte": e["texte"], "sur": not e.get("a_confirmer"),
+                            **{k: e[k] for k in ("texte_origine", "keyword", "alignement", "proches", "keyword_conflit") if e.get(k)}}
                            for e in (s.get("scenarios") or [{}])[0].get("etapes") or []]
+            c["a_rapprocher"] = sum(1 for e in c["etapes"] if e.get("alignement") == "proche")
         except Exception:  # noqa: BLE001 — un cas illisible garde ses étapes calculées
             continue
     return a

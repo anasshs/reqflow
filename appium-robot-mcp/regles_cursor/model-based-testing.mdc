@@ -18,6 +18,12 @@ se comporter ; les chemins disent comment le vérifier. Ne pas confondre les tro
   Confirmé et Observé sont établis : ils seuls comptent dans la couverture, l'impact et la TNR officiels.
 - Chaque transition : état initial, événement, condition éventuelle, action, état résultant, résultat attendu, source,
   niveau. L'issue contraire d'une condition est toujours étudiée ; son résultat n'est donné que si une règle le décrit.
+- Préambule et fin communs de l'application (connexion, déconnexion) : Test Setup / Teardown du socle. Un chemin part de
+  l'état atteint après le préambule. Les états qui précèdent le point de départ du parcours sont son ACCÈS (grisés dans
+  le graphe, absents des cas, des questions et de la couverture) : ne propose rien dessus ; si le départ manque, dis à
+  l'automaticien de le choisir (écran de départ ou points d'entrée du parcours) ; un écran de chargement ou une interruption (popup qui peut s'afficher ou non sans
+  être provoqué par l'action : présentation, promotion, mise à jour) n'est ni un état de départ ni une transition du
+  modèle. Un popup provoqué par une action (confirmation, refus, erreur attendue) reste une vraie transition.
 - Comportements exceptionnels (session expirée, perte de connexion, double soumission, retour arrière, annulation,
   interruption, reprise, accès non autorisé) : l'atelier les propose comme HYPOTHÈSES dans « hypotheses » ; ne jamais
   les présenter comme des exigences ni leur inventer un résultat attendu.
@@ -26,6 +32,10 @@ se comporter ; les chemins disent comment le vérifier. Ne pas confondre les tro
 - mbt_deposer_propositions(modele, propositions) : états manquants, transitions possibles, conditions et leur issue
   contraire (vraie / fausse), incohérences. Chaque élément cite sa source (critère, règle, écran observé) dans
   « justification ». Tout arrive « déduit / à valider » : seul le QA valide, dans l'écran Analyse comportementale.
+- Chaque transition et condition proposée porte « question » : la question que la QA tranchera par Oui / Non, en
+  langage métier, avec les noms d'écrans que l'utilisateur voit (« Le retour arrière depuis Bénéficiaires ramène-t-il
+  à Virement ? », « Le bouton Valider reste-t-il inactif tant qu'un champ obligatoire est vide ? ») ; jamais un
+  identifiant, un nom technique (« Press back », btnPositive, e_…) ni un gabarit « écran : action, vers … ».
 - Ne JAMAIS inventer un message d'erreur exact, un plafond, un montant ou une règle métier absente des textes lus.
   Une information inconnue reste une information manquante (ou une question dans Test Design) ; un résultat attendu
   non connu s'écrit « à confirmer ».
@@ -64,6 +74,10 @@ se comporter ; les chemins disent comment le vérifier. Ne pas confondre les tro
   résultat inventé. Les hypothèses sont triées par risque métier : commencer par les « élevé ».
 - Les étapes générées « (à confirmer) » ou « (condition à confirmer) » restent signalées tant qu'une exigence ou le QA
   ne les a pas précisées ; ne pas les réécrire en certitudes.
+- Keywords dès la proposition : l'atelier aligne déjà les étapes des cas sur les keywords du dépôt (même étape écrite
+  autrement, même nom sur un autre écran). Pour les étapes restées « proche » ou sans keyword, juge le SENS
+  (studio_rapprocher_etapes, studio_socle) et dépose "keywords" dans mbt_deposer_propositions (reutiliser + nom exact,
+  ou creer, avec justification) : le BDD retenu ne doit plus changer à l'automatisation.
 - Avant d'automatiser : studio_rapprocher_etapes sur les étapes (keywords existants d'abord). Un chemin n'est « prêt »
   à automatiser que si chaque action a un locator et un keyword : sinon lister ce qu'il faut découvrir ou créer.
 
