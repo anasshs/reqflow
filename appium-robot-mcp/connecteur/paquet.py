@@ -37,12 +37,13 @@ EXCLUS = ("tests/", "cloud/", "dist/", ".venv/", "outils/paquet.py", "connecteur
 SUFFIXES_EXCLUS = (".pyc", ".env", ".db", ".sqlite", ".log", ".pptx")
 DEPENDANCES_EXCLUES = ("pytest",)  # outils de test du dépôt
 
+UTF8 = "chcp 65001 >nul\r\nset PYTHONUTF8=1\r\nset PYTHONIOENCODING=utf-8\r\n"  # accents lisibles dans la console
 LANCEURS = {
-    "Demarrer-connecteur.cmd": '@echo off\r\ntitle QA Intelligent - connecteur\r\n'
+    "Demarrer-connecteur.cmd": '@echo off\r\n' + UTF8 + 'title QA Intelligent - connecteur\r\n'
                                '"%~dp0python\\python.exe" -m connecteur %*\r\npause\r\n',
-    "Appairer.cmd": '@echo off\r\nset /p CODE=Code d\'appairage (cree sur la page Connecteur du site) : \r\n'
+    "Appairer.cmd": '@echo off\r\n' + UTF8 + 'set /p CODE=Code d\'appairage (cree sur la page Connecteur du site) : \r\n'
                     '"%~dp0python\\python.exe" -m connecteur appairer %CODE%\r\npause\r\n',
-    "Claude-Workspace-QA.cmd": '@echo off\r\n"%~dp0python\\python.exe" -m connecteur claude\r\n',
+    "Claude-Workspace-QA.cmd": '@echo off\r\n' + UTF8 + '"%~dp0python\\python.exe" -m connecteur claude\r\n',
 }
 
 

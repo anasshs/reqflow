@@ -226,6 +226,10 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
     preparer_workspace(url)
     synchro = Synchro(BaseParAPI(nuage), projet, journal=lambda m: print(m, flush=True))
     print(f"Connaissance recopiée depuis QA Intelligent : {synchro.demarrer()} fichier(s)", flush=True)
+    from connecteur import workspace
+
+    for f in workspace.ranger_automatisation(projet):  # avant l'atelier : il lit les dépôts au démarrage
+        print(f"Workspace-QA : {f}", flush=True)
     atelier = AtelierLocal(projet, port)
     print(f"Agent des demandes : {atelier.regler_agent()}", flush=True)
     atelier.demarrer()

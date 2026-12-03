@@ -6,6 +6,9 @@
                     jamais le jeton lui-même (il reste dans le coffre du système)
       <projet>/     copie du projet, synchronisée avec la base par le connecteur ; ce qui ne va jamais dans la base
                     (patrimoine Xray, US Jira, données de test) reste ici, sur le poste
+        Automatisation/   le code des tests (tests, resources, data…) : un seul dossier, le « dépôt de tests » des
+                          applications (Paramètres › Application › Dépôts de tests, chemin relatif au projet) ;
+                          le client le change là, par exemple vers le clone de son dépôt GitLab
 
 Rien n'est approuvé à la place de l'utilisateur : à la première ouverture, Claude Code demande de faire confiance au
 dossier et d'activer le serveur MCP du .mcp.json ; c'est à lui de l'accepter.
@@ -82,3 +85,39 @@ def preparer(dossier: Path, url: str) -> dict:
         _ecrire(f, json.dumps(d, indent=2, ensure_ascii=False) + "\n")
         fait.append(".mcp.json " + ("mis à jour" if existait else "créé"))
     return {"fait": fait, "erreur": ""}
+
+
+AUTOMATISATION = "Automatisation"
+# dossiers de code qu'un projet range à sa racine tant qu'aucun dépôt n'est déclaré (atelier/domain/projet.CODE)
+DOSSIERS_CODE = ("tests", "resources", "libraries", "data", "args", "uiautomator", "espresso", "xcuitest")
+
+
+def ranger_automatisation(projet: Path) -> list[str]:
+    """Un seul dossier pour le code des tests : les dossiers de code restés à la racine du projet vont dans
+    Automatisation/ (ensemble : leurs chemins relatifs, ../resources…, restent bons), et chaque application sans dépôt
+    déclaré reçoit Automatisation comme dépôt (chemin relatif : le même chez chaque membre de l'équipe). Une application
+    qui a déjà un dépôt (un clone GitLab, réglé dans Paramètres) n'est pas touchée."""
+    import shutil
+
+    import yaml
+
+    fait = []
+    cible = projet / AUTOMATISATION
+    for nom in DOSSIERS_CODE:
+        src = projet / nom
+        if src.is_dir() and not (cible / nom).exists():
+            cible.mkdir(exist_ok=True)
+            shutil.move(str(src), str(cible / nom))
+            fait.append(f"{nom}/ rangé dans {AUTOMATISATION}/")
+    for fiche in sorted((projet / "app_map").glob("*/app.yaml")):
+        try:
+            cfg = yaml.safe_load(fiche.read_text("utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue  # fiche illisible : jamais réécrite à l'aveugle
+        if not isinstance(cfg, dict) or cfg.get("depot") or cfg.get("depots"):
+            continue
+        texte = fiche.read_text("utf-8")
+        # ajout en fin de fiche : le reste (commentaires, ordre) est gardé tel quel
+        _ecrire(fiche, texte + ("" if texte.endswith("\n") else "\n") + f"depot:\n  dossier: {AUTOMATISATION}\n")
+        fait.append(f"dépôt de « {cfg.get('nom') or fiche.parent.name} » : {AUTOMATISATION}")
+    return fait

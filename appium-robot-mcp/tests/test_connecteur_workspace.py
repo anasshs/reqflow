@@ -64,3 +64,36 @@ def test_paquet_contenu_et_python_embarque(tmp_path):
     paquet.preparer_python(z, tmp_path / "python")
     pth = (tmp_path / "python" / "python312._pth").read_text("utf-8").splitlines()
     assert pth == ["python312.zip", ".", "Lib\site-packages", "..\programme", "import site"]
+
+
+def test_un_seul_dossier_automatisation(tmp_path):
+    import yaml
+
+    p = tmp_path / "demo"
+    (p / "tests").mkdir(parents=True)
+    (p / "tests" / "a.robot").write_text("Resource    ../resources/x.resource", "utf-8")
+    (p / "resources").mkdir()
+    (p / "data" / "jdd").mkdir(parents=True)
+    (p / "bdd").mkdir()
+    for slug, extra in (("web", ""), ("gitlab", "depot:\n  dossier: C:/depots/clone\n")):
+        (p / "app_map" / slug).mkdir(parents=True)
+        (p / "app_map" / slug / "app.yaml").write_text(f"# fiche\nnom: {slug}\n{extra}", "utf-8")
+    fait = workspace.ranger_automatisation(p)
+    assert sorted(x.name for x in (p / "Automatisation").iterdir()) == ["data", "resources", "tests"]
+    assert not (p / "tests").exists() and (p / "bdd").exists()                            # la connaissance reste au projet
+    web = (p / "app_map" / "web" / "app.yaml").read_text("utf-8")
+    assert web.startswith("# fiche") and yaml.safe_load(web)["depot"] == {"dossier": "Automatisation"}
+    assert yaml.safe_load((p / "app_map" / "gitlab" / "app.yaml").read_text("utf-8"))["depot"]["dossier"] == "C:/depots/clone"
+    assert len(fait) == 4 and workspace.ranger_automatisation(p) == []                    # une seule fois
+
+
+def test_le_code_va_dans_le_depot_automatisation(tmp_path, monkeypatch):
+    """L'atelier écrit et lance le code dans Automatisation/ dès que l'application le déclare comme dépôt."""
+    from atelier.domain import projet
+
+    monkeypatch.setattr(projet, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(projet, "depots_application", lambda: [{"dossier": "Automatisation", "technologies": ["robot"]}])
+    projet.invalider_depots()
+    monkeypatch.setattr(projet, "_memo_depots", {str(tmp_path): (1e18, [{"dossier": "Automatisation", "technologies": ["robot"]}])})
+    assert projet.racine_code("robot") == (tmp_path / "Automatisation").resolve()
+    assert projet.safe_path("tests/a.robot") == (tmp_path / "Automatisation" / "tests" / "a.robot").resolve()
