@@ -10,14 +10,23 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-VERSION = "0.1.0-phase0"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # paquet atelier/ copié par cloud/preparer.py
+
+VERSION = "0.2.0-phase1"
 app = FastAPI(title="QA Intelligent", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -50,17 +59,69 @@ def lire_table(table: str, **filtres: str) -> list[dict]:
         raise HTTPException(503, "Base injoignable.") from e
 
 
+# --------------------------------------------------------------------------- miroir du projet (phase 1)
+FRAICHEUR_S = 30.0  # une instance relit la base au plus toutes les 30 s (écrans en lecture)
+_MIROIRS: dict[str, dict] = {}
+_VERROU = threading.Lock()
+
+
+def projet_actif() -> str:
+    ps = lire_table("projets", order="nom.asc", limit="1")
+    if not ps:
+        raise HTTPException(404, "Aucun projet dans la base.")
+    return ps[0]["id"]
+
+
+def miroir(projet: str) -> Path:
+    """Recopie les fichiers de connaissance du projet dans /tmp (si la copie a plus de FRAICHEUR_S) et y pointe les
+    moteurs de l'atelier, appelés ensuite sans changement."""
+    from atelier.domain import projet as projet_atelier
+    from atelier.domain import stockage
+
+    with _VERROU:
+        m = _MIROIRS.get(projet)
+        if not m or time.time() - m["t"] > FRAICHEUR_S:
+            dossier = Path(tempfile.gettempdir()) / "qa-intelligent" / projet
+            if dossier.exists():
+                shutil.rmtree(dossier)
+            try:
+                base = stockage.Supabase()
+                demo = Path(__file__).resolve().parents[1] / "demo_projet"
+                if projet == "demo" and demo.is_dir() and not base.lister(projet):  # amorce : projet fictif du dépôt
+                    stockage.importer(base, projet, demo, par="amorce", images=False)
+                manifeste = stockage.hydrater(base, projet, dossier)
+            except RuntimeError as e:
+                raise HTTPException(503, f"Base : {e}") from e
+            m = _MIROIRS[projet] = {"dossier": dossier, "manifeste": manifeste, "t": time.time()}
+        projet_atelier.PROJECT_DIR = m["dossier"]
+        projet_atelier.invalider_depots()
+        return m["dossier"]
+
+
+def moteur(fn, *a, **k):
+    """Appelle un moteur de l'atelier sur le miroir du projet actif ; ses erreurs deviennent des réponses lisibles."""
+    miroir(projet_actif())
+    try:
+        return fn(*a, **k)
+    except (KeyError, FileNotFoundError) as e:
+        raise HTTPException(404, str(e).strip("'\"")) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 # --------------------------------------------------------------------------- routes
 @app.get("/api/sante")
 def sante() -> dict:
-    base = "non configurée"
+    base, fichiers = "non configurée", None
     if supabase_configure():
         try:
-            lire_table("organisations", limit="1")
+            ps = lire_table("projets", order="nom.asc", limit="1")
             base = "ok"
+            if ps:  # nombre de fichiers de connaissance du projet actif dans la base (miroir)
+                fichiers = len(lire_table("documents", select="cle", projet_id=f"eq.{ps[0]['id']}", collection="eq.fichier"))
         except HTTPException as e:
             base = e.detail
-    return {"ok": True, "version": VERSION, "base": base}
+    return {"ok": True, "version": VERSION, "base": base, "fichiers": fichiers}
 
 
 @app.get("/api/projets")
@@ -87,6 +148,20 @@ def accueil() -> dict:
                        "duree_moyenne_s": None, "instables": 0, "runners_actifs": 0},
             "executions": [], "plans": [], "release": None,
             "activite": {"a_decider": 0, "en_cours": 0, "echec": 0}}
+
+
+@app.get("/api/qaflow/parcours")
+def qaflow_parcours():
+    from atelier.intelligence import qaflow
+
+    return moteur(qaflow.parcours)
+
+
+@app.get("/api/qaflow/parcours/{pid}")
+def qaflow_parcours_detail(pid: str):
+    from atelier.intelligence import qaflow
+
+    return moteur(qaflow.parcours_detail, pid)
 
 
 @app.api_route("/api/{reste:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

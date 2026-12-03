@@ -1,3 +1,5 @@
-# API hébergée (Vercel) : dépendances du nuage seulement. Robot, Appium, Playwright et Promptfoo restent sur le poste
+# API hébergée (Vercel) : dépendances du nuage seulement. Appium, Playwright et Promptfoo restent sur le poste
 # (connecteur), pour que la fonction reste petite (limite Vercel : 250 Mo décompressés).
 fastapi>=0.110
+PyYAML>=6.0
+robotframework>=7.0
