@@ -107,3 +107,7 @@ fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ;
   retrouvée dans la base (11 → 30 fichiers). Essai sur téléphone : à refaire quand adb le verra autorisé.
 - **Reste** : le temps réel de QAFlow (WebSocket `/ws`) n'existe pas sur Vercel ; les écrans se rafraîchissent par
   leurs propres relectures (miroir toutes les 2 s). À remplacer par Supabase Realtime ou une relecture périodique.
+- **Essai sur téléphone réel** (2026-12-03, application neutre « Paramètres Android (essai) », jamais l'application
+  bancaire) : téléphone publié « prêt » sur `/connecteur`, session Appium ouverte depuis l'URL Vercel (13 s), session
+  Discovery créée, démarrée et terminée, miroir du téléphone reçu en JPEG léger (30 Ko, 3,8 s). À reprendre : l'activité
+  demandée (`.Settings`) ne s'est pas ouverte, le téléphone est resté sur l'écran d'accueil (aucun geste fait dessus).
