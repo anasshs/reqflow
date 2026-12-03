@@ -37,8 +37,8 @@ def test_projets_accueil_et_ecrans_non_portes(cloud, monkeypatch):
     assert c.get("/api/sante").json()["base"] == "ok" and c.get("/api/sante").json()["fichiers"] == 1
     p = c.get("/api/projets").json()
     assert p["actif"] == "demo" and p["projets"][0]["xray_projet"] == "DEM"
-    r = c.post("/api/discovery/cadrage", json={})
-    assert r.status_code == 501 and "version hébergée" in r.json()["detail"]
+    r = c.post("/api/discovery/agir", json={})
+    assert r.status_code == 501 and "poste" in r.json()["detail"]
 
 
 def test_preparer_copie_les_pages(tmp_path, monkeypatch):
@@ -73,7 +73,7 @@ def test_parcours_par_le_moteur_sur_le_miroir(cloud, monkeypatch, tmp_path):
 
 def test_lectures_deleguees_aux_routes_de_l_atelier(cloud, monkeypatch, tmp_path):
     """Une lecture sans route propre à l'API hébergée passe par la route de même chemin de l'interface de l'atelier,
-    sur le miroir ; ce qui touche le poste (téléphone, miroir d'écran) attend le connecteur ; une écriture est refusée."""
+    sur le miroir ; ce qui touche le poste (téléphone, miroir d'écran) attend le connecteur."""
     import sys
     sys.path.insert(0, str(RACINE / "tests"))
     from test_stockage_heberge import FausseBase, _projet
@@ -89,4 +89,35 @@ def test_lectures_deleguees_aux_routes_de_l_atelier(cloud, monkeypatch, tmp_path
     r = c.get("/api/apps")
     assert r.status_code == 200 and r.json()["applications"][0]["nom"] == "Banque fictive"
     assert c.get("/api/devices").status_code == 501 and "connecteur" in c.get("/api/frame.png").json()["detail"]
-    assert c.post("/api/apps/choisir", json={"slug": "banque"}).status_code == 501
+    assert c.post("/api/apps/choisir", json={"slug": "banque"}).status_code == 200  # écriture de connaissance : permise
+    assert ("demo", "fichier", "app_map/.app_courante") in base.docs  # et renvoyée à la base
+
+
+def test_ecriture_renvoyee_a_la_base_et_conflit(cloud, monkeypatch, tmp_path):
+    """Écriture : la route de l'atelier tourne sur le miroir, les fichiers créés sont renvoyés à la base avant la
+    réponse ; une action du poste est refusée ; un conflit (même fichier modifié ailleurs) répond 409 sans écraser."""
+    import sys
+    sys.path.insert(0, str(RACINE / "tests"))
+    from test_stockage_heberge import FausseBase, _projet
+    from atelier.domain import projet as projet_atelier, stockage
+
+    base = FausseBase()
+    stockage.importer(base, "demo", _projet(tmp_path / "poste"), images=False)
+    monkeypatch.setattr(stockage, "Supabase", lambda: base)
+    monkeypatch.setattr(cloud, "projet_actif", lambda: "demo")
+    monkeypatch.setattr(cloud.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    monkeypatch.setattr(projet_atelier, "PROJECT_DIR", projet_atelier.PROJECT_DIR)
+    c = TestClient(cloud.app)
+    r = c.post("/api/discovery/cadrage", json={"nom": "Consulter le solde", "objectif": "Voir le solde du compte"})
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    cles = {k[2] for k in base.docs}
+    assert any(pid in k for k in cles)  # le parcours créé est dans la base, pas seulement dans /tmp
+    assert c.post("/api/discovery/agir", json={}).status_code == 501  # geste sur le téléphone : poste
+    # conflit : le fichier du parcours change dans la base pendant que l'instance garde une copie
+    cle = next(k for k in base.docs if pid in k[2])
+    base.docs[cle]["version"] += 5
+    monkeypatch.setattr(cloud, "FRAICHEUR_S", 1e9)
+    monkeypatch.setattr(cloud, "miroir", lambda projet, fraicheur_s=None: cloud._MIROIRS[projet]["dossier"])
+    r = c.post("/api/discovery/cadrage", json={"id": pid, "objectif": "Voir le solde et l'historique"})
+    assert r.status_code == 409 and r.json()["conflits"]

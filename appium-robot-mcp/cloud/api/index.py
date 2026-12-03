@@ -72,7 +72,7 @@ def projet_actif() -> str:
     return ps[0]["id"]
 
 
-def miroir(projet: str) -> Path:
+def miroir(projet: str, fraicheur_s: float | None = None) -> Path:
     """Recopie les fichiers de connaissance du projet dans /tmp (si la copie a plus de FRAICHEUR_S) et y pointe les
     moteurs de l'atelier, appelés ensuite sans changement."""
     from atelier.domain import projet as projet_atelier
@@ -80,7 +80,7 @@ def miroir(projet: str) -> Path:
 
     with _VERROU:
         m = _MIROIRS.get(projet)
-        if not m or time.time() - m["t"] > FRAICHEUR_S:
+        if not m or time.time() - m["t"] > (FRAICHEUR_S if fraicheur_s is None else fraicheur_s):
             dossier = Path(tempfile.gettempdir()) / "qa-intelligent" / projet
             if dossier.exists():
                 shutil.rmtree(dossier)
@@ -153,7 +153,20 @@ def qaflow_parcours_detail(pid: str):
 # Ce qui touche le poste (téléphone, Appium, agents installés, coffre de secrets) attend le connecteur (phase 2).
 DU_POSTE = ("/api/devices", "/api/frame.png", "/api/connexions", "/api/agents-ia", "/api/cursor/modeles", "/api/ws",
             "/api/events", "/api/externe")
+# Écritures qui restent au poste : téléphone, runs, sessions, code des tests, données de test, comptes, connexions aux
+# outils (Xray, Jira, GitLab : secrets du poste), registre des projets (table projets de la base hébergée).
+ECRITURES_DU_POSTE = DU_POSTE + (
+    "/api/run", "/api/session", "/api/action", "/api/agent", "/api/postes-mac", "/api/connecter", "/api/editeur",
+    "/api/studio", "/api/automatisation", "/api/execution", "/api/centre", "/api/projets", "/api/comptes", "/api/connexion",
+    "/api/deconnexion", "/api/base", "/api/synchro", "/api/config", "/api/mcp", "/api/ci", "/api/xray", "/api/jira",
+    "/api/patrimoine", "/api/assistant", "/api/cerveau", "/api/kanban", "/api/travaux", "/api/lots", "/api/tnr",
+    "/api/adoption", "/api/locators", "/api/jdd", "/api/donnees", "/api/donnees-tests", "/api/chatbot",
+    "/api/tests-automatises/verifier", "/api/discovery/sessions", "/api/discovery/demarrer", "/api/qaflow/agent",
+    "/api/qaflow/session", "/api/apps/source/tester", "/api/discovery/agir", "/api/discovery/saisir",
+    "/api/discovery/verifier", "/api/discovery/etape-predefinie", "/api/discovery/deconnexion", "/api/discovery/donnees",
+    "/api/discovery/correlation/ia", "/api/discovery/correlation/gitlab", "/api/discovery/sans-restriction")
 _ATELIER: dict = {}
+_ECRITURE = threading.Lock()  # une écriture à la fois par instance : miroir relu, route, fichiers renvoyés
 
 
 def routes_atelier():
@@ -165,17 +178,29 @@ def routes_atelier():
         from atelier.adapters.web import app as atelier_web
 
         sous = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)  # sans le middleware local ni les tâches de démarrage
-        sous.router.routes.extend(r for r in atelier_web.app.router.routes if "GET" in (getattr(r, "methods", None) or ()))
+        sous.router.routes.extend(r for r in atelier_web.app.router.routes if getattr(r, "methods", None))
         _ATELIER["routeur"] = sous
     return _ATELIER["routeur"]
 
 
-def du_poste(chemin: str) -> bool:
-    return any(chemin == p or chemin.startswith(p + "/") or chemin.startswith(p + "?") for p in DU_POSTE)
+def du_poste(chemin: str, prefixes: tuple = DU_POSTE) -> bool:
+    return any(chemin == p or chemin.startswith(p + "/") or chemin.startswith(p + "?") for p in prefixes)
+
+
+def renvoyer(projet: str) -> dict:
+    """Après une écriture : fichiers du miroir nouveaux, modifiés ou supprimés renvoyés à la base."""
+    from atelier.domain import stockage
+
+    m = _MIROIRS[projet]
+    bilan = stockage.pousser(stockage.Supabase(), projet, m["dossier"], m["manifeste"], par="qaflow")
+    if bilan["conflits"]:
+        _MIROIRS.pop(projet, None)  # la copie n'est plus fiable : relue au prochain appel
+    return bilan
 
 
 class LecturesDeLAtelier:
-    """Middleware ASGI : GET sans route propre à l'API hébergée → route de l'atelier, sur le miroir du projet actif."""
+    """Middleware ASGI : appel sans route propre à l'API hébergée → route de l'atelier, sur le miroir du projet actif
+    (lecture), puis renvoi des fichiers modifiés à la base (écriture)."""
 
     def __init__(self, app):
         self.app = app
@@ -187,8 +212,10 @@ class LecturesDeLAtelier:
         return any(r.matches(scope)[0] == Match.FULL for r in app.router.routes if getattr(r, "name", "") != "pas_encore")
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD") or not scope["path"].startswith("/api/")                 or self._est_propre(scope):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/") or self._est_propre(scope):
             return await self.app(scope, receive, send)
+        if scope["method"] not in ("GET", "HEAD"):
+            return await self._ecrire(scope, receive, send)
         if du_poste(scope["path"]):
             r = JSONResponse({"detail": "Disponible avec le connecteur du poste (phase 2)."}, status_code=501)
             return await r(scope, receive, send)
@@ -202,10 +229,51 @@ class LecturesDeLAtelier:
         return await routeur(scope, receive, send)
 
 
+    async def _ecrire(self, scope, receive, send):
+        """Écriture : route de l'atelier sur un miroir relu juste avant, puis fichiers modifiés renvoyés à la base. La
+        réponse n'est envoyée qu'après ce renvoi ; un conflit (fichier changé ailleurs entre-temps) la remplace par 409."""
+        import anyio
+
+        if du_poste(scope["path"], ECRITURES_DU_POSTE):
+            r = JSONResponse({"detail": "Cette action se fait depuis le poste (connecteur, phase 2)."}, status_code=501)
+            return await r(scope, receive, send)
+        messages: list = []
+
+        async def garder(message):
+            messages.append(message)
+
+        await anyio.to_thread.run_sync(_ECRITURE.acquire)
+        try:
+            try:
+                projet = await anyio.to_thread.run_sync(projet_actif)
+                await anyio.to_thread.run_sync(lambda: miroir(projet, fraicheur_s=2.0))
+                routeur = await anyio.to_thread.run_sync(routes_atelier)
+            except HTTPException as e:
+                return await JSONResponse({"detail": e.detail}, status_code=e.status_code)(scope, receive, send)
+            await routeur(scope, receive, garder)
+            statut = next((m.get("status", 200) for m in messages if m["type"] == "http.response.start"), 500)
+            if statut < 400:
+                try:
+                    bilan = await anyio.to_thread.run_sync(lambda: renvoyer(projet))
+                except RuntimeError as e:
+                    _MIROIRS.pop(projet, None)
+                    return await JSONResponse({"detail": f"Enregistrement dans la base impossible : {e}"},
+                                              status_code=503)(scope, receive, send)
+                if bilan["conflits"]:
+                    return await JSONResponse({"detail": "Quelqu'un d'autre a modifié les mêmes éléments entre-temps : "
+                                                         "recharge la page puis refais ta modification.",
+                                               "conflits": bilan["conflits"][:20]}, status_code=409)(scope, receive, send)
+            else:
+                _MIROIRS.pop(projet, None)  # écriture refusée : la copie a pu être touchée, relue au prochain appel
+        finally:
+            _ECRITURE.release()
+        for m in messages:
+            await send(m)
+
+
 app.add_middleware(LecturesDeLAtelier)
 
 
 @app.api_route("/api/{reste:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def pas_encore(reste: str, request: Request) -> JSONResponse:
-    return JSONResponse({"detail": "Pas encore disponible dans la version hébergée : les modifications arrivent avec la "
-                                   "suite de la phase 1."}, status_code=501)
+    return JSONResponse({"detail": "Pas encore disponible dans la version hébergée."}, status_code=501)
