@@ -98,8 +98,23 @@ def test_attente_sans_reponse_abandonne():
     t = ph.TablesMemoire()
     cid = ph.deposer(t, "p1", "GET", "/api/devices")
     assert ph.attendre(t, cid, delai_s=0.2, pas_s=0.05) is None
-    assert t.lire("commandes", id=cid)[0]["etat"] == "abandonnee"
-    assert ph.prendre(t, "p1") == []  # une demande abandonnée n'est plus servie
+    assert t.lire("commandes") == []  # abandonnée : supprimée, plus servie
+    with pytest.raises(KeyError):
+        ph.repondre(t, "p1", cid, 200, "application/json", "")  # réponse tardive refusée, rien n'est écrit
+
+
+def test_aucune_valeur_saisie_ne_reste_dans_la_base():
+    t = ph.TablesMemoire()
+    secret = b'{"valeur": "Demo#2026"}'
+    cid = ph.deposer(t, "p1", "POST", "/api/discovery/saisir", secret)
+    pris = ph.prendre(t, "p1")
+    assert base64.b64decode(pris[0]["corps"]) == secret  # le poste la reçoit
+    assert "RGVtbyMyMDI2" not in json.dumps(t.t) and t.lire("commandes", id=cid)[0]["corps"] == ""  # la base ne la garde pas
+    # ligne oubliée (fonction coupée pendant l'attente) : purgée au-delà de PURGE_S
+    t.inserer("commandes", {"id": "vieille", "poste_id": "p1", "corps": "eA==", "etat": "en_attente",
+                            "cree_le": (datetime.now(timezone.utc) - timedelta(seconds=ph.PURGE_S + 5)).isoformat()})
+    ph.purger(t, force=True)
+    assert [c["id"] for c in t.lire("commandes")] == [cid]
 
 
 # --------------------------------------------------------------------------- synchronisation de la connaissance

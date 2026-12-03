@@ -97,3 +97,17 @@ def test_conflit_jamais_ecrase_et_cle_forgee_ignoree(tmp_path):
                                     ("data/jdd/a.yaml", False), ("connaissance/.env.local", False), ("studio/secrets/x", False)])
 def test_perimetre(rel, ok):
     assert stockage.dans_le_perimetre(rel) is ok
+
+
+def test_historique_efface_a_la_suppression_et_purge(monkeypatch):
+    appels = []
+    base = stockage.Supabase("https://exemple.supabase.co", "cle")
+    monkeypatch.setattr(base, "_appel", lambda m, c, corps=None, **k: appels.append((m, c, corps)))
+    monkeypatch.setitem(stockage._PURGE_HISTORIQUE, "t", -1e9)
+    base.historiser("demo", "app_map/a/e.yaml", 3, {"texte": "Solde : 1 234 MAD"}, "suppression", "qaflow")
+    assert appels[0][0] == "DELETE" and "cle=eq.app_map%2Fa%2Fe.yaml" in appels[0][1]  # versions passées effacées
+    assert appels[1][0] == "POST" and appels[1][2][0]["doc"] is None  # trace sans contenu
+    assert appels[2][0] == "DELETE" and "date=lt." in appels[2][1]  # purge au-delà de la rétention
+    appels.clear()
+    base.historiser("demo", "bdd/a.feature", 2, {"texte": "x"}, "ecriture", "qaflow")
+    assert [a[0] for a in appels] == ["POST"]  # purge au plus une fois par heure

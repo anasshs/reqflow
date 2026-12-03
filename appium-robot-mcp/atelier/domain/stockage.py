@@ -32,6 +32,9 @@ EXT_TEXTE = {".yaml", ".yml", ".json", ".jsonl", ".md", ".feature", ".txt", ".cs
 EXT_IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 FICHIERS_SANS_EXT = (".app_courante",)  # application choisie dans le projet (app_map/.app_courante)
 SEAU = "projets"
+# Historique des versions dans la base : gardé RETENTION_JOURS jours (variable QAI_RETENTION_HISTORIQUE_JOURS)
+RETENTION_JOURS = int(os.environ.get("QAI_RETENTION_HISTORIQUE_JOURS") or 30)
+_PURGE_HISTORIQUE = {"t": -1e9}
 COLLECTION = "fichier"
 
 
@@ -128,9 +131,26 @@ class Supabase:
         self._appel("DELETE", f"/rest/v1/documents?{q}")
 
     def historiser(self, projet: str, cle: str, version: int, doc: dict | None, op: str, par: str) -> None:
+        """Version gardée dans l'historique. Un fichier supprimé est effacé de l'historique aussi (il n'en reste qu'une
+        trace sans contenu : qui, quand) ; au-delà de RETENTION_JOURS, les anciennes versions sont purgées."""
+        if op == "suppression":
+            q = urllib.parse.urlencode({"projet_id": f"eq.{projet}", "collection": f"eq.{COLLECTION}", "cle": f"eq.{cle}"})
+            self._appel("DELETE", f"/rest/v1/documents_historique?{q}")
+            doc = None
         self._appel("POST", "/rest/v1/documents_historique", [{"projet_id": projet, "collection": COLLECTION, "cle": cle,
                                                                "version": version, "doc": doc, "op": op, "par": par}],
                     entetes={"Prefer": "return=minimal"})
+        self.purger_historique()
+
+    def purger_historique(self, force: bool = False) -> None:
+        import time
+        from datetime import datetime, timedelta, timezone
+
+        if not force and time.monotonic() - _PURGE_HISTORIQUE["t"] < 3600:
+            return
+        _PURGE_HISTORIQUE["t"] = time.monotonic()
+        limite = (datetime.now(timezone.utc) - timedelta(days=RETENTION_JOURS)).isoformat(timespec="seconds")
+        self._appel("DELETE", f"/rest/v1/documents_historique?{urllib.parse.urlencode({'date': f'lt.{limite}'})}")
 
     # Storage
     def assurer_seau(self) -> None:

@@ -101,6 +101,11 @@ class TablesMemoire:
         with self.verrou:
             self.t[table] = [x for x in self.t.get(table, []) if not self._ok(x, filtres)]
 
+    def supprimer_avant(self, table: str, colonne: str, date_iso: str) -> None:
+        limite = _date(date_iso)
+        with self.verrou:
+            self.t[table] = [x for x in self.t.get(table, []) if not ((_date(x.get(colonne)) or limite) < limite)]
+
 
 class TablesSupabase:
     """Tables par PostgREST (clé de service, côté API hébergée seulement)."""
@@ -130,6 +135,9 @@ class TablesSupabase:
 
     def supprimer(self, table: str, **filtres) -> None:
         self.base._appel("DELETE", f"/rest/v1/{table}?{self._q(filtres)}")
+
+    def supprimer_avant(self, table: str, colonne: str, date_iso: str) -> None:
+        self.base._appel("DELETE", f"/rest/v1/{table}?{urllib.parse.urlencode({colonne: f'lt.{date_iso}'})}")
 
 
 # --------------------------------------------------------------------------- appairage
@@ -206,7 +214,23 @@ def publier_appareils(tables, poste_id: str, appareils: dict) -> int:
 
 
 # --------------------------------------------------------------------------- file des demandes
+# Une demande peut porter une valeur saisie (miroir « Saisir », outil type_text) et sa réponse une image de l'écran :
+# rien ne doit rester dans la base. Le corps est effacé dès que le poste prend la demande, la ligne supprimée dès que
+# la réponse est lue ou que l'attente est abandonnée, et toute ligne de plus de PURGE_S est purgée (fonction coupée en
+# pleine attente, poste qui ne répond jamais).
+PURGE_S = 600
+_purge = {"t": 0.0}
+
+
+def purger(tables, force: bool = False) -> None:
+    if not force and time.monotonic() - _purge["t"] < 60:
+        return
+    _purge["t"] = time.monotonic()
+    tables.supprimer_avant("commandes", "cree_le", _iso(_maintenant() - timedelta(seconds=PURGE_S)))
+
+
 def deposer(tables, poste_id: str, methode: str, chemin: str, corps: bytes = b"", type_contenu: str = "") -> str:
+    purger(tables)
     cid = str(uuid.uuid4())
     tables.inserer("commandes", {"id": cid, "poste_id": poste_id, "methode": methode, "chemin": chemin,
                                  "corps": base64.b64encode(corps or b"").decode("ascii"), "type_contenu": type_contenu,
@@ -220,7 +244,7 @@ def prendre(tables, poste_id: str, maximum: int = 4) -> list[dict]:
     vu(tables, poste_id)
     out = []
     for c in tables.lire("commandes", ordre="cree_le", poste_id=poste_id, etat="en_attente")[:maximum]:
-        if tables.maj("commandes", {"etat": "prise", "pris_le": _iso(_maintenant())}, id=c["id"], etat="en_attente"):
+        if tables.maj("commandes", {"etat": "prise", "pris_le": _iso(_maintenant()), "corps": ""}, id=c["id"], etat="en_attente"):
             out.append({k: c[k] for k in ("id", "methode", "chemin", "corps", "type_contenu")})
     return out
 
@@ -235,7 +259,8 @@ def repondre(tables, poste_id: str, cid: str, statut: int, type_contenu: str, co
 
 
 def attendre(tables, cid: str, delai_s: float = ATTENTE_REPONSE_S, pas_s: float = 0.4) -> dict | None:
-    """Réponse du poste ({statut, type, corps}) ou None si le délai passe (la demande est alors abandonnée)."""
+    """Réponse du poste ({statut, type, corps}) ou None si le délai passe (la demande est alors supprimée : une réponse
+    tardive du poste est refusée, rien n'est gardé)."""
     fin = time.monotonic() + delai_s
     while True:
         c = (tables.lire("commandes", id=cid) or [{}])[0]
@@ -244,6 +269,6 @@ def attendre(tables, cid: str, delai_s: float = ATTENTE_REPONSE_S, pas_s: float 
             return {"statut": int(c.get("statut") or 500), "type": c.get("reponse_type") or "application/json",
                     "corps": base64.b64decode(c.get("reponse") or "")}
         if time.monotonic() >= fin:
-            tables.maj("commandes", {"etat": "abandonnee"}, id=cid)
+            tables.supprimer("commandes", id=cid)  # abandonnée : ni la demande ni une réponse tardive ne restent
             return None
         time.sleep(pas_s)
