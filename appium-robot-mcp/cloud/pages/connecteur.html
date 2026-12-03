@@ -41,6 +41,17 @@
     <h2>2. Postes et téléphones</h2>
     <div id="postes" class="doux">Chargement…</div>
   </section>
+
+  <section>
+    <h2>3. Ce que le projet partage avec QA Intelligent</h2>
+    <label for="images">Aperçus des écrans (vignettes de la carte)</label><br>
+    <select id="images" style="font:inherit;margin:6px 0">
+      <option value="vignettes">Partagés : les aperçus s'affichent même quand aucun poste n'est en ligne</option>
+      <option value="aucune">Non partagés : les aperçus restent sur le poste, affichés quand son connecteur est en ligne</option>
+    </select>
+    <div class="doux">Les captures des sessions de l'agent ne sont jamais envoyées. Passer à « Non partagés » efface les aperçus déjà envoyés.</div>
+    <div id="images-etat" class="doux" style="margin-top:6px"></div>
+  </section>
 </main>
 <script>
 const $ = s => document.querySelector(s);
@@ -70,6 +81,18 @@ async function rafraichir() {
     </div>`).join("") : "Aucun poste appairé.";
   } catch (e) { $("#postes").textContent = "Lecture impossible : " + e.message; }
 }
+async function reglage() {
+  const r = await fetch("/api/projets/hebergement", {cache: "no-store"});
+  if (r.ok) $("#images").value = (await r.json()).images;
+}
+$("#images").onchange = async e => {
+  const v = e.target.value;
+  if (v === "aucune" && !confirm("Les aperçus déjà envoyés seront effacés de QA Intelligent. Continuer ?")) { reglage(); return; }
+  const r = await fetch("/api/projets/hebergement", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({images: v})});
+  const j = await r.json();
+  $("#images-etat").textContent = r.ok ? (v === "aucune" ? `Enregistré : ${j.images_effacees || 0} aperçu(s) effacé(s).` : "Enregistré.") : (j.detail || "Erreur");
+};
+reglage();
 rafraichir();
 setInterval(rafraichir, 5000);
 </script>

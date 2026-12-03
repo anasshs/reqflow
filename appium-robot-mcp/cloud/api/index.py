@@ -244,6 +244,71 @@ async def connecteur_reponse(cid: str, request: Request) -> dict:
 _SEAU_PRET: list = []
 
 
+@app.get("/api/projets/hebergement")
+def hebergement_lire() -> dict:
+    from atelier.domain import hebergement, stockage
+
+    projet = projet_actif()
+    return {"projet": projet, **_base(hebergement.lire, stockage.Supabase(), projet)}
+
+
+@app.post("/api/projets/hebergement")
+async def hebergement_ecrire(request: Request) -> dict:
+    """Ce que le client accepte de mettre dans la base (images : vignettes | aucune). « aucune » efface les images."""
+    import anyio
+
+    from atelier.domain import hebergement, stockage
+
+    b = await request.json()
+    projet = await anyio.to_thread.run_sync(projet_actif)
+    try:
+        r = await anyio.to_thread.run_sync(lambda: _base(hebergement.ecrire, stockage.Supabase(), projet,
+                                                         {k: b[k] for k in ("images",) if k in b}, "qaflow"))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except stockage.Conflit as e:
+        raise HTTPException(409, "Réglage modifié ailleurs entre-temps : recharge la page.") from e
+    return {"projet": projet, **r}
+
+
+async def vignette_du_storage(scope, receive, send) -> bool:
+    """Aperçu d'un écran sans poste en ligne : vignette lue dans le Storage si le projet partage ses vignettes."""
+    import re as _re
+
+    import anyio
+
+    from atelier.domain import hebergement, stockage
+
+    m = _re.fullmatch(r"/api/carte/(?:vignette|miniature)/(e_[0-9a-f]{8}_(?:android|ios|web)\.png)", scope["path"])
+    if not m or scope["method"] != "GET" or not supabase_configure():
+        return False
+
+    def lire():
+        base = stockage.Supabase()
+        projet = projet_actif()
+        if hebergement.lire(base, projet).get("images") != "vignettes":
+            return None
+        dossier = miroir(projet)
+        for app_dir in sorted((dossier / "app_map").glob("*/")) if (dossier / "app_map").is_dir() else []:
+            try:
+                return base.lire_image(projet, f"app_map/{app_dir.name}/vignettes/{m.group(1)}")
+            except RuntimeError:
+                continue
+        return None
+
+    try:
+        octets = await anyio.to_thread.run_sync(lire)
+    except (HTTPException, RuntimeError):
+        octets = None
+    from starlette.responses import Response
+
+    if not octets:
+        await JSONResponse({"detail": "Aperçu non partagé ou absent."}, status_code=404)(scope, receive, send)
+    else:
+        await Response(octets, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})(scope, receive, send)
+    return True
+
+
 @app.post("/api/connecteur/base")
 async def connecteur_base(request: Request) -> dict:
     """Synchronisation du projet du connecteur : opérations du magasin de connaissance (stockage.Supabase) sur le projet
@@ -272,6 +337,12 @@ async def connecteur_base(request: Request) -> dict:
         if not stockage.dans_le_perimetre(cle) or ".." in cle.split("/"):
             raise HTTPException(400, f"Chemin hors de la connaissance du projet : {cle}")
     base = stockage.Supabase()
+    if op == "deposer_image":
+        from atelier.domain import hebergement
+
+        reglage = await anyio.to_thread.run_sync(lambda: hebergement.lire(base, projet))
+        if not hebergement.image_partageable(a.get("rel", ""), reglage):
+            return {"projet": projet, "resultat": None, "ignoree": True}  # le réglage du projet refuse cette image
     try:
         if op == "deposer_image" and not _SEAU_PRET:
             await anyio.to_thread.run_sync(base.assurer_seau)  # seau privé des images, créé une fois
@@ -465,6 +536,8 @@ class LecturesDeLAtelier:
         if scope["type"] != "http" or not scope["path"].startswith("/api/") or self._est_propre(scope):
             return await self.app(scope, receive, send)
         if await relayer(scope, receive, send):
+            return
+        if await vignette_du_storage(scope, receive, send):
             return
         if scope["method"] not in ("GET", "HEAD"):
             return await self._ecrire(scope, receive, send)

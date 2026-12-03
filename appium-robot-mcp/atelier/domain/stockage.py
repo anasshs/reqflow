@@ -166,6 +166,24 @@ class Supabase:
         self._appel("POST", f"/storage/v1/object/{SEAU}/{chemin}", brut=octets,
                     entetes={"Content-Type": type_mime, "x-upsert": "true"})
 
+    def lister_images(self, projet: str) -> list[str]:
+        """Chemins relatifs (au projet) des images déposées, en parcourant les dossiers du seau."""
+        out, a_voir = [], [""]
+        while a_voir:
+            sous = a_voir.pop()
+            prefixe = f"{projet}/{sous}".rstrip("/")
+            for o in self._appel("POST", f"/storage/v1/object/list/{SEAU}", {"prefix": prefixe, "limit": 1000}) or []:
+                rel = f"{sous}{o['name']}"
+                if o.get("id") is None:  # dossier
+                    a_voir.append(rel + "/")
+                else:
+                    out.append(rel)
+        return out
+
+    def supprimer_images(self, projet: str, chemins: list[str]) -> None:
+        for i in range(0, len(chemins), 100):
+            self._appel("DELETE", f"/storage/v1/object/{SEAU}", {"prefixes": [f"{projet}/{c}" for c in chemins[i:i + 100]]})
+
     def lire_image(self, projet: str, rel: str) -> bytes:
         return self._appel("GET", f"/storage/v1/object/{SEAU}/{urllib.parse.quote(f'{projet}/{rel}')}")
 

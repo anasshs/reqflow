@@ -131,3 +131,16 @@ fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ;
   (`list_devices`, téléphone réel) 1,7 s.
 - **Reste** : Cursor (en-tête par variable d'environnement), demandes à l'agent déposées depuis QAFlow et exécutées
   par le connecteur (`claude -p`).
+
+## 7. Ce que la base reçoit : réglage par projet (2026-12-03)
+
+- **Images** (`atelier/domain/hebergement.py`, documents `reglage/hebergement`, page `/connecteur` section 3) :
+  « vignettes » (défaut) — seules les vignettes des écrans de la carte vont au Storage privé, aperçus servis même sans
+  poste en ligne ; « aucune » — rien dans le Storage (déjà envoyées : effacées), aperçus servis par le connecteur.
+  Captures des sessions de l'agent et miniatures : jamais. Contrôlé côté serveur au dépôt.
+- **Xray / Jira** : la source est Xray / Jira eux-mêmes ; la copie `patrimoine/` n'est qu'un cache. Pour un client en
+  Cloud (Jira *.atlassian.net, Xray Cloud), le serveur peut les interroger directement : à faire avec les comptes
+  (phase 4), qui permettront de garder les secrets Xray / Jira du client chiffrés côté serveur. Jira / Xray Data Center
+  du réseau interne : par le connecteur du poste.
+- **Fuites corrigées** : corps des demandes relayées effacé dès la prise, ligne supprimée à la lecture ou à l'abandon,
+  purge à 10 min ; historique effacé à la suppression d'un fichier, versions gardées 30 jours.

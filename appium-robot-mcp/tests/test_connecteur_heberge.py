@@ -256,3 +256,48 @@ def test_outil_execute_sur_le_poste_local_image_et_erreur(monkeypatch):
     assert not r["ok"] and "introuvable" in r["erreur"]
     assert not heberge.executer_sur_le_poste_local("rm_rf", {})["ok"]
     assert heberge.ici("knowledge_graph") and not heberge.ici("tap") and not heberge.ici("write_project_file")
+
+
+# --------------------------------------------------------------------------- réglage d'hébergement : images partagées ou non
+class _BaseAvecImages:
+    def __new__(cls):
+        from tests.test_stockage_heberge import FausseBase
+
+        b = FausseBase()
+        b.lister_images = lambda projet: [k.split("/", 1)[1] for k in b.images if k.startswith(projet + "/")]
+        b.supprimer_images = lambda projet, chemins: [b.images.pop(f"{projet}/{c}", None) for c in chemins]
+        b.lire_image = lambda projet, rel: b.images[f"{projet}/{rel}"]
+        return b
+
+
+def test_images_selon_le_reglage_du_projet(cloud, monkeypatch, tmp_path):
+    base = _BaseAvecImages()
+    base.docs[("demo", "fichier", "app_map/banque/app.yaml")] = {"doc": {"texte": "nom: Banque\n", "sha": ""}, "version": 1}
+    monkeypatch.setattr("atelier.domain.stockage.Supabase", lambda *a, **k: base)
+    monkeypatch.setattr(cloud, "projet_actif", lambda: "demo")
+    monkeypatch.setattr(cloud, "_SEAU_PRET", [True])
+    c = TestClient(cloud.app)
+    h = {"Authorization": f"Bearer {_appairer(c)['jeton']}"}
+    png = base64.b64encode(b"\x89PNG-vignette").decode()
+    vignette = "app_map/banque/vignettes/e_0123abcd_android.png"
+
+    def deposer(rel):
+        return c.post("/api/connecteur/base", headers=h, json={"op": "deposer_image", "args": {"rel": rel, "octets": png, "type_mime": "image/png"}}).json()
+
+    assert c.get("/api/projets/hebergement").json()["images"] == "vignettes"  # défaut : vignettes partagées
+    assert deposer(vignette)["resultat"] is None and "demo/" + vignette in base.images
+    assert deposer("studio/sessions_agent/1/img_0001.png").get("ignoree")  # captures de l'agent : jamais
+    assert deposer("app_map/banque/vignettes/.mini/e_0123abcd_android.jpg").get("ignoree")
+    assert list(base.images) == ["demo/" + vignette]
+
+    # aperçu sans poste en ligne : lu dans le Storage
+    cloud._TABLES[0].maj("postes", {"vu_le": "2000-01-01T00:00:00+00:00"})
+    r = c.get("/api/carte/miniature/e_0123abcd_android.png")
+    assert r.status_code == 200 and r.content == b"\x89PNG-vignette"
+
+    # le client refuse les images : celles déjà déposées sont effacées, les suivantes refusées, plus d'aperçu hébergé
+    r = c.post("/api/projets/hebergement", json={"images": "aucune"}).json()
+    assert r["images"] == "aucune" and r["images_effacees"] == 1 and base.images == {}
+    assert deposer(vignette).get("ignoree") and base.images == {}
+    assert c.get("/api/carte/vignette/e_0123abcd_android.png").status_code == 404
+    assert c.post("/api/projets/hebergement", json={"images": "toutes"}).status_code == 400
