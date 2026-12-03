@@ -965,7 +965,12 @@ async def cursor_envoi(req: Request):
         _call(boite_cursor.regler_modele_cursor, str(b["modele_cursor"] or ""))  # modèle de Cursor en ligne de commande
     if "cli_force" in b and bool(b["cli_force"]) != boite_cursor.cli()["force"]:
         _call(boite_cursor.regler_force, bool(b["cli_force"]))  # option --force de la ligne de commande : choix explicite
-    return _call(boite_cursor.regler_envoi, b.get("envoi") or boite_cursor.envoi())
+    envoi = b.get("envoi") or boite_cursor.envoi()
+    if envoi in boite_cursor.ENVOIS_CURSOR_SEUL and boite_cursor.agent() != "cursor":
+        # passage à Claude Code depuis la page : elle renvoie encore le mode de Cursor (lien), que regler_agent vient de
+        # remplacer ; le garder ferait échouer tout l'enregistrement et la page resterait sur Cursor
+        envoi = boite_cursor.envoi()
+    return _call(boite_cursor.regler_envoi, envoi)
 
 
 @app.get("/api/cursor/modeles")

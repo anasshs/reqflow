@@ -221,6 +221,11 @@ def test_agent_de_l_atelier_cursor_ou_claude_code(boite, projet, monkeypatch):
     assert c.get("/").status_code == 200
     r = c.post("/api/cursor/envoi", json={"agent": "cursor", "ia_cursor": True}).json()  # sans mode d'envoi : le mode courant est gardé
     assert r["agent"] == "cursor" and r["envoi"] == "boite" and r["ia"]["boutons_cursor"] is True
+    # bascule depuis la page (Paramètres › IA) : le formulaire renvoie encore le mode « lien » de Cursor
+    boite.regler_envoi("lien")
+    r = c.post("/api/cursor/envoi", json={"agent": "claude_code", "envoi": "lien", "modele_cursor": "", "ia_cursor": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["agent"] == "claude_code" and r.json()["envoi"] in ("cli", "boite") and boite.agent() == "claude_code"
 
 def test_ligne_de_commande_serveur_approuve_et_outils_autorises(boite, projet, monkeypatch, tmp_path):
     """Sans fenêtre, l'agent refuse les outils de l'atelier tant que le serveur MCP n'est pas approuvé et que ses outils
