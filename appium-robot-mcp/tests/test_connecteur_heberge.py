@@ -164,3 +164,80 @@ def test_base_du_connecteur_refuse_hors_perimetre(cloud, monkeypatch):
     assert c.post("/api/connecteur/base", headers=h, json={"op": "inserer", "args": {"cle": "data/jdd/a.yaml", "doc": doc}}).status_code == 400
     assert c.post("/api/connecteur/base", headers=h, json={"op": "_appel", "args": {}}).status_code == 400
     assert c.post("/api/connecteur/base", json={"op": "lister", "args": {}}).status_code == 401
+
+
+# --------------------------------------------------------------------------- MCP hébergé (phase 3)
+_ENTETES_MCP = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+def _rpc(c, jeton, methode, params=None, n=1):
+    r = c.post("/api/mcp", headers={**_ENTETES_MCP, "Authorization": f"Bearer {jeton}"},
+               json={"jsonrpc": "2.0", "id": n, "method": methode, "params": params or {}})
+    return r
+
+
+def test_mcp_heberge_jeton_outils_ici_et_au_poste(cloud, monkeypatch):
+    from atelier.adapters import facade
+    from atelier.adapters.mcp import heberge
+
+    c = TestClient(cloud.app)
+    assert _rpc(c, "faux", "tools/list").status_code == 401
+    p = _appairer(c)
+
+    r = _rpc(c, p["jeton"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                            "clientInfo": {"name": "essai", "version": "1"}})
+    assert r.status_code == 200, r.text
+    outils = {t["name"]: t for t in _rpc(c, p["jeton"], "tools/list").json()["result"]["tools"]}
+    assert set(outils) == {f.__name__ for f in facade.OUTILS}  # mêmes noms que le MCP local
+    assert "udid" in outils["start_session"]["inputSchema"]["properties"]  # mêmes signatures
+
+    # outil de connaissance : exécuté ici (sur le miroir)
+    appels = []
+    monkeypatch.setattr(cloud, "_mcp_ici", lambda fn, k: appels.append(fn.__name__) or [{"ecrans": 3}])
+    r = _rpc(c, p["jeton"], "tools/call", {"name": "list_screens", "arguments": {}})
+    assert appels == ["list_screens"] and '"ecrans"' in r.text
+
+    # outil du téléphone : relayé au connecteur du poste, exécuté là-bas
+    def connecteur():
+        poste = TestClient(cloud.app)
+        h = {"Authorization": f"Bearer {p['jeton']}"}
+        for _ in range(60):
+            for d in poste.get("/api/connecteur/commandes?attente=0.5", headers=h).json()["commandes"]:
+                assert d["methode"] == "MCP" and d["chemin"] == "tap"
+                args = json.loads(base64.b64decode(d["corps"]))["args"]
+                rep = {"ok": True, "resultat": heberge.emballer(f"touché {args['locator']}")}
+                poste.post(f"/api/connecteur/commandes/{d['id']}", headers=h, json={
+                    "statut": 200, "type": "application/json", "corps": base64.b64encode(json.dumps(rep).encode()).decode()})
+                return
+
+    t = threading.Thread(target=connecteur)
+    t.start()
+    r = _rpc(c, p["jeton"], "tools/call", {"name": "tap", "arguments": {"locator": "id=ok"}})
+    t.join(30)
+    assert "touché id=ok" in r.text and '"isError":false' in r.text.replace(" ", "")
+
+    # poste hors ligne : erreur lisible, rien n'est déposé
+    cloud._TABLES[0].maj("postes", {"vu_le": "2000-01-01T00:00:00+00:00"})
+    r = _rpc(c, p["jeton"], "tools/call", {"name": "tap", "arguments": {"locator": "id=ok"}})
+    assert "pas en ligne" in r.text and cloud._TABLES[0].lire("commandes", etat="en_attente") == []
+
+
+def test_outil_execute_sur_le_poste_local_image_et_erreur(monkeypatch):
+    from mcp.server.fastmcp import Image
+
+    from atelier.adapters import facade
+    from atelier.adapters.mcp import heberge
+
+    def screenshot():
+        return Image(data=b"\x89PNGxx", format="png")
+
+    def tap(locator: str):
+        raise RuntimeError("élément introuvable")
+
+    monkeypatch.setattr(facade, "OUTILS", [screenshot, tap])
+    r = heberge.executer_sur_le_poste_local("screenshot", {})
+    assert r["ok"] and heberge.deballer(r["resultat"]).data == b"\x89PNGxx"
+    r = heberge.executer_sur_le_poste_local("tap", {"locator": "x"})
+    assert not r["ok"] and "introuvable" in r["erreur"]
+    assert not heberge.executer_sur_le_poste_local("rm_rf", {})["ok"]
+    assert heberge.ici("knowledge_graph") and not heberge.ici("tap") and not heberge.ici("write_project_file")

@@ -31,10 +31,14 @@ def preparer() -> list[str]:
     if PAQUET_CIBLE.exists():
         shutil.rmtree(PAQUET_CIBLE)
     shutil.copytree(PAQUET, PAQUET_CIBLE, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "static"))
+    regles = ICI / "regles_cursor"  # règles servies par le MCP hébergé (outil cursor_regles)
+    if regles.exists():
+        shutil.rmtree(regles)
+    shutil.copytree(ICI.parent / "regles_cursor", regles)
     if DEMO_CIBLE.exists():
         shutil.rmtree(DEMO_CIBLE)
     shutil.copytree(DEMO, DEMO_CIBLE, ignore=shutil.ignore_patterns("data", "tests", "resources", "api", "app", "*.robot"))
-    return list(FICHIERS) + ["atelier/", "demo_projet/"]
+    return list(FICHIERS) + ["atelier/", "regles_cursor/", "demo_projet/"]
 
 
 if __name__ == "__main__":

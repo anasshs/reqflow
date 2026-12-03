@@ -111,3 +111,23 @@ fichiers du projet de tests (412 accès) ; 655 routes web ; 34 threads de fond ;
   bancaire) : téléphone publié « prêt » sur `/connecteur`, session Appium ouverte depuis l'URL Vercel (13 s), session
   Discovery créée, démarrée et terminée, miroir du téléphone reçu en JPEG léger (30 Ko, 3,8 s). À reprendre : l'activité
   demandée (`.Settings`) ne s'est pas ouverte, le téléphone est resté sur l'écran d'accueil (aucun geste fait dessus).
+
+## 6. Phase 3 : MCP hébergé (premier incrément, 2026-12-03)
+
+- **Adresse** : `https://qa-intelligent.vercel.app/api/mcp` (HTTP streamable, sans état : un gestionnaire par requête,
+  rien ne survit entre deux appels d'une fonction Vercel ; fonction réglée à 300 s). Accès par le jeton du poste
+  (`Authorization: Bearer`), 401 sinon ; les comptes personnels arrivent avec la phase 4.
+- **Mêmes 136 outils**, mêmes noms et signatures que le MCP local (`atelier/adapters/mcp/heberge.py`). Exécutés par
+  le serveur sur le miroir : la liste `EXECUTES_ICI` (connaissance en lecture, règles du projet). Tous les autres
+  (téléphone, navigateur, session Discovery, runs, code, données de test, Xray / Jira, propositions, écritures) sont
+  relayés au connecteur du poste du jeton (`methode = MCP` dans la table commandes) et exécutés dans son atelier ;
+  poste hors ligne : erreur lisible. Un outil absent de la liste va au poste, jamais au serveur par défaut.
+- **Règles côté serveur** : `regles_cursor/` copié au déploiement, servi par l'outil `cursor_regles`.
+- **Claude Code du poste** : `python -m connecteur brancher-claude` (dans le dossier où l'on lance Claude) déclare le
+  serveur avec un `headersHelper` qui lit le jeton dans le coffre à chaque connexion : le jeton n'est écrit dans
+  aucune configuration. Claude Code n'exécute ce helper que dans un dossier approuvé (dialogue de confiance accepté
+  une fois par l'utilisateur).
+- **Mesuré** : liste des outils 0,8 s ; outil exécuté par le serveur 0,3 à 2 s ; outil relayé au poste
+  (`list_devices`, téléphone réel) 1,7 s.
+- **Reste** : Cursor (en-tête par variable d'environnement), demandes à l'agent déposées depuis QAFlow et exécutées
+  par le connecteur (`claude -p`).

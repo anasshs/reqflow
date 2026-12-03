@@ -328,6 +328,74 @@ async def relayer(scope, receive, send) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- MCP hébergé (phase 3)
+# Cursor / Claude Code du poste : https://<domaine>/api/mcp, en-tête « Authorization: Bearer <jeton du poste> ».
+# Outils de connaissance en lecture : ici, sur le miroir ; tous les autres : relayés au connecteur de ce poste.
+_MCP: list = []
+
+
+def _mcp_ici(fn, k: dict):
+    with _ECRITURE:
+        miroir(projet_actif(), fraicheur_s=2.0)
+        return fn(**k)
+
+
+def _mcp_relayer(poste: dict, nom: str, k: dict, client: str) -> dict:
+    from atelier.adapters.mcp import heberge
+    from atelier.domain import postes_heberges
+
+    t = tables()
+    frais = (t.lire("postes", id=poste["id"]) or [poste])[0]
+    if not postes_heberges.en_ligne(frais):
+        return {"ok": False, "erreur": f"Le connecteur du poste « {poste['nom']} » n'est pas en ligne : lance « python -m connecteur » sur ce poste."}
+    cid = postes_heberges.deposer(t, poste["id"], "MCP", nom, heberge.corps_relais(k, client), "application/json")
+    r = postes_heberges.attendre(t, cid, delai_s=heberge.ATTENTE_OUTIL_S)
+    if r is None:
+        return {"ok": False, "erreur": f"Le poste n'a pas répondu dans les {heberge.ATTENTE_OUTIL_S} s."}
+    try:
+        return json.loads(r["corps"].decode("utf-8"))
+    except ValueError:
+        return {"ok": False, "erreur": f"Réponse illisible du poste ({r['statut']})."}
+
+
+class ServeurMCP:
+    """ASGI : jeton du poste vérifié, puis requête MCP traitée sans état (un gestionnaire par requête : rien ne
+    survit entre deux appels d'une fonction Vercel)."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return
+        import anyio
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+        from atelier.adapters.mcp import heberge
+        from atelier.domain import postes_heberges
+
+        h = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        a = h.get("authorization", "")
+        try:
+            poste = await anyio.to_thread.run_sync(
+                lambda: postes_heberges.poste_du_jeton(tables(), a[7:].strip() if a.lower().startswith("bearer ") else ""))
+        except PermissionError as e:
+            return await JSONResponse({"detail": str(e)}, status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+        except (HTTPException, RuntimeError) as e:
+            return await JSONResponse({"detail": f"Base : {getattr(e, 'detail', e)}"}, status_code=503)(scope, receive, send)
+        if not _MCP:
+            _MCP.append(heberge.construire(lambda fn, k: _mcp_ici(fn, k), lambda *a: _mcp_relayer(*a)))
+        mcp = _MCP[0]
+        heberge.poste_courant.set(poste)
+        heberge.client_courant.set(h.get("user-agent", "")[:80])
+        gestionnaire = StreamableHTTPSessionManager(app=mcp._mcp_server, event_store=None, json_response=True, stateless=True)
+        async with gestionnaire.run():
+            await gestionnaire.handle_request({**scope, "path": "/", "raw_path": b"/"}, receive, send)
+
+
+from starlette.routing import Route  # noqa: E402
+
+for _chemin in ("/api/mcp", "/api/mcp/"):  # route ASGI brute (pas un Mount : « /api/mcp » sans barre finale doit répondre)
+    app.router.routes.append(Route(_chemin, endpoint=ServeurMCP(), methods=["GET", "POST", "DELETE"]))
+
+
 # --------------------------------------------------------------------------- lectures déléguées à l'atelier
 # Toute lecture (GET) sans route ici est confiée à la route de même chemin de l'interface de l'atelier
 # (atelier/adapters/web/app.py), sur le miroir du projet : les écrans en lecture marchent sans réécrire leurs moteurs.

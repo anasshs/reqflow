@@ -2,6 +2,8 @@
 
     python -m connecteur appairer CODE [--url https://qa-intelligent.vercel.app] [--nom "PC de ..."]
     python -m connecteur [--projet DOSSIER] [--port 8775]
+    python -m connecteur brancher-claude      # déclare le MCP hébergé à Claude Code (dossier courant)
+    python -m connecteur entetes              # en-tête d'accès au MCP hébergé (appelé par Claude Code, pas par toi)
 
 Le connecteur n'ouvre aucun port vers l'extérieur : il appelle QA Intelligent hébergé (HTTPS sortant, proxy d'entreprise
 respecté) pour prendre les demandes du poste, les rejoue sur une copie de l'atelier qu'il fait tourner en local
@@ -205,6 +207,20 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
 
     def traiter(c: dict):
         debut = time.monotonic()
+        if c["methode"] == "MCP":  # outil MCP relayé par le MCP hébergé : exécuté dans l'atelier de ce poste
+            from atelier.adapters.mcp import heberge
+
+            d = json.loads(base64.b64decode(c.get("corps") or "") or b"{}")
+            r = heberge.executer_sur_le_poste_local(c["chemin"], d.get("args") or {}, d.get("client") or "")
+            statut, typ, corps = 200, "application/json", json.dumps(r, ensure_ascii=False, default=str).encode("utf-8")
+            print(f"Outil MCP {c['chemin']} → {'ok' if r.get('ok') else 'erreur'} ({time.monotonic() - debut:.1f} s)", flush=True)
+            try:
+                nuage.appel("POST", f"/api/connecteur/commandes/{c['id']}",
+                            {"statut": statut, "type": typ, "corps": base64.b64encode(corps).decode("ascii")}, delai=30)
+                synchro.pousser()
+            except Exception as e:  # noqa: BLE001
+                print(f"Réponse non rendue ({c['chemin']}) : {e}", flush=True)
+            return
         try:
             statut, typ, corps = atelier.rejouer(c["methode"], c["chemin"], base64.b64decode(c.get("corps") or ""),
                                                  c.get("type_contenu") or "")
@@ -242,17 +258,48 @@ def servir(url: str, poste_id: str, projet: Path, port: int) -> None:
             pause = min(pause * 2, 30)
 
 
+def entetes() -> None:
+    """En-têtes HTTP du MCP hébergé, lus dans le coffre à chaque connexion de Claude Code (headersHelper) : le jeton
+    n'est écrit dans aucun fichier de configuration."""
+    c = lire_config()
+    jeton = lire_jeton(c.get("poste_id", "")) if c.get("poste_id") else ""
+    if not jeton:
+        raise SystemExit("Poste non appairé.")
+    print(json.dumps({"Authorization": f"Bearer {jeton}"}))
+
+
+def brancher_claude(url: str, portee: str = "local") -> None:
+    import subprocess
+
+    claude = shutil.which("claude")
+    if not claude:
+        raise SystemExit("Claude Code (commande « claude ») introuvable sur ce poste.")
+    aide = f'"{sys.executable}" "{Path(__file__).resolve()}" entetes'
+    config = {"type": "http", "url": url.rstrip("/") + "/api/mcp", "headersHelper": aide}
+    subprocess.run([claude, "mcp", "remove", "qa-intelligent", "-s", portee], capture_output=True)
+    r = subprocess.run([claude, "mcp", "add-json", "qa-intelligent", json.dumps(config), "-s", portee],
+                       capture_output=True, text=True, errors="replace")
+    print((r.stdout or r.stderr).strip())
+    if r.returncode:
+        raise SystemExit(r.returncode)
+
+
 def main(argv=None) -> None:
     a = argparse.ArgumentParser(prog="python -m connecteur", description="Connecteur QA Intelligent (poste ↔ hébergé)")
-    a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer"))
+    a.add_argument("action", nargs="?", default="servir", choices=("servir", "appairer", "entetes", "brancher-claude"))
     a.add_argument("code", nargs="?", default="")
     a.add_argument("--url", default="")
     a.add_argument("--nom", default="")
     a.add_argument("--projet", default="")
     a.add_argument("--port", type=int, default=8775)
+    a.add_argument("--portee", default="local", choices=("local", "user", "project"))
     o = a.parse_args(argv)
     c = lire_config()
     url = o.url or c.get("url") or URL_DEFAUT
+    if o.action == "entetes":
+        return entetes()
+    if o.action == "brancher-claude":
+        return brancher_claude(url, o.portee)
     if o.action == "appairer":
         if not o.code:
             raise SystemExit("Code d'appairage manquant : python -m connecteur appairer CODE")

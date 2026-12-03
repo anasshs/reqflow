@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["fra1"],
+  "functions": { "api/index.py": { "maxDuration": 300 } },
   "rewrites": [
     { "source": "/", "destination": "/static/qaflow.html" },
     { "source": "/qaflow", "destination": "/static/qaflow.html" },
