@@ -2,6 +2,8 @@
 
     python connecteur/paquet.py --python-zip python-3.12.10-embed-amd64.zip
     python connecteur/paquet.py --telecharger        # prend le Python embarqué officiel sur python.org
+    python connecteur/paquet.py --telecharger --exe  # + l'installeur dist/QA-Intelligent-Setup-<version>.exe
+    python connecteur/paquet.py --exe-seulement      # installeur du paquet déjà construit
 
 Le paquet se suffit à lui-même : un Python embarqué (aucune installation de Python sur le poste) avec les dépendances
 de l'atelier déjà dedans, le code (connecteur + atelier, sans les tests, le site hébergé ni les environnements), et les
@@ -136,20 +138,52 @@ def telecharger(cache: Path) -> Path:
     return f
 
 
+ISS = RACINE / "connecteur" / "installeur" / "qa-intelligent.iss"
+
+
+def iscc() -> str:
+    """Compilateur d'Inno Setup 6 (installé pour l'utilisateur ou pour la machine)."""
+    import os
+
+    for c in (shutil.which("ISCC"), Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
+              Path(os.environ.get("ProgramFiles(x86)", "")) / "Inno Setup 6" / "ISCC.exe",
+              Path(os.environ.get("ProgramFiles", "")) / "Inno Setup 6" / "ISCC.exe"):
+        if c and Path(c).is_file():
+            return str(c)
+    raise SystemExit("Inno Setup 6 introuvable (ISCC.exe) : « winget install JRSoftware.InnoSetup ».")
+
+
+def compiler_exe(dossier: Path) -> Path:
+    """dist/QA-Intelligent-Setup-<version>.exe à partir du paquet déjà construit."""
+    if not (dossier / "python" / "python.exe").exists():
+        raise SystemExit(f"Paquet absent ou incomplet : {dossier} (le construire d'abord).")
+    subprocess.run([iscc(), f"/DVersion={version()}", f"/DSource={dossier}", f"/O{dossier.parent}", str(ISS)], check=True)
+    exe = dossier.parent / f"QA-Intelligent-Setup-{version()}.exe"
+    print(f"Installeur : {exe}")
+    return exe
+
+
 def main(argv=None) -> None:
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     a.add_argument("--python-zip", default="", help=f"Python embarqué officiel ({URL_PYTHON})")
     a.add_argument("--telecharger", action="store_true", help="télécharge le Python embarqué depuis python.org")
     a.add_argument("--sortie", default=str(RACINE / "dist"))
     a.add_argument("--sans-dependances", action="store_true", help="essai rapide : code et Python seulement")
+    a.add_argument("--exe", action="store_true", help="compile aussi l'installeur (Inno Setup 6)")
+    a.add_argument("--exe-seulement", action="store_true", help="compile l'installeur du paquet déjà construit")
     o = a.parse_args(argv)
+    if o.exe_seulement:
+        compiler_exe(Path(o.sortie) / f"QA-Intelligent-{version()}")
+        return
     if o.python_zip:
         z = Path(o.python_zip)
     elif o.telecharger:
         z = telecharger(Path(o.sortie) / "cache")
     else:
         raise SystemExit(f"Donner --python-zip (Python embarqué {VERSION_PYTHON}) ou --telecharger.")
-    construire(z, Path(o.sortie), not o.sans_dependances)
+    dossier = construire(z, Path(o.sortie), not o.sans_dependances)
+    if o.exe:
+        compiler_exe(dossier)
 
 
 if __name__ == "__main__":
