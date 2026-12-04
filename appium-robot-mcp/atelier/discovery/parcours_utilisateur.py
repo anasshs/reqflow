@@ -1280,7 +1280,8 @@ def _consigne_sensibles(p: dict) -> str:
 
         permis = classement.regles().get("agent_sensible") or {}
         env = (p.get("environnement") or "").strip().lower()
-        if (env and env in permis) or (not env and permis):
+        # « sans restriction » (recette) : tout est permis, l'agent compris
+        if (env and env in permis) or (not env and permis) or (env and classement.sans_restriction(env)):
             return "Les actions sensibles (virement, paiement, données personnelles) sont permises sur cet environnement : fais-les si le parcours les demande,"
     except Exception:  # noqa: BLE001 — règles illisibles : prudence
         pass

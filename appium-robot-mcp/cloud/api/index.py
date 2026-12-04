@@ -564,10 +564,13 @@ class LecturesDeLAtelier:
         return any(r.matches(scope)[0] == Match.FULL for r in app.router.routes if getattr(r, "name", "") != "pas_encore")
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/api/") or self._est_propre(scope):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
             return await self.app(scope, receive, send)
+        # un chemin du poste lui est relayé même si le serveur a sa route (liste des parcours) : elle ne sert qu'hors ligne
         if await relayer(scope, receive, send):
             return
+        if self._est_propre(scope):
+            return await self.app(scope, receive, send)
         if await vignette_du_storage(scope, receive, send):
             return
         if scope["method"] not in ("GET", "HEAD"):
