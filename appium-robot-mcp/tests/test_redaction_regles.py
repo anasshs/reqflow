@@ -53,6 +53,9 @@ def test_agent_idee_de_test_refusee_anomalie_deplacee(projet):
     r = apprentissage.proposer("regle", "Virement enregistré malgré l'erreur de délai OBA", description="Observé : deux lignes.")
     assert r["nature"] == "anomalie" and r["id"].startswith("bug:")
     assert declarations.charger()["noeuds"][r["id"]]["type"] == "bug"
+    from atelier.intelligence import alertes
+
+    assert any(a["titre"] == "Virement enregistré malgré l'erreur de délai OBA" for a in alertes.lister()["alertes"])  # menu Alertes
     r = apprentissage.proposer("regle", "Quand le motif est vide, l'application affiche « Le champ Motif est obligatoire »")
     assert r["id"].startswith("regle:")
 

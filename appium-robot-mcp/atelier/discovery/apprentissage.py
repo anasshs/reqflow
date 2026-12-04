@@ -101,6 +101,14 @@ def proposer(nature: str, libelle: str, ecran: str = "", description: str = "", 
                                        auteur="ia")
         except FileExistsError:
             pass  # déjà proposé : on ajoute seulement le lien à l'écran
+        if type_noeud == "bug":  # une anomalie constatée est une alerte à trancher par la QA (menu Alertes)
+            try:
+                from atelier.intelligence import alertes
+
+                alertes.signaler(libelle, description, ecran=(e.get("nom") or e["id"]) if e else "", preuve=source,
+                                 par=source.split(" (")[0])
+            except Exception:  # noqa: BLE001 — l'anomalie reste au graphe même si les alertes sont illisibles
+                pass
         if e:
             de, vers = (nid, nid_ecran) if nature in CONTIENT_ECRAN or type_noeud == "bug" else (nid_ecran, nid)
             try:

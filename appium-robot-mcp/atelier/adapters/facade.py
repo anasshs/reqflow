@@ -1174,6 +1174,30 @@ def run_tests(tests: list[str], dry_run: bool = False, jdd_env: str = "", output
 
 
 @outil
+def run_tests_reprise(test: str, depuis_etape: str, jdd_env: str = "") -> dict:
+    """MISE AU POINT sans tout relancer (mobile) : après un échec, l'application est restée sur l'écran de l'échec ;
+    corrige le keyword ou le locator, puis rejoue SEULEMENT les étapes du test à partir de depuis_etape (numéro 1-based
+    ou texte contenu dans l'étape), sans relancer l'application, sans reconnexion ni navigation (REPRISE=True). À
+    utiliser à la place d'un run complet tant que le test n'est pas au point ; un run complet (run_tests) reste la
+    preuve finale, une fois. test : « <fichier>::<nom du test> »."""
+    from datetime import datetime
+
+    from atelier.execution import reprise
+    from atelier.generation import garde_existant
+
+    garde_existant.refuser_si_sensible([test])
+    chemin, nom, numero = reprise.suite_de_reprise(test, depuis_etape)
+    rel = projet.relatif(chemin)
+    try:
+        r = robot.run_robot(rel, variables={"REPRISE": "True"}, output_dir=f"results/tests/{datetime.now():%Y%m%d-%H%M%S-%f}-reprise",
+                            xray_mode="aucun", jdd_env=jdd_env, tests=[f"{rel}::{nom}"], events_url=WEB_EVENTS_URL)
+    finally:
+        chemin.unlink(missing_ok=True)
+    return {**r, "reprise": {"test": test, "depuis_etape": numero,
+                             "note": "Étapes précédentes non rejouées : pas une preuve. Run complet final avec run_tests."}}
+
+
+@outil
 def studio_revue(fichier: str = "") -> dict:
     """État de la revue technique des scripts. Sans fichier : liste (statut, dernière décision et commentaire).
     Avec fichier : statut, contrôles automatiques (clé Xray, conventions, secrets, assertions, réutilisation, locators,

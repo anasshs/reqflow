@@ -19,7 +19,7 @@ FAMILLES = [("ecran", ACTIONS_ECRAN | {"stop_session", "where_am_i", "screen_inf
                           "discovery_proposer", "discovery_parcours_vers_bdd", "discovery_terminer", "discovery_donnee_definir",
                           "discovery_profil_vers_jdd", "maintenance_modifier_bdd"}),
             ("revue", {"studio_soumettre_revue", "studio_revue", "propose_step", "tnr_demander_publication", "maintenance_rapporter"}),
-            ("execution", {"run_robot", "run_tests", "studio_executer_etape", "parse_robot_output", "import_results_to_xray"})]
+            ("execution", {"run_robot", "run_tests", "run_tests_reprise", "studio_executer_etape", "parse_robot_output", "import_results_to_xray"})]
 
 # étape du cycle de référence (domain/cycle.py) où l'outil fait avancer le travail ; les lectures générales n'en ont pas
 ETAPES_OUTILS = {
@@ -209,6 +209,7 @@ PHRASES = {
     "discovery_parcours_vers_bdd": lambda a: f"Cursor crée le brouillon BDD du parcours {_a(a, 'parcours', 'titre')}",
     "discovery_profil_vers_jdd": lambda a: f"Cursor crée le jeu de données des tests depuis le profil {_a(a, 'profil')}",
     "run_tests": lambda a: f"Cursor lance les tests {_a(a, 'tests')}",
+    "run_tests_reprise": lambda a: f"Cursor reprend {_a(a, 'test')} à l'étape {_a(a, 'depuis_etape')}, sans relancer l'application",
     "coverage_ui": lambda a: f"Cursor consulte la couverture des parcours et des écrans {_a(a, 'module')}",
     "tnr_conventions": lambda a: "Cursor lit les conventions TNR de l'application (étiquette, plan, champs Jira)",
     "tnr_demander_publication": lambda a: "Cursor demande la publication de scénarios au TNR (à valider dans l'atelier)",

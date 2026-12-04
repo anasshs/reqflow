@@ -36,7 +36,7 @@ CONSIGNE = ("Automatise avec le MCP de l'atelier, technologie « {techno} », le
             "existant se lie sans réécrire Xray (décision de l'automaticien : la proposer, ne pas la prendre) ; "
             "3) studio_generer_depuis_bdd(cle, ecrire=True, technologie=\"{techno}\") ; complète ce qui reste « à implémenter » "
             "dans les pages / Page Objects existants, sans wrapper 1:1 ; 4) contrôle (dry-run Robot, ou compilation Kotlin) ; "
-            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; lance SEULEMENT le test de "
+            "5) vérifie par un vrai run (run_tests) ; un échec de l'application est qualifié, jamais masqué ; MISE AU POINT : après un échec, ne relance pas tout le test : corrige puis run_tests_reprise(test, depuis_etape=<étape en échec>) (l'application est restée sur l'écran de l'échec) ; un seul run complet final pour la preuve ; lance SEULEMENT le test de "
             "la demande (identifiant « fichier::nom du test », jamais la suite entière) ; puis atelier_demande_impact(<identifiant de "
             "la demande>) : rejoue uniquement « a_rejouer_par_agent », jamais « a_rejouer_par_vous » (tests sensibles, cités dans ton "
             "compte rendu) ; 6) ne publie rien "

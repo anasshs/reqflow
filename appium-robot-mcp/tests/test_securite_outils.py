@@ -32,7 +32,8 @@ NATURE = {
     # Jira / Xray
     **dict.fromkeys(["xray_get_test", "xray_search_tests", "xray_inspect_ticket", "jira_subtasks"], "L"),
     **dict.fromkeys(["jira_transition", "qualify_failure", "import_results_to_xray", "run_robot"], "X"),
-    "run_tests": "A",  # run local de tests précis, sans Xray ; garde : consomme_donnee seulement si validé ou dérogation
+    "run_tests": "A",
+    "run_tests_reprise": "A",  # mise au point : étapes restantes, sans relancer l'application  # run local de tests précis, sans Xray ; garde : consomme_donnee seulement si validé ou dérogation
     # connaissance, couverture, Test Design
     **dict.fromkeys(["knowledge_graph", "impact_analysis", "coverage_report", "automation_flow", "plan_de_test", "cerveau_application",
                      "cerveau_question", "coverage_intelligence", "testabilite_us_a_traiter"], "L"),
@@ -71,7 +72,7 @@ def _outils() -> dict:
 def test_chaque_outil_est_classe():
     o = _outils()
     assert set(o) == set(NATURE), f"non classés : {sorted(set(o) - set(NATURE))} ; disparus : {sorted(set(NATURE) - set(o))}"
-    assert len(o) == 138  # + atelier_demande_impact ; + type_on_keypad ; + atelier_question, atelier_reponse ; + discovery_verifier (condition d'arrêt d'un parcours) ; + discovery_etape_predefinie (SMS par adb) ; + porter_vers_kotlin ; + 2 points d'entrée (perimetre_automatisation, automatiser_perimetre) ; + 2 technologies (technologies_disponibles, studio_plan_automatisation) ; + 2 maintenance (maintenance_modifier_bdd, maintenance_rapporter) ; + discovery_donnee_proposer (données proposées par l'agent) ; + 4 Model-Based Testing + run_tests + 2 TNR
+    assert len(o) == 139  # + run_tests_reprise ; + atelier_demande_impact ; + type_on_keypad ; + atelier_question, atelier_reponse ; + discovery_verifier (condition d'arrêt d'un parcours) ; + discovery_etape_predefinie (SMS par adb) ; + porter_vers_kotlin ; + 2 points d'entrée (perimetre_automatisation, automatiser_perimetre) ; + 2 technologies (technologies_disponibles, studio_plan_automatisation) ; + 2 maintenance (maintenance_modifier_bdd, maintenance_rapporter) ; + discovery_donnee_proposer (données proposées par l'agent) ; + 4 Model-Based Testing + run_tests + 2 TNR
 
 
 def test_ecritures_externes_par_demande():
