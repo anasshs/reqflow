@@ -13,6 +13,8 @@ from atelier.domain import projet
 
 _SECTION = re.compile(r"^\*{3}\s*([A-Za-z ]+?)\s*\*{3}", re.I)
 _REGLAGE = re.compile(r"^\s+\[(\w+)\]")
+# étape de préparation en tête de test : affectation de variable (« &{JDD}=    Valeurs Fraiches ») ou initialisation
+_PREPARATION = re.compile(r"^\s*[$&@]\{[^}]*\}\s*=|^\s*initialiser\b", re.I)
 
 
 def _norm(t: str) -> str:
@@ -77,8 +79,16 @@ def suite_de_reprise(test: str, depuis: str) -> tuple[Path, str, int]:
             raise KeyError(f"Aucune étape ne contient « {depuis} » dans « {nom} ».")
         k = max(h for h in haut if h <= trouve)  # une étape dans un FOR / IF : le bloc entier est repris
     numero = haut.index(k) + 1
+    # préambule : la préparation écrite dans le corps du test (« Initialiser Le Test », données fraîches) est toujours
+    # rejouée, sinon aucune session n'est ouverte ; c'est elle qui, avec REPRISE=True, s'accroche à l'application ouverte
+    preambule = []
+    for h in haut:
+        if h >= k or not _PREPARATION.search(etapes[h]):
+            break
+        fin_h = next((x for x in haut if x > h), len(etapes))
+        preambule += etapes[h:fin_h]
     nom_reprise = f"{nom} (reprise à l'étape {numero})"
-    test_reprise = [nom_reprise] + reglages + etapes[k:]
+    test_reprise = [nom_reprise] + reglages + preambule + etapes[k:]
     nouvelles = lignes[:d + 1] + test_reprise + [""] + lignes[f:]
     cible_f = src.with_name(f"_reprise_{src.stem}.robot")
     cible_f.write_text("\n".join(nouvelles) + "\n", "utf-8")
