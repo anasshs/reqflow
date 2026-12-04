@@ -117,7 +117,10 @@ def _normaliser(cle: str, d: dict) -> dict:
             "type": d.get("type") or "texte", "sensibilite": d.get("sensibilite") or "normale", "source": src,
             "regles": dict(d.get("regles") or {}), "alias": list(d.get("alias") or []),
             "environnements": list(d.get("environnements") or []), "reutilisable": d.get("reutilisable", True) is not False,
-            "statut": d.get("statut") or "active", **({"proposee": dict(d["proposee"])} if d.get("proposee") else {})}
+            "statut": d.get("statut") or "active", **({"proposee": dict(d["proposee"])} if d.get("proposee") else {}),
+            # exception explicite : une donnée de test au nom de secret (« PIN de retrait » affiché en clair par
+            # l'application) déclarée NON secrète, avec un motif ; elle se range et se saisit comme une donnée ordinaire
+            **({"non_secret": True, "non_secret_motif": str(d.get("non_secret_motif") or "")} if d.get("non_secret") is True else {})}
 
 
 def variables(recherche: str = "", type_: str = "", profil: str = "", actives: bool = False) -> list[dict]:
@@ -156,6 +159,10 @@ def enregistrer_variable(cle: str, champs: dict) -> dict:
         raise ValueError("Clé technique : majuscules, chiffres et _ (ex. CUSTOMER_EMAIL), 60 caractères au plus.")
     tout = _lire("variables")
     v = _normaliser(cle, {**(tout.get(cle) or {}), **{k: x for k, x in (champs or {}).items() if k != "cle"}})
+    if v.get("non_secret") and len(v.get("non_secret_motif", "").strip()) < 10:
+        raise ValueError("Donnée déclarée non secrète : un motif est obligatoire (pourquoi cette valeur n'est pas un secret).")
+    if v.get("non_secret") and v["sensibilite"] == "secrète":
+        v["sensibilite"] = "normale"
     if est_secret(v):
         v["sensibilite"] = "secrète"  # un mot de passe, un jeton… n'est jamais stocké en clair
     if v["type"] not in TYPES:
@@ -186,7 +193,10 @@ def enregistrer_variable(cle: str, champs: dict) -> dict:
 
 
 def est_secret(v: dict) -> bool:
-    """La clé ou le nom de la variable désigne un secret (mot de passe, jeton, code PIN, OTP…)."""
+    """La clé ou le nom de la variable désigne un secret (mot de passe, jeton, code PIN, OTP…), sauf exception
+    explicite « non_secret » (donnée de test au nom trompeur, motif obligatoire)."""
+    if v.get("non_secret") is True:
+        return False
     return bool(SECRET.search(v.get("cle", "")) or SECRET.search(v.get("nom", "")))
 
 
@@ -662,9 +672,11 @@ def profil_vers_jdd(profil: str, env: str, jeu: str = "") -> dict:
     profil = str(profil).strip().upper()
     env = str(env or "").strip().lower()
     jeu = str(jeu or profil).strip().upper()
-    vals, donnees, manquantes = _lire("valeurs"), {}, []
+    vals, donnees, manquantes, non_secrets = _lire("valeurs"), {}, [], set()
     for cle in p["variables"]:
         v = variable(cle)
+        if v.get("non_secret"):
+            non_secrets.add(cle.lower())
         src, regle, champ = v["source"], vals.get(cle) or {}, cle.lower()
         if _sensible(v):
             donnees[champ] = "{{env:" + cle + "}}"
@@ -688,7 +700,7 @@ def profil_vers_jdd(profil: str, env: str, jeu: str = "") -> dict:
     import json
 
     r = jdd.importer(env, json.dumps({jeu: {"description": f"Depuis le profil {profil} (Discovery › Données)", "profil": profil, "donnees": donnees}}),
-                     "json", ecraser=True, ecrire=True)
+                     "json", ecraser=True, ecrire=True, non_secrets=frozenset(non_secrets))
     if r.get("erreurs"):
         raise ValueError(" ; ".join(r["erreurs"]))
     _tracer("jeu de données créé depuis le profil", profil, environnement=env, jeu=jeu)

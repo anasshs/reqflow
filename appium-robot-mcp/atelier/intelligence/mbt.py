@@ -664,9 +664,10 @@ def regle_de_la_reponse(m: dict, collection: str, eid: str) -> dict | None:
     return {"texte": question, "cible": nom_lisible(m["etats"][t["de"]]) if t and t.get("de") in m["etats"] else ""}
 
 
-def _retenir(m: dict, regle: dict | None):
-    """Ajoute la réponse aux règles du profil de l'application du modèle (une seule fois). Un profil illisible
-    n'empêche jamais la décision."""
+def _retenir(m: dict, regle: dict | None, valider_qa: bool = False, par: str = ""):
+    """Ajoute la réponse aux règles du profil de l'application du modèle (une seule fois). valider_qa : la QA a dit
+    « oui, c'est la règle » : la règle (nouvelle ou déjà au profil) passe « validé » dans Connaissance (décision humaine
+    tracée), puis « prouvé » quand un test fiabilisé la couvre. Un profil illisible n'empêche jamais la décision."""
     if not regle:
         return
     try:
@@ -674,8 +675,13 @@ def _retenir(m: dict, regle: dict | None):
 
         app = application_du_modele(m) or None
         regles = profil.lire(app)["regles"]
-        if _forme_question(profil.ligne_regle(regle)) not in {_forme_question(profil.ligne_regle(x)) for x in regles}:
+        forme = _forme_question(profil.ligne_regle(regle))
+        if forme not in {_forme_question(profil.ligne_regle(x)) for x in regles}:
             profil.enregistrer({"regles": regles + [regle]}, app)
+        if valider_qa:
+            cible = next((x for x in profil.lire(app)["regles"] if _forme_question(profil.ligne_regle(x)) == forme), None)
+            if cible:
+                profil.valider_regles([{"id": cible["id"], "texte": cible["texte"]}], True, par, app)
     except Exception:  # noqa: BLE001
         pass
 
@@ -687,7 +693,7 @@ def valider_et_retenir(mid: str, collection: str, eid: str, auteur: str = "autom
     m = cm.exiger(mid)
     regle = regle_de_la_reponse(m, collection, eid) if collection in ("transitions", "conditions") else None
     r = cm.valider(mid, collection, eid, auteur)
-    _retenir(m, regle)
+    _retenir(m, regle, valider_qa=True, par=auteur)
     return r
 
 

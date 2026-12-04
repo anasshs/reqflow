@@ -380,11 +380,13 @@ def _jeux_importes(contenu: str, format_: str) -> dict:
     return jeux
 
 
-def importer(env: str, contenu: str, format_: str, ecraser: bool = False, ecrire: bool = False) -> dict:
+def importer(env: str, contenu: str, format_: str, ecraser: bool = False, ecrire: bool = False,
+             non_secrets: frozenset = frozenset()) -> dict:
     """Jeux de données importés d'un CSV (colonnes : jeu, description, puis un champ par colonne) ou d'un JSON
     ({jeu: {description, donnees}} ou liste d'objets avec « jeu »). Contrôles : noms de jeu en MAJUSCULES, aucune
     valeur sensible en clair ({{env:VAR}} obligatoire), pas d'écrasement d'un jeu existant sans ecraser=True.
-    ecrire=False : aperçu ; ecrire=True : écriture par l'éditeur (historique)."""
+    ecrire=False : aperçu ; ecrire=True : écriture par l'éditeur (historique). non_secrets : champs déclarés non secrets
+    dans Discovery › Données (exception explicite avec motif), acceptés en clair."""
     from atelier.domain import roles
     from atelier.generation import editeur
 
@@ -400,7 +402,7 @@ def importer(env: str, contenu: str, format_: str, ecraser: bool = False, ecrire
         for k, v in j["donnees"].items():
             if not re.fullmatch(r"[a-z][a-z0-9_]*", k):
                 erreurs.append(f"{nom}.{k} : nom de champ en minuscules (ex. mot_de_passe)")
-            if CLE_SENSIBLE.search(k) and not SECRET_RE.search(str(v)):
+            if CLE_SENSIBLE.search(k) and not SECRET_RE.search(str(v)) and k not in non_secrets:
                 erreurs.append(f"{nom}.{k} : valeur sensible en clair, mettre {{{{env:NOM_VARIABLE}}}}")
     chemin = _jdd_dir() / f"{env}.yaml"
     existants = (charger_yaml(chemin.read_text("utf-8")) or {}) if chemin.exists() else {}

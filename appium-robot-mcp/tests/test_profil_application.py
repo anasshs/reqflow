@@ -209,6 +209,8 @@ def test_reponse_validee_rejoint_les_regles_du_profil(boutique, monkeypatch):
     mbt.valider_et_retenir("M1", "conditions", "C1")                                          # pas de doublon
     assert valides == [("conditions", "C1")] * 2
     assert TC(profil.lire()["regles"][2:]) == [{"texte": "Le panier contient au moins un produit", "cible": "Panier"}]
+    regle = profil.lire()["regles"][2]                                       # validée par la QA : « validé »
+    assert profil.lire()["validations_qa"][regle["id"]]["texte"] == regle["texte"]
 
 
 # ---------------------------------------------------------------------------------------------- incrément 3

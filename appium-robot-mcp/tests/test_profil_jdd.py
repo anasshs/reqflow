@@ -160,3 +160,29 @@ def test_donnee_generee_neuve_a_chaque_test(projet, tmp_path):
     xml = (tmp_path / "output.xml").read_text("utf-8")
     t1, t2 = (re.search(rf'<meta name="{n}">([^<]+)</meta>', xml).group(1) for n in ("t1", "t2"))
     assert t1 != t2 and {t1, t2} <= set(gen["JDD_INSCRIPTION_DEMO"]["demo_ident"])
+
+
+def test_pin_declare_non_secret_avec_motif(projet):
+    """Exception explicite : une donnée de test au nom de secret (PIN de retrait affiché en clair par l'application)
+    déclarée non secrète, avec un motif, se range en clair et passe au jeu de données ; sans motif : refus. Un PIN non
+    déclaré reste secret et n'est jamais écrit."""
+    import pytest
+
+    from atelier.discovery import donnees as d
+    from atelier.execution import jdd
+
+    with pytest.raises(ValueError):
+        d.enregistrer_variable("DEMO_PIN_RETRAIT", {"type": "texte", "non_secret": True})
+    v = d.enregistrer_variable("DEMO_PIN_RETRAIT", {"type": "texte", "non_secret": True,
+                                                    "non_secret_motif": "PIN de retrait de test, affiché en clair par l'application"})
+    assert v["sensibilite"] == "normale" and not d.est_secret(v)
+    assert d.enregistrer_variable("DEMO_PIN_CARTE", {"type": "texte"})["sensibilite"] == "secrète"  # sans déclaration
+    d.definir_valeur("DEMO_PIN_RETRAIT", "4821", profil="RETRAIT_DEMO")
+    d.enregistrer_profil("RETRAIT_DEMO", ["DEMO_PIN_RETRAIT"], "Retrait fictif", "profil")
+    d.profil_vers_jdd("RETRAIT_DEMO", "recette")
+    assert jdd.lire("recette", "RETRAIT_DEMO")["donnees"]["demo_pin_retrait"] == "4821"
+    v = d.enregistrer_variable("DEMO_PIN_RETRAIT", {"description": "modifiée"})                    # l'exception est gardée
+    assert v.get("non_secret") is True and v["sensibilite"] == "normale"
+    import json
+    r = jdd.importer("recette", json.dumps({"AUTRE": {"donnees": {"demo_pin_retrait": "4821"}}}), "json")  # import ordinaire
+    assert r["erreurs"]
